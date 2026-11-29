@@ -91,6 +91,7 @@ watch([loading, () => route.hash], ([pending, hash]) => {
     <template v-else>
       <section class="org-panel org-stack">
         <h2>Mời nhân sự</h2>
+        <p>Người nhận cần có tài khoản người nuôi đang hoạt động. Vai trò Nhân sự có hiệu lực sau khi chấp nhận. Quyền với ao được cấp khi phân công.</p>
         <form class="org-search" @submit.prevent="invite">
           <VaInput v-model="email" type="email" label="Email tài khoản người nuôi" required maxlength="254" :disabled="Boolean(saving)" />
           <VaButton type="submit" :loading="saving === 'invite'" :disabled="Boolean(saving) || !email.trim()">Gửi lời mời</VaButton>

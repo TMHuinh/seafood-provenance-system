@@ -12,6 +12,7 @@ import { useOrganizationData } from './useOrganizationData'
 
 interface RequestScope {
   requested_share_logs: boolean
+  requested_batch_count: number
   requested_batch_codes: string[]
 }
 const props = defineProps<{ invitationId: string }>()
@@ -103,6 +104,7 @@ async function respond(accept: boolean) {
         <p>Thông tin cơ bản của hộ, ao liên quan, vụ nuôi và lô thu hoạch mới sẽ được chia sẻ khi HTX duyệt.</p>
         <p>Nhật ký chi tiết: {{ data.requestScope.requested_share_logs ? 'Có chia sẻ' : 'Không chia sẻ' }}</p>
         <p v-if="data.requestScope.requested_batch_codes.length">Vụ nuôi cũ được chọn: {{ data.requestScope.requested_batch_codes.join(', ') }}</p>
+        <p v-else>Số vụ nuôi cũ được chọn: {{ data.requestScope.requested_batch_count }}</p>
         <div v-if="item.canRespond && item.status === 'PENDING'" class="org-actions">
           <VaButton :disabled="saving" @click="respond(true)">Duyệt gia nhập</VaButton>
           <VaButton preset="secondary" color="danger" :disabled="saving" @click="respond(false)">Từ chối</VaButton>
@@ -111,6 +113,7 @@ async function respond(accept: boolean) {
       <form v-else-if="item.kind === 'HOUSEHOLD' && item.canRespond && item.status === 'PENDING'" class="org-panel org-stack" @submit.prevent="respond(true)">
         <div>
           <h2>Phạm vi chia sẻ khi gia nhập</h2>
+          <p>Xác nhận trên hệ thống chỉ thiết lập quan hệ tham gia phục vụ quản lý nuôi trồng. Hộ vẫn thực hiện thủ tục kết nạp theo quy định của HTX.</p>
           <p>Hợp tác xã có quyền xem dữ liệu trong phạm vi bạn đồng ý. Quyền quản lý, quyền chỉnh sửa và quyền sở hữu vẫn thuộc hộ nuôi.</p>
           <h3>Dữ liệu chia sẻ mặc định</h3>
           <ul class="org-bullets">

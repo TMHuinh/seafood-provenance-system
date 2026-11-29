@@ -15,15 +15,23 @@ const kind = computed(() => route.query.kind === 'staff' ? 'STAFF' : route.query
 const scope = computed(() => [org.value, kind.value] as const)
 const { data, loading, error, load } = useOrganizationData(scope,
   () => api.get<{ invitations: OrganizationInvitation[] }>('/organizations/invitations'))
-const invitations = computed(() => (data.value?.invitations ?? []).filter(item =>
-  (!kind.value || item.kind === kind.value) && (!org.value || item.organization_id === org.value || item.target_organization_id === org.value)))
+const view = ref('all')
+const invitations = computed(() => (data.value?.invitations ?? []).filter(item => {
+  if (kind.value && item.kind !== kind.value) return false
+  if (org.value && item.organization_id !== org.value && item.target_organization_id !== org.value) return false
+  if (view.value === 'history') return item.status !== 'PENDING'
+  if (view.value === 'received') return item.canRespond && (!org.value || item.target_organization_id === org.value)
+  if (view.value === 'sent') return item.canCancel && (!org.value || item.organization_id === org.value)
+  return true
+}))
 const saving = ref('')
 const actionError = ref('')
 const success = ref('')
 watch(scope, () => { actionError.value = ''; success.value = '' })
 
 async function cancel(item: OrganizationInvitation) {
-  if (saving.value || !window.confirm('Hủy lời mời này? Người nhận sẽ không còn có thể chấp nhận lời mời.')) return
+  const label = item.kind === 'HOUSEHOLD_REQUEST' ? 'yêu cầu' : 'lời mời'
+  if (saving.value || !window.confirm(`Hủy ${label} này? Người nhận sẽ không còn có thể chấp nhận.`)) return
   const context = scope.value
   saving.value = item.id
   actionError.value = ''
@@ -31,7 +39,7 @@ async function cancel(item: OrganizationInvitation) {
   try {
     await api.post(`${item.kind === 'HOUSEHOLD_REQUEST' ? joinRequestPath(item.id) : invitationPath(item.id)}/cancel`)
     if (scope.value === context) {
-      success.value = 'Đã hủy lời mời.'
+      success.value = `Đã hủy ${label}.`
       await load()
     }
   } catch (cause) {
@@ -45,7 +53,7 @@ async function cancel(item: OrganizationInvitation) {
 <template>
   <main class="page-container org-page" :aria-busy="loading">
     <RouterLink :to="{ name: 'organizations', query: { org } }">← Tổ chức của tôi</RouterLink>
-    <PageHeader title="Lời mời">
+    <PageHeader title="Lời mời và yêu cầu gia nhập">
       <template #actions>
         <VaButton preset="secondary" :to="{ name: 'org-invitations', query: { org } }">Tất cả loại</VaButton>
         <VaButton preset="secondary" :to="{ name: 'org-invitations', query: { org, kind: 'household' } }">Hộ nuôi</VaButton>
@@ -56,11 +64,19 @@ async function cancel(item: OrganizationInvitation) {
     </PageHeader>
     <VaAlert v-if="success" color="success" outline role="status">{{ success }}</VaAlert>
     <VaAlert v-if="actionError" color="danger" outline role="alert">{{ actionError }}</VaAlert>
+    <label class="org-select invitation-filter">Trạng thái xử lý
+      <select v-model="view">
+        <option value="all">Tất cả</option>
+        <option value="received">Đến · cần phản hồi</option>
+        <option value="sent">Đã gửi · chờ phản hồi</option>
+        <option value="history">Lịch sử</option>
+      </select>
+    </label>
     <LoadingState v-if="loading" label="Đang tải lời mời…" />
     <VaAlert v-else-if="error" color="danger" role="alert">
       {{ error }} <VaButton size="small" preset="secondary" @click="load">Thử lại</VaButton>
     </VaAlert>
-    <EmptyState v-else-if="!invitations.length" title="Chưa có lời mời" icon="mail" />
+    <EmptyState v-else-if="!invitations.length" title="Không có lời mời hoặc yêu cầu phù hợp" icon="mail" />
     <ul v-else class="org-list">
       <li v-for="item in invitations" :key="item.id" class="org-panel org-row">
         <div>
@@ -80,3 +96,6 @@ async function cancel(item: OrganizationInvitation) {
 </template>
 
 <style src="./organizations.css"></style>
+<style scoped>
+.invitation-filter { max-width: 20rem; margin-bottom: var(--app-space-4); }
+</style>

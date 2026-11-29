@@ -94,6 +94,8 @@ test('authenticated organization routes enforce consent, scoped operation and de
 
   const scope = '/' + coop
   const houseScope = '/' + household
+  const directory = await request(manager, scope + '/household-search?q=' + household.toUpperCase())
+  assert.deepEqual(directory.households.map(item => item.id), [household])
   const { id } = await request(manager, scope + '/invitations', { method: 'POST', body: { householdId: household } })
   await request(manager, scope + '/invitations', { method: 'POST', body: { householdId: otherHousehold } })
   assert.deepEqual((await request(manager, scope + '/households')).households, [])
@@ -101,6 +103,7 @@ test('authenticated organization routes enforce consent, scoped operation and de
   await request(representative, '/invitations/' + id + '/respond', { method: 'POST', body: { accept: true } })
   const { households } = await request(manager, scope + '/households')
   assert.deepEqual(households.map(row => row.household_id), [household])
+  assert.deepEqual((await request(manager, scope + '/household-search?q=' + household)).households, [])
   const detail = scope + '/households/' + households[0].id
   assert.deepEqual((await request(manager, detail)).batches, [])
   await request(manager, detail + '/sharing', { method: 'PATCH', body: { sharedBatchIds: [batch] }, status: 404 })
@@ -140,19 +143,29 @@ test('authenticated organization routes enforce consent, scoped operation and de
     const send = (cooperativeId, extra = {}) => request(otherRep, otherScope + '/join-requests', {
       method: 'POST', body: { cooperativeId, shareLogs: true, ...extra },
     })
-    const sent = await send(coop)
-    assert.equal((await send(coop)).id, sent.id)
+    const { rows: [{ id: requestBatch }] } = await db.query(`WITH farm AS (
+      INSERT INTO farms(organization_id,owner_id,farm_name) VALUES($1,$2,'Trại B') RETURNING id
+    ), pond AS (
+      INSERT INTO ponds(farm_id,pond_code,pond_name) SELECT id,'B','Ao B' FROM farm RETURNING id
+    ) INSERT INTO batches(pond_id,batch_code,species,seed_quantity,stocking_date,status)
+      SELECT id,'V-B','SHRIMP',100,now(),'GROWING' FROM pond RETURNING id`, [otherHousehold, otherRep])
+    const selection = { sharedBatchIds: [requestBatch] }
+    const sent = await send(coop, selection)
+    assert.equal((await send(coop, selection)).id, sent.id)
     const competing = await send(secondCoop)
     assert.equal((await request(manager, '/invitations')).invitations.find(item => item.id === sent.id).canRespond, true)
-    assert.equal((await request(manager, '/join-requests/' + sent.id)).requested_share_logs, true)
+    assert.deepEqual(await request(manager, '/join-requests/' + sent.id), {
+      requested_share_logs: true, requested_batch_count: 1, requested_batch_codes: [],
+    })
+    assert.deepEqual((await request(otherRep, '/join-requests/' + sent.id)).requested_batch_codes, ['V-B'])
     await request(worker, '/join-requests/' + sent.id, { status: 404 })
     await request(otherRep, '/join-requests/' + sent.id + '/respond', { method: 'POST', body: { accept: true }, status: 404 })
     assert.deepEqual((await request(manager, scope + '/households')).households.filter(item => !item.ended_at), [])
     const approve = (id, status = 200) => request(manager, '/join-requests/' + id + '/respond', {
       method: 'POST', body: { accept: true, shareLogs: false }, status,
     })
-    assert.equal((await approve(sent.id)).status, 'ACCEPTED')
-    assert.equal((await approve(sent.id)).status, 'ACCEPTED')
+    assert.deepEqual(await approve(sent.id), { id: sent.id, status: 'ACCEPTED' })
+    assert.deepEqual(await approve(sent.id), { id: sent.id, status: 'ACCEPTED' })
     await approve(competing.id, 409)
     assert.equal((await request(manager, '/invitations')).invitations.find(item => item.id === competing.id).status, 'PENDING')
     const active = (await request(manager, scope + '/households')).households.filter(item => !item.ended_at)

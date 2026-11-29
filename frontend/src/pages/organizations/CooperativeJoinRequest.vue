@@ -91,6 +91,7 @@ async function send() {
       <form class="org-stack" @submit.prevent="send">
         <div><strong>{{ chosen.name }}</strong><p v-if="chosen.address" class="org-muted">{{ chosen.address }}</p></div>
         <p>Khi HTX duyệt, thông tin cơ bản của hộ, ao liên quan, vụ nuôi và lô thu hoạch mới được chia sẻ theo quy định hiện hành.</p>
+        <p>Hộ vẫn thực hiện thủ tục kết nạp theo quy định của HTX sau khi thiết lập quan hệ trên hệ thống.</p>
         <p v-if="loadingScope" role="status">Đang tải các vụ nuôi có thể chia sẻ…</p>
         <SharedScopeFields v-else-if="ready" v-model:share-logs="shareLogs" v-model:shared-batch-ids="sharedBatchIds" :candidates="candidates" :disabled="saving" />
         <div class="org-actions">

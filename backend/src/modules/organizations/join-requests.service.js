@@ -68,11 +68,11 @@ async function send(db, actor, household, cooperative, logs, batches) {
 }
 
 async function detail(db, actor, requestId) {
-  const item = await one(db, `SELECT i.requested_share_logs, i.requested_shared_batch_ids,
-    ARRAY(SELECT b.batch_code FROM public.batches b JOIN public.ponds p ON p.id=b.pond_id
+  const item = await one(db, `SELECT i.requested_share_logs, cardinality(i.requested_shared_batch_ids) AS requested_batch_count,
+    CASE WHEN public.org_is_manager($1,i.organization_id) THEN ARRAY(SELECT b.batch_code FROM public.batches b JOIN public.ponds p ON p.id=b.pond_id
       JOIN public.farms f ON f.id=p.farm_id
       WHERE b.id=ANY(i.requested_shared_batch_ids) AND f.organization_id=i.organization_id
-      ORDER BY b.batch_code) AS requested_batch_codes
+      ORDER BY b.batch_code) ELSE ARRAY[]::text[] END AS requested_batch_codes
     FROM public.organization_invitations i WHERE i.id=$2 AND i.kind='HOUSEHOLD_REQUEST'
     AND (public.org_is_manager($1,i.organization_id) OR public.org_is_manager($1,i.target_organization_id))`, [actor, requestId])
   if (!item) fail(404, 'Không tìm thấy yêu cầu gia nhập')
@@ -89,7 +89,7 @@ async function respond(db, actor, requestId, accept) {
     WHERE i.id=$2 AND public.org_is_manager($1,i.target_organization_id) FOR UPDATE`, [actor, requestId])
   if (!item) fail(404, 'Không tìm thấy yêu cầu gia nhập')
   const status = accept ? 'ACCEPTED' : 'REJECTED'
-  if (item.status === status) return item
+  if (item.status === status) return { id: item.id, status }
   const { live } = await one(db, 'SELECT $1::timestamptz>clock_timestamp() AS live', [item.expires_at])
   if (item.status !== 'PENDING' || !live) fail(409, 'Yêu cầu đã được xử lý hoặc hết hạn')
   if (accept) {
@@ -105,7 +105,7 @@ async function respond(db, actor, requestId, accept) {
   const result = await one(db, `UPDATE public.organization_invitations
     SET status=$2,responded_by=$3,responded_at=clock_timestamp() WHERE id=$1 RETURNING *`, [item.id,status,actor])
   await recordAudit(db, actor, 'organization_invitations', item.id, 'UPDATE', item, result)
-  return result
+  return { id: result.id, status: result.status }
 }
 
 async function cancel(db, actor, requestId) {

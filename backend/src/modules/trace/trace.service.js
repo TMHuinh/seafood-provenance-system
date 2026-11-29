@@ -1,4 +1,5 @@
 // Dependency injection keeps public projection/authorization testable without live services.
+const { payloadHashes } = require('../farming-logs/farming-log-proof')
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 function fail(message, status) { throw Object.assign(new Error(message), { status }) }
 function text(value) { return typeof value === 'string' ? value.slice(0, 500) : null }
@@ -36,7 +37,7 @@ function createTraceService(repo, chain, { timeoutMs = 2500 } = {}) {
   async function revoke(profile, scope, input) {
     await owned(profile, scope)
     const value = reason(input)
-    const qr = await repo.findQrByLot(scope.lotId)
+    const qr = await repo.findQrByLot(scope.lotId, { legacyOnly: true })
     if (!qr) fail('Lô chưa phát hành QR', 404)
     if (qr.issuer_organization_id) fail('Chỉ tổ chức phát hành mới được thu hồi QR này', 403)
     return ownerResult(await repo.revokeLegacy(profile.id, scope.lotId, value))
@@ -53,20 +54,43 @@ function createTraceService(repo, chain, { timeoutMs = 2500 } = {}) {
     }
     return repo.receivingQr(...args)
   }
-  async function proof(lot) {
-    const record = await repo.proof(lot.blockchain_event_id)
+  async function proof(eventId, snapshot, record, { matches = hash => hash === chain.hash(snapshot), waitMs = timeoutMs } = {}) {
     const base = { recordedStatus: record?.status ?? null, transactionHash: record?.transaction_hash ?? null, checkedAt: null }
     if (!record || record.status !== 'SUCCESS') return { ...base, status: 'PENDING' }
     if (!record.contract_address) return { ...base, status: 'UNAVAILABLE' }
     let timer
     try {
       const hash = await Promise.race([
-        chain.read(lot.blockchain_event_id, record.contract_address),
-        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Chain timeout')), timeoutMs) }),
+        chain.read(eventId, record.contract_address, record.chain_id),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Chain timeout')), waitMs) }),
       ])
-      return { ...base, checkedAt: new Date().toISOString(), status: hash && hash === chain.hash(lot.provenance) && hash === record.data_hash ? 'MATCH' : 'MISMATCH' }
+      return { ...base, checkedAt: new Date().toISOString(),
+        status: !hash ? 'UNAVAILABLE' : matches(hash) && hash === record.data_hash ? 'MATCH' : 'MISMATCH' }
     } catch { return { ...base, status: 'UNAVAILABLE' } }
     finally { clearTimeout(timer) }
+  }
+  async function verifyLogs(logs) {
+    const pending = []
+    const statuses = logs.map(({ batch_id, version, record }, index) => {
+      if (record?.status !== 'SUCCESS') return 'PENDING'
+      const matches = payloadHashes({ ...version, batch_id }, chain.hash, chain.hashLegacy, { strictDetails: true })
+      if (record.data_hash && !matches.has(record.data_hash)) return 'MISMATCH'
+      if (record.contract_address) pending.push({ index, version, record, matches })
+      return 'UNAVAILABLE'
+    })
+    const deadline = Date.now() + timeoutMs
+    let next = 0
+    await Promise.all(Array.from({ length: Math.min(6, pending.length) }, async () => {
+      while (next < pending.length) {
+        const waitMs = deadline - Date.now()
+        if (waitMs <= 0) break
+        const { index, version, record, matches } = pending[next++]
+        statuses[index] = (await proof(version.blockchain_event_id, null, record, {
+          matches: hash => matches.has(hash), waitMs,
+        })).status
+      }
+    }))
+    return statuses
   }
   async function publicTrace(code) {
     if (!UUID.test(String(code))) fail('Không tìm thấy mã truy xuất', 404)
@@ -75,40 +99,67 @@ function createTraceService(repo, chain, { timeoutMs = 2500 } = {}) {
     if (qr.status === 'REVOKED') return { status: 'REVOKED' }
     const lot = await repo.findLot(qr.lot_id)
     if (!lot) fail('Không tìm thấy lô hàng', 404)
-    const trace = await dossier(lot)
+    const trace = await dossier(lot, qr.issuance_transport_id ?? false)
     const last = await repo.findQr(code)
     return last?.status === 'ACTIVE' ? { status: 'ACTIVE', trace } : { status: 'REVOKED' }
   }
-  async function dossier(lot) {
+  async function dossier(lot, packagingTransportId) {
+    const isPublic = packagingTransportId !== undefined
     const origin = lot.provenance
     const harvestDate = origin.harvest.harvest_date
     // Harvest input is a calendar day in Vietnam, not the actual time of harvest.
     const harvestDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(harvestDate))
     const logsBefore = new Date(new Date(`${harvestDay}T00:00:00+07:00`).getTime() + 86400000).toISOString()
-    const [logs, transports] = await Promise.all([repo.logs(lot.batch_id, logsBefore), repo.transports(lot.id)])
-    const publicLogs = logs.filter(log => log.batch_id === lot.batch_id && log.lifecycle_status === 'CONFIRMED' &&
+    const [logs, transports, packaging] = await Promise.all([
+      repo.logs(lot.batch_id, logsBefore), repo.transports(lot.id, packagingTransportId),
+      packagingTransportId === false ? [] : repo.packaging(lot.id, packagingTransportId),
+    ])
+    const confirmedLogs = logs.filter(log => log.batch_id === lot.batch_id && log.lifecycle_status === 'CONFIRMED' &&
       log.version?.id === log.current_version_id && log.version.status === 'ACTIVE' &&
-      new Date(log.version.log_date) < new Date(logsBefore)).map(log => {
-        const version = log.version
-        const details = {}
-        for (const key of DETAIL_KEYS[version.log_type] ?? []) {
-          const value = scalar(version.details?.[key])
-          if (value !== null) details[key] = value
-        }
-        return { type: text(version.log_type), date: text(version.log_date), imageUrl: imageUrl(version.image_url), details, blockchainStatus: ['SUCCESS', 'PENDING', 'FAILED'].includes(log.recordedStatus) ? log.recordedStatus : null }
-      })
-    const publicTransports = transports.filter(trip => trip.harvest_lot_id === lot.id).map(trip => ({
+      new Date(log.version.log_date) < new Date(logsBefore))
+    const verification = isPublic ? verifyLogs(confirmedLogs) : []
+    const publicLogs = Promise.resolve(verification).then(statuses => confirmedLogs.map((log, index) => {
+      const version = log.version
+      const verificationStatus = statuses[index]
+      const details = {}
+      for (const key of DETAIL_KEYS[version.log_type] ?? []) {
+        const value = scalar(version.details?.[key])
+        if (value !== null) details[key] = value
+      }
+      return { type: text(version.log_type), date: text(version.log_date),
+        imageUrl: imageUrl(version.image_url), details,
+        blockchainStatus: log.record?.status ?? null, ...(isPublic ? { verificationStatus } : {}) }
+    }))
+    const publicTransports = transports.filter(trip => trip.harvest_lot_id === lot.id &&
+      (!packagingTransportId || trip.id === packagingTransportId)).map(trip => ({
       code: text(trip.transport_code), date: text(trip.transport_date), status: text(trip.status), quantity: scalar(trip.quantity),
+      receivedQuantity: scalar(trip.received_quantity),
+      receiptOutcome: ['FULL', 'PARTIAL', 'REJECTED'].includes(trip.receipt_outcome) ? trip.receipt_outcome : null,
       recipientName: text(trip.recipient?.name),
       events: (trip.events ?? []).map(event => ({ type: text(event.event_type), date: text(event.occurred_at),
         imageUrl: imageUrl(event.payload?.deliveryReport?.proofImageUrl),
         temperature: scalar(event.payload?.temperature), trackingStatus: text(event.payload?.trackingStatus), blockchainStatus: text(event.blockchain_status) })),
     }))
+    const [harvestProof, packagingDetails, projectedLogs] = await Promise.all([
+      repo.proof(lot.blockchain_event_id).then(record => proof(lot.blockchain_event_id, origin, record)),
+      Promise.all(packaging.map(async ({ snapshot: item, eventId, record }) => ({
+        transportCode: text(item.transportCode), distributorName: text(item.distributorName),
+        packagedDate: text(item.packagedDate), quantity: scalar(item.quantity), specification: text(item.specification),
+        inspectionDate: text(item.inspectionDate), inspectionUnit: text(item.inspectionUnit),
+        inspectionResult: typeof item.inspectionResult === 'string' ? item.inspectionResult.slice(0, 1000) : null,
+        blockchainStatus: record?.status ?? 'PENDING',
+        ...(isPublic
+          ? { verificationStatus: (await proof(eventId, item, record)).status }
+          : { transactionHash: record?.transaction_hash ?? null }),
+      }))),
+      publicLogs,
+    ])
+    if (isPublic) delete harvestProof.transactionHash
     return {
       lotCode: text(lot.lot_code), species: text(origin.batch.species), quantity: scalar(lot.quantity), harvestDate: text(harvestDate),
       farm: { name: text(origin.farm.name), address: text(origin.farm.address) }, pond: { code: text(origin.pond.code), name: text(origin.pond.name) },
       batch: { code: text(origin.batch.batch_code), seedSource: text(origin.batch.seed_source), stockingDate: text(origin.batch.stocking_date) },
-      logs: publicLogs, transports: publicTransports, proof: await proof(lot),
+      logs: projectedLogs, transports: publicTransports, packaging: packagingDetails, proof: harvestProof,
     }
   }
   return { get, issue, revoke, publicTrace, dossier,

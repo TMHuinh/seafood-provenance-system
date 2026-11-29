@@ -343,6 +343,7 @@ export interface BatchDetailResponse {
 export type FarmingLogType = 'FEEDING' | 'MEDICINE' | 'WATER_QUALITY' | 'CARE' | 'ENVIRONMENT' | 'MORTALITY' | 'OTHER'
 
 export interface FarmingLog {
+  validation_issue?: string | null
   id: string
   batch_id: string
   created_by: string
@@ -384,7 +385,7 @@ export interface FarmingLogVerifyRecord {
   logDate: string
   dataHash: string | null
   onChainDataHash: string | null
-  status: 'SYNCED' | 'DESYNCED' | 'DRAFT'
+  status: 'SYNCED' | 'DESYNCED' | 'DRAFT' | 'PENDING' | 'UNAVAILABLE' | 'REVOKED'
   issues: string[]
   record: { eventType: string; status: BlockchainStatus; txHash: string | null; dataHash: string } | null
 }
@@ -393,7 +394,7 @@ export interface FarmingLogVerifyResponse {
   success: boolean
   batchId: string
   checkedAt: string
-  summary: { total: number; verified: number; desynced: number; drafts: number }
+  summary: { total: number; verified: number; desynced: number; drafts: number; pending: number; unavailable: number; revoked: number }
   details: FarmingLogVerifyRecord[]
 }
 

@@ -54,7 +54,7 @@ function createLotsRepository(db) {
       const bounds = dateBounds(options)
       const cutoff = new Date().toISOString()
       return all(() => {
-        let query = scope(db.rpc('production_harvests', { p_actor: profile.id }, { get: true }).select(`id,quantity,harvest_date,${PARENTS},lots:harvest_lots(id,provenance)`).lte('created_at', cutoff), profile, options)
+        let query = scope(db.rpc('production_harvests', { p_actor: profile.id }, { get: true }).select(`id,quantity,harvest_date,created_at,${PARENTS},lots:harvest_lots(id,provenance)`).lte('created_at', cutoff), profile, options)
         if (bounds.from) query = query.gte('harvest_date', bounds.from)
         if (bounds.until) query = query.lt('harvest_date', bounds.until)
         // Species is taken from the harvest snapshot in the service, including legacy harvests.

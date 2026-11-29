@@ -1,9 +1,10 @@
 const { requirePondAction } = require('../ponds/pond-access')
+const { blockchainPayload, payloadHashes } = require('./farming-log-proof')
 const farmingLogsRepository = require('./farming-logs.repository')
-const { normalizeFarmingLogInput, UUID_PATTERN } = require('./farming-logs.validation')
+const { normalizeFarmingLogInput, validateFarmingLog, farmingLogIssue, UUID_PATTERN } = require('./farming-logs.validation')
 const blockchainService = require('../blockchain/blockchain.service')
+const outbox = require('../blockchain/blockchain.outbox')
 const batchesRepository = require('../batches/batches.repository')
-const LOG_NOT_FOUND = 'Không tìm thấy nhật ký nuôi'
 
 function createHttpError(message, status) {
   const error = new Error(message)
@@ -16,6 +17,8 @@ function validateId(id, fieldName = 'ID') {
     throw createHttpError(`${fieldName} không hợp lệ`, 400)
   }
 }
+
+const LOG_NOT_FOUND = 'Không tìm thấy nhật ký nuôi'
 
 async function requireAccessibleBatch(profile, batchId, action, notFound = 'Không tìm thấy lô nuôi') {
   validateId(batchId, 'Mã lô nuôi (batchId)')
@@ -39,8 +42,9 @@ async function requireAccessibleLog(profile, id, action) {
 
 async function create(profile, input) {
   const logData = normalizeFarmingLogInput(input)
-  await requireAccessibleBatch(profile, logData.batch_id, 'LOG_CREATE')
-  return farmingLogsRepository.create(profile.id, logData)
+  const batch = await requireAccessibleBatch(profile, logData.batch_id, 'LOG_CREATE')
+  const log = await farmingLogsRepository.create(profile.id, logData)
+  return { ...log, validation_issue: farmingLogIssue(log, batch) }
 }
 
 async function authorizeImageUpload(profile, batchId) {
@@ -48,7 +52,7 @@ async function authorizeImageUpload(profile, batchId) {
 }
 
 async function update(profile, id, input) {
-  const { log: existing } = await requireAccessibleLog(profile, id, 'LOG_EDIT')
+  const { log: existing, batch } = await requireAccessibleLog(profile, id, 'LOG_EDIT')
   if (existing.lifecycle_status !== 'DRAFT') throw createHttpError('Nhật ký đã xác nhận; hãy dùng chức năng Đính chính', 409)
 
   const changes = normalizeFarmingLogInput({
@@ -56,46 +60,25 @@ async function update(profile, id, input) {
     batchId: existing.batch_id,
   })
 
-  return farmingLogsRepository.applyChange(profile.id, existing, 'EDIT', { changes })
+  const log = await farmingLogsRepository.applyChange(profile.id, existing, 'EDIT', { changes })
+  return { ...log, validation_issue: farmingLogIssue(log, batch) }
 }
 
-function blockchainPayload(log) {
-  return {
-    batchId: log.batch_id,
-    logType: log.log_type,
-    logDate: new Date(log.log_date).toISOString(),
-    details: log.details,
-  }
-}
-
-function legacyInputOrderDetails(logType, details) {
-  switch (logType) {
-    case 'FEEDING': return { feedType: details.feedType, feedAmount: details.feedAmount, note: details.note }
-    case 'WATER_QUALITY': return { temperature: details.temperature, salinity: details.salinity, ph: details.ph, dissolvedOxygen: details.dissolvedOxygen, note: details.note }
-    case 'MEDICINE': return { medicineName: details.medicineName, dose: details.dose, note: details.note }
-    case 'MORTALITY': return { mortalityCount: details.mortalityCount, cause: details.cause, note: details.note }
-    default: return { description: details.description }
-  }
-}
-
-async function anchorVersion(log, profile, eventId, correctionReason = null, options = {}) {
-  const result = await blockchainService.createRecord({ batchId: log.batch_id, entityType: 'FARMING_LOG', entityId: log.id, eventType: 'FARMING_LOG_RECORDED', eventId, payload: blockchainPayload(log), status: 'PENDING' })
-  if (!result.submitted) throw createHttpError('Không thể xác nhận dữ liệu trên Blockchain', 502)
-  const anchored = { ...log, data_hash: result.dataHash, tx_hash: result.record.transaction_hash }
-  return farmingLogsRepository.createVersion(anchored, profile.id, correctionReason, eventId, { ...options, blockNumber: result.record.block_number })
-}
-
-function reserveAnchor(profile, log, action, payload) {
-  if (!blockchainService.isContractConfigured()) throw createHttpError('Thiếu cấu hình chứng thực trên Blockchain', 502)
-  return farmingLogsRepository.reserveAnchor(profile.id, log, action, blockchainService.hashData(payload))
+async function deliverCommitted(log, eventId) {
+  try { await outbox.deliver(eventId) }
+  catch (error) { console.error('Bằng chứng nhật ký đang chờ worker:', error.message) }
+  // A failed chain call must not turn a committed business operation into an HTTP error.
+  try { return await farmingLogsRepository.findById(log.id) ?? log } catch { return log }
 }
 
 async function confirm(profile, id) {
-  const { log: existing } = await requireAccessibleLog(profile, id, 'LOG_CONFIRM')
+  const { log: existing, batch } = await requireAccessibleLog(profile, id, 'LOG_CONFIRM')
   if (existing.lifecycle_status !== 'DRAFT') throw createHttpError('Chỉ bản nháp mới có thể xác nhận', 409)
-  const eventId = await reserveAnchor(profile, existing, 'CONFIRM', blockchainPayload(existing))
-  const version = await anchorVersion(existing, profile, eventId)
-  return farmingLogsRepository.applyChange(profile.id, existing, 'CONFIRM', { version: version.id })
+  validateFarmingLog(existing, batch)
+  const eventId = blockchainService.buildEventId('FARMING_LOG_RECORDED', id)
+  const payload = blockchainPayload(existing)
+  const log = await farmingLogsRepository.commitLifecycle(existing, profile.id, 'CONFIRM', {}, null, payload, blockchainService.hashData(payload))
+  return deliverCommitted(log, eventId)
 }
 
 async function correct(profile, id, input) {
@@ -108,9 +91,11 @@ async function correct(profile, id, input) {
   const changes = normalizeFarmingLogInput({ ...input, batchId: existing.batch_id })
   const nextVersion = existing.current_version + 1
   const candidate = { ...existing, ...changes, current_version: nextVersion }
-  const eventId = await reserveAnchor(profile, existing, 'CORRECT', blockchainPayload(candidate))
-  const version = await anchorVersion(candidate, profile, eventId, reason, { supersedesVersionId: existing.current_version_id, evidenceUrl: input.evidenceUrl })
-  return farmingLogsRepository.applyChange(profile.id, existing, 'CORRECT', { version: version.id })
+  validateFarmingLog(candidate, batch)
+  const eventId = `${blockchainService.buildEventId('FARMING_LOG_RECORDED', id)}:v${nextVersion}`
+  const payload = blockchainPayload(candidate)
+  const log = await farmingLogsRepository.commitLifecycle(existing, profile.id, 'CORRECT', changes, reason, payload, blockchainService.hashData(payload), input.evidenceUrl ?? null)
+  return deliverCommitted(log, eventId)
 }
 
 async function revoke(profile, id, input) {
@@ -118,11 +103,10 @@ async function revoke(profile, id, input) {
   if (existing.lifecycle_status !== 'CONFIRMED') throw createHttpError('Nhật ký không ở trạng thái có thể thu hồi', 409)
   const reason = String(input?.reason ?? '').trim()
   if (reason.length < 3 || reason.length > 1000) throw createHttpError('Lý do thu hồi phải có từ 3 đến 1000 ký tự', 400)
+  const eventId = `${blockchainService.buildEventId('FARMING_LOG_RECORDED', id)}:revoke:v${existing.current_version}`
   const payload = { targetEventId: existing.current_version_id, reason }
-  const eventId = await reserveAnchor(profile, existing, 'REVOKE', payload)
-  const result = await blockchainService.createRecord({ batchId: existing.batch_id, entityType: 'FARMING_LOG', entityId: id, eventType: 'FARMING_LOG_RECORDED', eventId, payload, status: 'PENDING' })
-  if (!result.submitted) throw createHttpError('Không thể ghi nhận thu hồi trên Blockchain', 502)
-  return farmingLogsRepository.applyChange(profile.id, existing, 'REVOKE', { reason })
+  const log = await farmingLogsRepository.commitLifecycle(existing, profile.id, 'REVOKE', {}, reason, payload, blockchainService.hashData(payload))
+  return deliverCommitted(log, eventId)
 }
 
 async function history(profile, id) {
@@ -134,9 +118,11 @@ async function history(profile, id) {
 }
 
 async function listByBatch(profile, batchId) {
-  await requireAccessibleBatch(profile, batchId, 'READ')
+  const batch = await requireAccessibleBatch(profile, batchId, 'READ')
   const items = await farmingLogsRepository.findAllByBatch(batchId)
-  return { count: items.length, items }
+  return { count: items.length, items: items.map(log => ({
+    ...log, validation_issue: log.lifecycle_status === 'REVOKED' ? null : farmingLogIssue(log, batch),
+  })) }
 }
 
 async function verify(profile, batchId) {
@@ -149,37 +135,38 @@ async function verify(profile, batchId) {
   const versionsById = new Map(versions.map(version => [version.id, version]))
 
   const details = await Promise.all(logs.map(async (log) => {
-    const payload = blockchainPayload(log)
-    const legacyPayload = { batchId: log.batch_id, logType: log.log_type, logDate: log.log_date, details: log.details }
-    const recomputedHash = blockchainService.hashData(payload)
-    const legacyHash = blockchainService.hashLegacyData(legacyPayload)
-    const legacyInputHash = blockchainService.hashLegacyData({
-      ...payload,
-      details: legacyInputOrderDetails(log.log_type, log.details),
-    })
-    const validPayloadHashes = new Set([recomputedHash, legacyHash, legacyInputHash])
+    const validPayloadHashes = payloadHashes(log, blockchainService.hashData, blockchainService.hashLegacyData)
     const storedMatches = Boolean(log.data_hash) && validPayloadHashes.has(log.data_hash)
     const baseEventId = blockchainService.buildEventId('FARMING_LOG_RECORDED', log.id)
     const eventId = versionsById.get(log.current_version_id)?.blockchain_event_id ?? (log.current_version > 1 ? `${baseEventId}:v${log.current_version}` : baseEventId)
     const record = recordByEventId.get(eventId) ?? null
-    const onChainDataHash = log.lifecycle_status === 'DRAFT'
-      ? ''
-      : await blockchainService.getDataHashFromContract(eventId, record?.contract_address)
+    let onChainDataHash = '', unavailable = false
+    if (log.lifecycle_status === 'CONFIRMED' && record?.status === 'SUCCESS') {
+      try { onChainDataHash = await blockchainService.getDataHashFromContract(eventId, record.contract_address, record.chain_id) }
+      catch { unavailable = true }
+    }
 
     const issues = []
-    if (log.lifecycle_status !== 'DRAFT') {
+    if (log.lifecycle_status === 'CONFIRMED') {
       if (!log.data_hash) issues.push('Chưa có data_hash trên nhật ký')
       else if (!storedMatches) issues.push('Văn bản dữ liệu hiện tại không khớp data_hash đã lưu')
       if (!record) issues.push('Không có bản ghi trên blockchain_records')
       else if (record.status === 'FAILED') issues.push('Giao dịch trên blockchain đã thất bại')
       else if (record.status === 'PENDING') issues.push('Giao dịch chưa được xác nhận trên blockchain')
       else if (!validPayloadHashes.has(record.data_hash)) issues.push('data_hash của blockchain_records không khớp')
-      if (!onChainDataHash) issues.push('Không có bằng chứng trên Smart Contract')
-      else if (!validPayloadHashes.has(onChainDataHash)) issues.push('data_hash trên Smart Contract không khớp dữ liệu hiện tại')
+      if (unavailable) issues.push('Không thể đối soát Blockchain tại thời điểm kiểm tra')
+      else if (record?.status === 'SUCCESS' && !onChainDataHash) issues.push('Không có bằng chứng trên Smart Contract')
+      else if (onChainDataHash && !validPayloadHashes.has(onChainDataHash)) issues.push('data_hash trên Smart Contract không khớp dữ liệu hiện tại')
       if (onChainDataHash && log.data_hash && onChainDataHash !== log.data_hash) issues.push('data_hash trong nhật ký không khớp Smart Contract')
       if (onChainDataHash && record && onChainDataHash !== record.data_hash) issues.push('blockchain_records không khớp Smart Contract')
     }
 
+    const mismatch = !storedMatches || (record && !validPayloadHashes.has(record.data_hash))
+    const verificationStatus = log.lifecycle_status === 'DRAFT' ? 'DRAFT'
+      : log.lifecycle_status === 'REVOKED' ? 'REVOKED'
+      : mismatch ? 'DESYNCED'
+      : !record || record.status !== 'SUCCESS' ? 'PENDING'
+      : unavailable ? 'UNAVAILABLE' : issues.length ? 'DESYNCED' : 'SYNCED'
     return {
       id: log.id,
       eventId,
@@ -187,7 +174,7 @@ async function verify(profile, batchId) {
       logDate: log.log_date,
       dataHash: log.data_hash,
       onChainDataHash: onChainDataHash || null,
-      status: log.lifecycle_status === 'DRAFT' ? 'DRAFT' : (issues.length === 0 ? 'SYNCED' : 'DESYNCED'),
+      status: verificationStatus,
       issues,
       record: record
         ? {
@@ -205,12 +192,16 @@ async function verify(profile, batchId) {
     verified: details.filter((item) => item.status === 'SYNCED').length,
     desynced: details.filter((item) => item.status === 'DESYNCED').length,
     drafts: details.filter((item) => item.status === 'DRAFT').length,
+    pending: details.filter((item) => item.status === 'PENDING').length,
+    unavailable: details.filter((item) => item.status === 'UNAVAILABLE').length,
+    revoked: details.filter((item) => item.status === 'REVOKED').length,
   }
 
   return { batchId, checkedAt: new Date().toISOString(), summary, details }
 }
 
-// The database reserves shared proof state; also avoid duplicate work within this process.
+// Local fast rejection; commit_farming_log also locks/CAS-checks across processes.
+// Its transaction commits business data + outbox, with chain delivery afterwards.
 const mutatingLogs = new Set()
 async function mutate(id, operation) {
   validateId(id, 'Mã nhật ký')

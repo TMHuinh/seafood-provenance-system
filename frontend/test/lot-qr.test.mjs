@@ -8,14 +8,15 @@ import { createRenderer, h, nextTick, ref } from 'vue'
 // Execute the real SFC; replace only browser routing, API I/O and UI wrappers.
 const dataModule = source => `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`
 const vueUrl = import.meta.resolve('vue')
+const typesSource = await readFile(new URL('../src/types/index.ts', import.meta.url), 'utf8')
+const typesModule = dataModule(ts.transpileModule(typesSource, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText)
 const overlaySource = await readFile(new URL('../src/components/overlay-dismiss.ts', import.meta.url), 'utf8')
 const overlay = dataModule(ts.transpileModule(overlaySource, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText.replace("from 'vue'", `from ${JSON.stringify(vueUrl)}`))
-const types = dataModule(ts.transpileModule(await readFile(new URL('../src/types/index.ts', import.meta.url), 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText)
 const stubs = {
-  '../../types': types,
+  '../../types': typesModule,
   '../../components/overlay-dismiss': overlay,
   'vue-router': dataModule('export const useRouter = () => ({resolve: ({params}) => ({href: `/trace/${params.traceCode}`})})'),
-  '../api/client': dataModule('export class ApiError extends Error {} export const api = {get: (...a) => globalThis.qrTestApi.get(...a), post: (...a) => globalThis.qrTestApi.post(...a)}'),
+  '../api/client': dataModule('export class ApiError extends Error {}; export const api = {get: (...a) => globalThis.qrTestApi.get(...a), post: (...a) => globalThis.qrTestApi.post(...a)}'),
   'vuestic-ui': dataModule(`import {h,defineComponent} from ${JSON.stringify(vueUrl)};
     const component = tag => defineComponent({inheritAttrs:false,emits:['update:modelValue'],setup(_, {attrs,slots,emit}) {
       return () => h(tag, {...attrs,onInput:e=>emit('update:modelValue',e.target.value)}, slots.default?.());
@@ -38,7 +39,7 @@ async function loadSfc(path, extraStubs = {}) {
   return (await import(await compileSfc(path, extraStubs))).default
 }
 const Panel = await loadSfc('../src/components/LotQrPanel.vue')
-const node = (type, text = '') => ({ type, text, props: {}, children: [], parent: null, get options() { return this.children }, addEventListener() {}, open: false, showModal() { this.open = true }, close() { this.open = false } })
+const node = (type, text = '') => ({ type, text, props: {}, children: [], parent: null, get options() { return this.children }, addEventListener() {}, getRootNode() { return this.parent?.getRootNode() ?? this }, open: false, showModal() { this.open = true }, close() { this.open = false } })
 const renderer = createRenderer({
   createElement: type => node(type), createText: text => node('text', text), createComment: text => node('comment', text),
   setText: (el, text) => { el.text = text }, setElementText: (el, text) => { el.text = text; el.children = [] },
@@ -101,12 +102,13 @@ test('confirmed distributor issues and downloads real SVG, then revokes with rea
     assert.equal(nodes(view.root).find(n => n.props.download), undefined)
   } finally { view.close() }
 })
-test('other receiving distributor downloads but cannot revoke another publisher QR', async () => {
-  const view = mount({ get: async () => result(code) })
+test('a packaged shipment without its own QR can publish but has no QR to download yet', async () => {
+  const view = mount({ get: async () => result(null, true) })
   try {
     await settle()
     assert.equal(nodes(view.root).find(n => n.type === 'form'), undefined)
-    assert.ok(nodes(view.root).find(n => n.props.download))
+    assert.equal(nodes(view.root).find(n => n.props.download), undefined)
+    assert.ok(button(view.root, 'Phát hành'))
   } finally { view.close() }
 })
 test('legacy farm QR alone permits owner revocation', async () => {
@@ -137,15 +139,27 @@ test('late issue response cannot replace QR or permissions after switching lot',
     assert.equal(button(view.root, 'Thu hồi QR'), undefined)
   } finally { view.close() }
 })
-test('receipt page enables QR issuance only after successful receipt confirmation', async () => {
+test('receipt page enables QR issuance only after receipt and packaging confirmation', async () => {
+  const previousDocument = globalThis.Document
+  const previousShadowRoot = globalThis.ShadowRoot
   globalThis.qrTestPanel = Panel
   globalThis.qrTestHeader = await loadSfc('../src/components/PageHeader.vue')
   globalThis.qrTestEmpty = await loadSfc('../src/components/EmptyState.vue')
   globalThis.qrTestLoading = await loadSfc('../src/components/LoadingState.vue')
+  globalThis.qrTestReceiptForm = await loadSfc('../src/pages/transports/ReceiptForm.vue')
+  globalThis.qrTestReceiptSummary = await loadSfc('../src/pages/transports/ReceiptSummary.vue')
+  globalThis.qrTestPackagingDetails = await loadSfc('../src/components/LotPackagingDetails.vue')
+  globalThis.qrTestPackaging = await loadSfc('../src/pages/transports/PackagingForm.vue', {
+    '../../api/client': stubs['../api/client'],
+    '../../components/LotPackagingDetails.vue': dataModule('export default globalThis.qrTestPackagingDetails'),
+  })
   globalThis.qrTestReceiptQuery = ref({ trip: 'trip-a' })
   const Receipts = await loadSfc('../src/pages/transports/DistributorReceipts.vue', {
     '../../stores/auth.store': dataModule('export const useAuthStore = () => ({ organizationName: "Phân phối A" })'),
     'vue-router': dataModule('export const useRoute = () => ({ get query() { return globalThis.qrTestReceiptQuery.value } }); export const useRouter = () => ({ replace: async ({query}) => { globalThis.qrTestReceiptQuery.value = query } })'),
+    './ReceiptForm.vue': dataModule('export default globalThis.qrTestReceiptForm'),
+    './ReceiptSummary.vue': dataModule('export default globalThis.qrTestReceiptSummary'),
+    './PackagingForm.vue': dataModule('export default globalThis.qrTestPackaging'),
     '../../components/PageHeader.vue': dataModule('export default globalThis.qrTestHeader'),
     '../../components/EmptyState.vue': dataModule('export default globalThis.qrTestEmpty'),
     '../../components/LoadingState.vue': dataModule('export default globalThis.qrTestLoading'),
@@ -153,7 +167,7 @@ test('receipt page enables QR issuance only after successful receipt confirmatio
     '../../components/LotQrPanel.vue': dataModule('export default globalThis.qrTestPanel'),
     '../../components/CollectionToolbar.vue': dataModule(`import {h} from ${JSON.stringify(vueUrl)};export default {render:()=>h('nav')}`),
   })
-  let confirmed = false
+  let confirmed = false, packaged = null
   const paths = []
   // Initialize browser boundary without introducing a DOM or network dependency.
   const initial = mount({ get: async () => result() }); initial.close()
@@ -162,22 +176,47 @@ test('receipt page enables QR issuance only after successful receipt confirmatio
       paths.push(path)
       return path === '/transports/receiving' ? { items: [{
         id: 'trip-a', transport_code: 'TRIP-A', status: confirmed ? 'DELIVERED' : 'IN_TRANSIT',
+        receipt_outcome: confirmed ? 'FULL' : null, received_quantity: confirmed ? 10 : null,
         delivery_reported_at: '2026-11-08', transport_date: '2026-11-08', quantity: 10, from_location: 'Farm', to_location: 'Shop', events: [],
         lot: { id: 'lot-a', lot_code: 'LOT-A', provenance: { farm: { name: 'Farm' }, batch: { species: 'SHRIMP' }, pond: { name: 'Ao' } } },
-      }] } : result(null, true)
+      }] } : path.endsWith('/packaging') ? { packaging: packaged } : result(null, Boolean(packaged))
     },
-    post: async path => { assert.equal(path, '/transports/trip-a/confirm-delivery'); confirmed = true; return {} },
+    post: async (path, body) => {
+      if (path.endsWith('/packaging')) {
+        assert.equal(body.quantity, 10)
+        assert.equal(body.inspectionResult, 'Cảm quan đạt')
+        packaged = { ...body, transportCode: 'TRIP-A', distributorName: 'Phân phối A' }
+        return { packaging: packaged }
+      }
+      assert.equal(path, '/transports/trip-a/confirm-delivery')
+      assert.deepEqual(body, { receiptOutcome: 'FULL', receivedQuantity: 10, note: '' })
+      confirmed = true
+      return { transport: { status: 'DELIVERED', receipt_outcome: 'FULL', received_quantity: 10 } }
+    },
   }
+  globalThis.Document = class {}
+  globalThis.ShadowRoot = class {}
   const root = node('root'), app = renderer.createApp(Receipts); app.mount(root)
   try {
     await settle(); assert.equal(button(root, 'Phát hành'), undefined)
-    const fullReceipt = nodes(root).find(n => n.type === 'input' && n.props.value === 'FULL')
+    const fullReceipt = nodes(root).find(n => n.type === 'input' && n.props.type === 'radio' && n.props.value === 'FULL')
+    assert.ok(fullReceipt)
     fullReceipt.props['onUpdate:modelValue']('FULL'); await nextTick()
-    const receiptForm = nodes(root).find(n => n.type === 'form' && n.props.class === 'receipt-form')
-    receiptForm.props.onSubmit({ preventDefault() {} }); await settle()
+    await nodes(root).find(n => n.type === 'form' && n.props.class === 'receipt-form').props.onSubmit({ preventDefault() {} }); await settle()
+    assert.equal(button(root, 'Phát hành'), undefined)
+    const packagingForm = nodes(root).find(n => n.type === 'form')
+    const fields = nodes(packagingForm).filter(n => (n.type === 'input' && n.props.type == null) || n.type === 'textarea')
+    for (const [index, value] of ['Túi 500 g', 'Đơn vị A', 'Cảm quan đạt'].entries()) {
+      fields[index].props['onUpdate:modelValue'](value)
+    }
+    await packagingForm.props.onSubmit({ preventDefault() {} }); await settle()
     assert.ok(button(root, 'Phát hành'))
     assert.ok(paths.includes('/transports/trip-a/qr'))
-  } finally { app.unmount() }
+  } finally {
+    app.unmount()
+    globalThis.Document = previousDocument
+    globalThis.ShadowRoot = previousShadowRoot
+  }
 })
 
 test('collection toolbar resets search and status, and bounds pagination controls', async () => {
@@ -208,11 +247,13 @@ test('transport UI distinguishes reported delivery from confirmed receipt', asyn
   globalThis.qrTestHeader = await loadSfc('../src/components/PageHeader.vue')
   globalThis.qrTestEmpty = await loadSfc('../src/components/EmptyState.vue')
   globalThis.qrTestProgress = await loadSfc('../src/pages/transports/TransportProgress.vue')
+  globalThis.qrTestReceiptSummary = await loadSfc('../src/pages/transports/ReceiptSummary.vue')
   const Transport = await loadSfc('../src/pages/transports/TransporterDashboard.vue', {
     '../../api/client': stubs['../api/client'],
     '../../components/PageHeader.vue': dataModule('export default globalThis.qrTestHeader'),
     '../../components/EmptyState.vue': dataModule('export default globalThis.qrTestEmpty'),
     './TransportProgress.vue': dataModule('export default globalThis.qrTestProgress'),
+    './ReceiptSummary.vue': dataModule('export default globalThis.qrTestReceiptSummary'),
     '../../stores/auth.store': dataModule("export const useAuthStore = () => ({ fullName: 'Huynh' })"),
   })
   const initial = mount({ get: async () => result() }); initial.close()

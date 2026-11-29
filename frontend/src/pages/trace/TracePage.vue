@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { VaAlert, VaButton } from 'vuestic-ui'
+import LotPackagingDetails from '../../components/LotPackagingDetails.vue'
 import { api, ApiError } from '../../api/client'
 import { FARMING_LOG_TYPE_LABELS, SPECIES_LABELS } from '../../types'
 import type { PublicTraceResponse } from '../../types/trace'
@@ -18,6 +19,7 @@ const logPage = ref(1)
 const journal = ref<HTMLDetailsElement | null>(null)
 const logs = computed(() => (result.value?.status === 'ACTIVE' ? result.value.trace.logs : []))
 const summary = computed(() => summarizeLogs(logs.value))
+const mismatchedLogs = computed(() => logs.value.filter(log => log.verificationStatus === 'MISMATCH').length)
 const productSections = computed(() => [
   {
     id: 'feeding',
@@ -89,10 +91,16 @@ const recordedLabels: Record<string, string> = {
   UNKNOWN: 'Chưa xác định',
 }
 const proofLabels = {
-  MATCH: 'Hash snapshot thu hoạch khớp với Blockchain',
-  MISMATCH: 'Hash snapshot thu hoạch không khớp với Blockchain',
-  PENDING: 'Chưa có bản ghi Blockchain để đối soát thu hoạch',
-  UNAVAILABLE: 'Hiện không thể đối soát thu hoạch với Blockchain',
+  MATCH: 'Đã kiểm tra. Thông tin thu hoạch khớp với hồ sơ đã lưu.',
+  MISMATCH: 'Thông tin thu hoạch có sai lệch so với hồ sơ đã lưu. Vui lòng hỏi nhà phân phối.',
+  PENDING: 'Thông tin thu hoạch đang chờ được kiểm tra.',
+  UNAVAILABLE: 'Tạm thời chưa thể kiểm tra thông tin thu hoạch. Vui lòng thử lại sau.',
+}
+const logCheckLabels = {
+  MATCH: 'Đã kiểm tra. Nội dung khớp với hồ sơ đã lưu.',
+  MISMATCH: 'Dữ liệu hiện tại không khớp với hồ sơ đã xác nhận.',
+  PENDING: 'Nhật ký đang chờ được kiểm tra.',
+  UNAVAILABLE: 'Tạm thời chưa thể kiểm tra nhật ký này.',
 }
 const detailLabels: Record<string, string> = {
   feedType: 'Loại thức ăn',
@@ -281,6 +289,9 @@ onBeforeUnmount(() => {
         <p class="eyebrow">QUÁ TRÌNH NUÔI</p>
         <h2>Được chăm sóc như thế nào?</h2>
         <p>Nhìn nhanh các sản phẩm được ghi nhận trong vụ nuôi của lô hàng.</p>
+        <va-alert v-if="mismatchedLogs" color="danger">
+          Có {{ mismatchedLogs }} nhật ký có sai lệch so với hồ sơ đã xác nhận. Xem chi tiết trong nhật ký vụ nuôi.
+        </va-alert>
       </div>
       <div class="care-grid">
         <section
@@ -303,6 +314,9 @@ onBeforeUnmount(() => {
                 <h4>{{ product.name }}</h4>
                 <span>{{ product.count }} lần</span>
               </div>
+              <p v-if="product.mismatchCount" class="product-mismatch">
+                <strong>Có sai lệch</strong> · {{ product.mismatchCount }}/{{ product.count }} bản ghi
+              </p>
               <p class="product-dates">
                 {{ date(product.firstUsed) }} <span aria-label="đến">→</span>
                 {{ date(product.lastUsed) }}
@@ -372,11 +386,10 @@ onBeforeUnmount(() => {
           <li v-for="(log, index) in visibleLogs" :key="`${logPage}-${index}`">
             <h3>{{ labels[log.type] || log.type }}</h3>
             <p>{{ time(log.date) }}</p>
-            <p class="muted">
-              Blockchain:
-              {{ recordedLabels[log.blockchainStatus || 'UNKNOWN'] || 'Chưa xác định' }} (trạng thái
-              ghi nhận)
-            </p>
+            <va-alert v-if="log.verificationStatus === 'MISMATCH'" color="danger">
+              {{ logCheckLabels.MISMATCH }}
+            </va-alert>
+            <p v-else class="muted">{{ logCheckLabels[log.verificationStatus ?? 'UNAVAILABLE'] }}</p>
             <dl class="facts">
               <div v-for="detail in technicalDetails(log.details)" :key="detail.key">
                 <dt>{{ detail.label }}</dt>
@@ -403,8 +416,7 @@ onBeforeUnmount(() => {
         </p>
       </details>
       <section id="verification" class="trace-card proof-card">
-        <p class="eyebrow">BẰNG CHỨNG GHI NHẬN</p>
-        <h2>Đối soát thu hoạch với Blockchain</h2>
+        <h2>Kiểm tra thông tin thu hoạch</h2>
         <va-alert
           :color="
             result.trace.proof.status === 'MATCH'
@@ -415,19 +427,11 @@ onBeforeUnmount(() => {
           "
           >{{ proofLabels[result.trace.proof.status] }}</va-alert
         >
-        <p>
-          Trạng thái ghi nhận:
-          {{ recordedLabels[result.trace.proof.recordedStatus || 'UNKNOWN'] || 'Chưa xác định' }}.
-        </p>
         <p v-if="result.trace.proof.checkedAt">
           Thời điểm kiểm tra: {{ time(result.trace.proof.checkedAt) }}
         </p>
-        <p v-if="result.trace.proof.transactionHash" class="hash">
-          Giao dịch: {{ result.trace.proof.transactionHash }}
-        </p>
         <p class="muted">
-          Kết quả này chỉ đối soát snapshot thu hoạch. Trạng thái ghi nhận nhật ký và vận chuyển
-          không phải kết quả đối soát trực tiếp các mốc đó.
+          Kết quả kiểm tra nhật ký hiển thị tại từng mục. Các mốc vận chuyển hiển thị trạng thái ghi nhận.
         </p>
       </section>
       <section id="journey" class="trace-card journey-card">
@@ -442,7 +446,13 @@ onBeforeUnmount(() => {
             <h3>{{ trip.code }}</h3>
             <span class="trip-status">{{ labels[trip.status] || trip.status }}</span>
           </div>
-          <p>{{ date(trip.date) }} · {{ Number(trip.quantity).toLocaleString('vi-VN') }} kg</p>
+          <p>{{ date(trip.date) }}</p>
+          <p v-if="trip.quantity != null">Khối lượng gửi <strong>{{ Number(trip.quantity).toLocaleString('vi-VN') }} kg</strong></p>
+          <p v-if="trip.receivedQuantity != null">
+            Khối lượng thực nhận <strong>{{ Number(trip.receivedQuantity).toLocaleString('vi-VN') }} kg</strong>
+            <span v-if="trip.receiptOutcome === 'PARTIAL'"> · Nhận một phần</span>
+          </p>
+          <p v-else-if="trip.status === 'DELIVERED'" class="muted">Chưa ghi khối lượng thực nhận.</p>
           <p v-if="trip.recipientName">
             {{
               trip.status === 'DELIVERED' ? 'Đơn vị đã xác nhận nhận hàng' : 'Đơn vị nhận dự kiến'
@@ -463,9 +473,8 @@ onBeforeUnmount(() => {
               />
               <p v-if="event.temperature != null">Nhiệt độ: {{ event.temperature }} °C</p>
               <p class="muted">
-                Blockchain:
-                {{ recordedLabels[event.blockchainStatus || 'UNKNOWN'] || 'Chưa xác định' }} (trạng
-                thái ghi nhận)
+                Ghi nhận hồ sơ:
+                {{ recordedLabels[event.blockchainStatus || 'UNKNOWN'] || 'Chưa xác định' }}
               </p>
             </li>
           </ol>
@@ -473,10 +482,9 @@ onBeforeUnmount(() => {
         </article>
         <p v-if="!result.trace.transports?.length">Chưa có thông tin vận chuyển cho lô này.</p>
       </section>
-      <section class="trace-card inspection-card">
-        <p class="eyebrow">THÔNG TIN BỔ SUNG</p>
-        <h2>Đóng gói và kiểm định</h2>
-        <p>Chưa có thông tin đóng gói và kiểm định trong hồ sơ này.</p>
+      <section class="trace-card" aria-labelledby="packaging-title">
+        <h2 id="packaging-title">Thông tin đóng gói và kiểm định</h2>
+        <LotPackagingDetails :items="result.trace.packaging ?? []" public-view />
       </section>
       <footer class="trace-footer">
         <span class="footer-brand">≈ Thủy sản Xanh</span>
@@ -829,6 +837,11 @@ onBeforeUnmount(() => {
   margin-top: 8px;
   color: var(--app-muted);
 }
+.product-mismatch {
+  margin: 6px 0 0;
+  color: var(--app-danger, #952d2d);
+  font-size: 12px;
+}
 .product-dates span {
   padding-inline: 4px;
 }
@@ -969,16 +982,6 @@ onBeforeUnmount(() => {
   padding: var(--app-space-1) var(--app-space-2);
   border-radius: var(--app-pill-radius);
   background: var(--app-canvas);
-  color: var(--app-muted);
-}
-.inspection-card {
-  background: transparent;
-  border-style: dashed;
-}
-.inspection-card h2 {
-  font-size: 18px;
-}
-.inspection-card p:last-child {
   color: var(--app-muted);
 }
 .trace-footer {

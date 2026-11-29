@@ -47,24 +47,6 @@ async function findById(id) {
   return projectLog(data)
 }
 
-function reserveAnchor(actor, log, operation, hash) {
-  return callWriteRpc('reserve_farming_log_anchor', {
-    p_actor: actor, p_log: log.id, p_updated_at: log.updated_at, p_mode: operation, p_hash: hash,
-  })
-}
-
-function applyChange(actor, log, operation, { changes = null, version = null, reason = null } = {}) {
-  return callWriteRpc('apply_farming_log_change', {
-    p_actor: actor, p_log: log.id, p_updated_at: log.updated_at, p_mode: operation,
-    p_changes: changes, p_version: version, p_reason: reason,
-  })
-}
-
-async function findVersionByEvent(eventId) {
-  const { data, error } = await supabase.from('farming_log_versions').select('*').eq('blockchain_event_id', eventId).maybeSingle()
-  if (error) throw error
-  return data
-}
 async function findCurrentVersions(ids) {
   const rows = []
   const unique = [...new Set(ids.filter(Boolean))]
@@ -76,42 +58,23 @@ async function findCurrentVersions(ids) {
   return rows
 }
 
-async function createVersion(log, correctedBy, correctionReason, blockchainEventId, options = {}) {
-  function reusable(version) {
-    if (version && version.farming_log_id === log.id && version.version_number === log.current_version && version.data_hash === log.data_hash && version.status === 'ACTIVE' &&
-      (version.image_url ?? null) === (log.image_url ?? null) &&
-      (version.correction_reason ?? null) === correctionReason &&
-      (version.evidence_url ?? null) === (options.evidenceUrl ?? null) &&
-      (version.supersedes_version_id ?? null) === (options.supersedesVersionId ?? null)) return version
-    throw Object.assign(new Error('Phiên bản nhật ký đã thay đổi hoặc dữ liệu chứng thực khác nhau'), { status: 409 })
-  }
-  const existing = await findVersionByEvent(blockchainEventId)
-  if (existing) return reusable(existing)
-  const { data, error } = await supabase
-    .from('farming_log_versions')
-    .insert({
-      farming_log_id: log.id,
-      version_number: log.current_version,
-      log_date: log.log_date,
-      log_type: log.log_type,
-      details: log.details,
-      image_url: log.image_url,
-      data_hash: log.data_hash,
-      tx_hash: log.tx_hash,
-      blockchain_event_id: blockchainEventId,
-      correction_reason: correctionReason,
-      corrected_by: correctedBy,
-      status: 'ACTIVE',
-      confirmed_at: new Date().toISOString(),
-      supersedes_version_id: options.supersedesVersionId ?? null,
-      evidence_url: options.evidenceUrl ?? null,
-      block_number: options.blockNumber ?? null,
-    })
-    .select()
-    .single()
+function applyChange(actor, log, operation, { changes = null, version = null, reason = null } = {}) {
+  return callWriteRpc('apply_farming_log_change', {
+    p_actor: actor, p_log: log.id, p_updated_at: log.updated_at, p_mode: operation,
+    p_changes: changes, p_version: version, p_reason: reason,
+  })
+}
 
-  if (error?.code === '23505') return reusable(await findVersionByEvent(blockchainEventId))
-  if (error) throw error
+async function commitLifecycle(log, actor, action, changes, reason, payload, hash, evidence = null) {
+  const { data, error } = await supabase.rpc('commit_farming_log', {
+    p_id: log.id, p_actor: actor, p_action: action,
+    p_expected_version: log.current_version, p_expected_updated: log.updated_at,
+    p_changes: changes, p_reason: reason, p_payload: payload, p_hash: hash, p_evidence: evidence,
+  })
+  if (error) {
+    const status = ['40001', 'PT409', '23505'].includes(error.code) ? 409 : error.code === 'P0002' ? 404 : error.code === '22023' ? 400 : 503
+    throw Object.assign(new Error(status === 409 ? 'Nhật ký đã thay đổi. Vui lòng tải lại trước khi thao tác' : 'Không thể lưu thay đổi nhật ký'), { status })
+  }
   return data
 }
 
@@ -133,4 +96,4 @@ async function findAllByBatch(batchId) {
   return (data ?? []).map(projectLog)
 }
 
-module.exports = { findCurrentVersions, create, findById, reserveAnchor, applyChange, createVersion, findVersions, findAllByBatch }
+module.exports = { findCurrentVersions, create, findById, applyChange, commitLifecycle, findVersions, findAllByBatch }

@@ -133,7 +133,7 @@ function fixture({ existing = true, mailFails = false } = {}) {
         assert.equal(options.shouldCreateUser, false)
         const redirect = new URL(options.emailRedirectTo)
         assert.equal(redirect.origin, 'https://seafood.example')
-        assert.equal(redirect.pathname, '/xac-nhan-noi-lam-viec')
+        assert.equal(redirect.pathname, '/staff-activation')
         assert.equal(redirect.hash, '')
         messages.push({ token: redirect.searchParams.get('staff_token') })
         return state.mailFails ? { error: new Error('Supabase could not send email') } : { error: null }

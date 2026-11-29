@@ -1,4 +1,4 @@
-export const STAFF_ACTIVATION_PATH = '/xac-nhan-noi-lam-viec'
+export const STAFF_ACTIVATION_PATH = '/staff-activation'
 export const STAFF_ACTIVATION_ROUTE = 'staff-activation'
 
 const storageKey = 'staff-activation'

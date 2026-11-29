@@ -5,7 +5,7 @@ import { parseStaffActivation, STAFF_ACTIVATION_PATH } from '../src/pages/organi
 const token = 'a'.repeat(43)
 
 test('reads activation credentials only from the fragment', () => {
-  assert.equal(STAFF_ACTIVATION_PATH, '/xac-nhan-noi-lam-viec')
+  assert.equal(STAFF_ACTIVATION_PATH, '/staff-activation')
   assert.deepEqual(parseStaffActivation('#token=' + token), { token, authTokenHash: null })
   assert.deepEqual(parseStaffActivation('#token=' + token + '&authTokenHash=hash'), { token, authTokenHash: 'hash' })
   assert.equal(parseStaffActivation('?token=' + token), null)

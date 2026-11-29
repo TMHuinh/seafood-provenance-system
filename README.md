@@ -370,15 +370,15 @@ Nếu `dist` hiện có thuộc user khác, có thể kiểm tra build vào thư
 
 Menu **Tra cứu và báo cáo** dành cho chủ cơ sở và quản trị viên:
 
-- **Tìm kiếm lô hàng** (`/lo-hang`): tìm mã lô, mã vụ, tên cơ sở/ao, mã ao
+- **Tìm kiếm lô hàng** (`/lots`): tìm mã lô, mã vụ, tên cơ sở/ao, mã ao
   hoặc nguồn giống; lọc cơ sở, ao, tôm/cua, ngày thu hoạch và trạng thái lô.
   Kết quả phân trang trên server, có liên kết báo cáo và QR đã phát hành.
-- **Thống kê sản lượng** (`/thong-ke/san-luong`): cộng kg từ từng lần thu hoạch,
+- **Thống kê sản lượng** (`/statistics/production`): cộng kg từ từng lần thu hoạch,
   bao gồm các đợt thu một phần và lần thu cũ chưa có lô. Có bộ lọc cơ sở/ao,
   loài và khoảng ngày; tổng hợp theo tháng, loài, cơ sở, ao; tải CSV UTF-8
   để mở bằng Excel. Ngày và tháng tính theo giờ Việt Nam. Loài/tên nguồn gốc
   lấy từ snapshot lô; lần thu cũ chưa có lô dùng thông tin vụ hiện tại.
-- **Báo cáo kết quả truy xuất** (`/lo-hang/:lotId/bao-cao`): mở từ danh sách
+- **Báo cáo kết quả truy xuất** (`/lots/:lotId/report`): mở từ danh sách
   lô hoặc màn hình thu hoạch, gồm nguồn gốc, nhật ký đã xác nhận còn hiệu lực,
   thu hoạch, vận chuyển, lịch sử phiên bản vụ và kết quả đối soát snapshot
   thu hoạch với Blockchain. Chọn **In / Lưu PDF**, rồi chọn máy in hoặc

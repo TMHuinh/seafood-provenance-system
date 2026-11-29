@@ -188,7 +188,7 @@ function createStaffActivationService({
     if (!saved) return projectActivation(await one(db, 'SELECT * FROM public.staff_activations WHERE id=$1', [request.id]))
     let status = 'SENT'
     try {
-      const redirect = new URL('/xac-nhan-noi-lam-viec', frontendUrl)
+      const redirect = new URL('/staff-activation', frontendUrl)
       // GoTrue uses the fragment for its session. The work token still needs a matching verified identity.
       redirect.searchParams.set('staff_token', token)
       const { error } = await createAuthClient().auth.signInWithOtp({

@@ -59,7 +59,7 @@ function mount(api, publicReport = false) {
   globalThis.document = { title: 'Trang ban đầu', body: { dataset: {} } }
   globalThis.window = { location: { origin: 'https://example.test' }, print: () => prints++ }
   globalThis.reportApi = api
-  const path = publicReport ? '/trace/code/report' : '/lo-hang/lot-a/bao-cao'
+  const path = publicReport ? '/trace/code/report' : '/lots/lot-a/report'
   const route = reactive({ name: publicReport ? 'trace-report' : 'lot-report', path, fullPath: path, params: publicReport ? { traceCode: 'code' } : { lotId: 'lot-a' } })
   globalThis.reportRoute = route
   const root = node('root'), app = renderer.createApp(Report)
@@ -116,7 +116,7 @@ test('a late response for a previous lot cannot replace the current report', asy
   let resolveOld
   const view = mount(path => path.includes('lot-a') ? new Promise(resolve => { resolveOld = resolve }) : Promise.resolve({ ...fixture(), trace: { ...fixture().trace, lotCode: 'LO-B' } }))
   try {
-    view.route.params.lotId = 'lot-b'; view.route.path = '/lo-hang/lot-b/bao-cao'; view.route.fullPath = view.route.path
+    view.route.params.lotId = 'lot-b'; view.route.path = '/lots/lot-b/report'; view.route.fullPath = view.route.path
     await settle()
     resolveOld(fixture()); await settle()
     assert.match(text(view.root), /LO-B/); assert.doesNotMatch(text(view.root), /Lô LO-A/)

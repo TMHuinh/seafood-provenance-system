@@ -105,10 +105,11 @@ trong dự án hoặc vừa được chủ đơn vị cấp. Người mới mở
 Người đã có tài khoản có thể đăng nhập bằng Magic Link. Cả hai xác nhận đơn vị
 và cơ sở trên ứng dụng trước khi được kích hoạt.
 
-- Trong **Authentication → URL Configuration**, thêm
-  `<FRONTEND_URL>/xac-nhan-noi-lam-viec**` vào Redirect URLs. Supabase giữ tham số `staff_token`
-  khi chuyển hướng về frontend. Môi trường phát triển dùng `http://localhost:5173`
-  hoặc `http://127.0.0.1:5173`.
+- Trước khi triển khai backend mới, thêm `<FRONTEND_URL>/staff-activation**`
+  vào Redirect URLs trong **Authentication → URL Configuration**. Giữ URL
+  `/xac-nhan-noi-lam-viec**` nếu còn email cũ chưa dùng. Supabase giữ tham số
+  `staff_token` khi chuyển hướng về frontend. Môi trường phát triển dùng
+  `http://localhost:5173` hoặc `http://127.0.0.1:5173`.
 - Mẫu **Magic Link** và **Confirm signup** của Supabase Auth cần dùng
   `{{ .ConfirmationURL }}` cho nút mở liên kết. Email được gửi bằng cấu hình Auth
   của dự án. Để gửi cho địa chỉ bên ngoài nhóm quản trị, thiết lập SMTP tùy chỉnh

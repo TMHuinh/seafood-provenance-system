@@ -11,6 +11,7 @@ const writerKey = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b7
 const rpcUrl = 'http://127.0.0.1:6546'
 const apiUrl = 'http://127.0.0.1:6544/api'
 const webUrl = 'http://127.0.0.1:6545'
+const staffActivationPath = '/staff-activation'
 let proxy, rpcProxy, apiServer, frontend, browser, provider, worker, transportWorker
 const checks = []
 const pass = (label) => {
@@ -46,13 +47,13 @@ async function staffLink(email, previous) {
         const destination = new URL(link.searchParams.get('redirect_to') ?? webUrl)
         destinations.add(`${link.origin}${link.pathname} → ${destination.pathname}`)
         if (link.href === previous?.href || link.origin !== 'http://127.0.0.1:6541' || link.pathname !== '/auth/v1/verify') continue
-        if (destination.pathname === '/xac-nhan-noi-lam-viec') return link
+        if (destination.pathname === staffActivationPath) return link
       }
       if (!HTML && Text) {
         const verify = Text.match(/http:\/\/127\.0\.0\.1:6541\/auth\/v1\/verify\?[^\s<>]+/)
         if (verify) {
           const link = new URL(verify[0])
-          if (link.href !== previous?.href && new URL(link.searchParams.get('redirect_to') ?? webUrl).pathname === '/xac-nhan-noi-lam-viec') return link
+          if (link.href !== previous?.href && new URL(link.searchParams.get('redirect_to') ?? webUrl).pathname === staffActivationPath) return link
         }
       }
     }
@@ -66,7 +67,7 @@ async function followStaffLink(link) {
   assert.ok([302, 303].includes(response.status), 'Supabase Auth must redirect the verified staff link')
   const callback = new URL(response.headers.get('location'))
   assert.equal(callback.origin, webUrl)
-  assert.equal(callback.pathname, '/xac-nhan-noi-lam-viec')
+  assert.equal(callback.pathname, staffActivationPath)
   const token = callback.searchParams.get('staff_token')
   const params = new URLSearchParams(callback.hash.slice(1))
   const accessToken = params.get('access_token')
@@ -647,8 +648,11 @@ async function main() {
   await page.locator('button[type="submit"]').click()
   await page.waitForURL(`${webUrl}/`)
   await page.getByRole('heading', { name: 'Tổng quan nuôi trồng' }).waitFor()
+  await page.goto(`${webUrl}/quan-ly/ao-nuoi?from=bookmark`)
+  await page.waitForURL(`${webUrl}/management/ponds?from=bookmark`)
+  await page.getByRole('heading', { name: 'Ao nuôi', exact: true }).waitFor()
   await page.setViewportSize({ width: 390, height: 844 })
-  const staffPath = `${webUrl}/to-chuc/${org.id}/nhan-vien`
+  const staffPath = `${webUrl}/organizations/${org.id}/staff`
   const browserEmployeeEmail = `staff-ui-${randomUUID()}@seafood.test`
   const browserEmployeeName = 'Nhân viên qua trình duyệt'
   const browserEmployeePassword = 'Browser-staff-password-123!'
@@ -674,7 +678,7 @@ async function main() {
   watchBrowser(employeePage)
   try {
     const link = await staffLink(browserEmployeeEmail)
-    const activationPath = `${webUrl}/xac-nhan-noi-lam-viec`
+    const activationPath = `${webUrl}${staffActivationPath}`
     await employeePage.goto(link.href)
     await employeePage.waitForURL(activationPath)
     const passwordBox = employeePage.getByLabel('Mật khẩu mới', { exact: true })
@@ -712,12 +716,15 @@ async function main() {
     await page.getByRole('dialog').getByRole('button', { name: 'Xác nhận kết thúc', exact: true }).click()
     await page.getByText('Đã nghỉ', { exact: true }).waitFor()
     await api('GET', batchPath, browserToken, undefined, 404)
-    await employeePage.goto(`${webUrl}/ho-so-ca-nhan`)
+    await employeePage.goto(`${webUrl}/profile`)
     await employeePage.getByRole('heading', { name: 'Hồ sơ cá nhân', exact: true }).waitFor()
     await employeePage.getByText(browserEmployeeEmail, { exact: true }).last().waitFor()
 
     await requestStaff(stranger, otherOrg, foreignFarm, browserEmployeeEmail, browserEmployeeName)
     const transferLink = await staffLink(browserEmployeeEmail, link)
+    const legacyCallback = new URL(transferLink.searchParams.get('redirect_to'))
+    legacyCallback.pathname = '/xac-nhan-noi-lam-viec'
+    transferLink.searchParams.set('redirect_to', legacyCallback.href)
     await employeePage.evaluate(() => localStorage.removeItem('seafood_provenance_token'))
     await employeePage.goto(transferLink.href)
     await employeePage.waitForURL(activationPath)
@@ -743,7 +750,7 @@ async function main() {
   rpcProxy.setOffline(false)
   await ready(process.env.BLOCKCHAIN_RPC_URL, { jsonrpc: '2.0', id: 1, method: 'eth_chainId', params: [] })
   pass('browser log verification distinguishes matching evidence from an unavailable RPC')
-  await page.goto(`${webUrl}/lo-hang`)
+  await page.goto(`${webUrl}/lots`)
   await page.getByText(finalLot.lot_code, { exact: true }).waitFor()
   await page.getByRole('searchbox').fill(finalLot.lot_code)
   await page.getByRole('button', { name: /Tìm lô hàng/ }).click()
@@ -754,7 +761,7 @@ async function main() {
   const pdf = await page.pdf({ format: 'A4', printBackground: true })
   assert.ok(pdf.length > 1000)
   assert.equal(pdf.subarray(0, 5).toString(), '%PDF-')
-  await page.goto(`${webUrl}/thong-ke/san-luong`)
+  await page.goto(`${webUrl}/statistics/production`)
   await page.getByText('20 kg', { exact: true }).first().waitFor()
   const downloading = page.waitForEvent('download')
   await page.getByRole('button', { name: /Xuất CSV/ }).click()

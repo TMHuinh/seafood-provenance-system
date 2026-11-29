@@ -1,4 +1,3 @@
-const { requirePondAction, requireFarmManager } = require('./pond-access')
 const farmsRepository = require('../farms/farms.repository')
 const pondsRepository = require('./ponds.repository')
 const { normalizePondInput } = require('./ponds.validation')
@@ -14,9 +13,10 @@ async function requireFarm(profile, farmId) {
   if (!farm) throw httpError('Không tìm thấy cơ sở nuôi', 404)
   return farm
 }
-function mapDatabaseError(error) {
+function mapDatabaseError(error, notFound = 'Không tìm thấy ao nuôi') {
+  if (error.code === 'P0002') throw httpError(notFound, 404)
   if (error.code === '23505') throw httpError('Mã ao đã tồn tại trong cơ sở này', 409)
-  if (error.code === '23503') throw httpError('Không thể xóa ao đang có vụ nuôi', 409)
+  if (error.code === '23503') throw httpError('Không thể xóa ao đang có vụ nuôi hoặc lịch sử phân công', 409)
   throw error
 }
 
@@ -30,28 +30,26 @@ async function detail(profile, farmId, pondId) {
 }
 async function create(profile, farmId, input) {
   validId(farmId, 'Mã cơ sở')
-  await requireFarmManager(profile, farmId)
   let pond
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const normalized = normalizePondInput({ ...input, pondCode: generateBusinessCode('AO') })
-      pond = await pondsRepository.create(farmId, normalized)
+      pond = await pondsRepository.mutate(profile.id, farmId, null, 'CREATE', normalized)
       break
     } catch (error) {
       if (error.code === '23505' && attempt < 2) continue
-      mapDatabaseError(error)
+      mapDatabaseError(error, 'Không tìm thấy cơ sở nuôi')
     }
   }
   return withPermissions(profile, pond)
 }
 async function update(profile, farmId, id, input) {
   validId(farmId, 'Mã cơ sở'); validId(id, 'Mã ao nuôi')
-  await requirePondAction(profile, id, 'MANAGE')
   const { pondCode, ...changes } = input && typeof input === 'object' ? input : {}
   void pondCode
   try {
-    const pond = await pondsRepository.update(id, farmId, normalizePondInput(changes, { partial: true }))
-    if (!pond) throw httpError('Không tìm thấy ao nuôi', 404)
+    const normalized = normalizePondInput(changes, { partial: true })
+    const pond = await pondsRepository.mutate(profile.id, farmId, id, 'UPDATE', normalized)
     return withPermissions(profile, pond)
   } catch (error) { mapDatabaseError(error) }
 }
@@ -59,6 +57,12 @@ async function withPermissions(profile, pond) {
   const visible = await pondsRepository.visible(profile, pond.farm_id, pond.id)
   return { ...pond, permissions: visible?.permissions ?? [] }
 }
-async function remove(profile, farmId, id) { validId(farmId, 'Mã cơ sở'); validId(id, 'Mã ao nuôi'); await requireFarmManager(profile, farmId); await requirePondAction(profile, id, 'MANAGE'); try { const pond = await pondsRepository.remove(id, farmId); if (!pond) throw httpError('Không tìm thấy ao nuôi', 404) } catch (e) { mapDatabaseError(e) } }
+async function remove(profile, farmId, id) {
+  validId(farmId, 'Mã cơ sở')
+  validId(id, 'Mã ao nuôi')
+  try {
+    await pondsRepository.mutate(profile.id, farmId, id, 'DELETE')
+  } catch (error) { mapDatabaseError(error) }
+}
 
 module.exports = { create, detail, list, remove, update }

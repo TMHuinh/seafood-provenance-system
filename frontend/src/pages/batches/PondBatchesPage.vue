@@ -18,7 +18,8 @@ import BatchVersionList from './BatchVersionList.vue'
 import BatchDetailDrawer from './BatchDetailDrawer.vue'
 import HarvestModal from './HarvestModal.vue'
 import { useAuthStore } from '../../stores/auth.store'
-import { SPECIES_LABELS, STATUS_LABELS, type BatchVersion, type BatchInput, type BatchItem, type BatchStatusCode, type Species } from '../../types'
+import { api } from '../../api/client'
+import { SPECIES_LABELS, STATUS_LABELS, type BatchVersion, type BatchInput, type BatchItem, type BatchStatusCode, type HarvestLot, type Species } from '../../types'
 
 const route = useRoute(); const router = useRouter(); const store = usePondBatchesStore(); const pondsStore = usePondsStore()
 const auth = useAuthStore()
@@ -62,8 +63,10 @@ watch([() => route.query.harvest, items, loading], ([id, rows, pending], [previo
 function closeHarvest() {
   harvestBatchId.value = null
   if (!route.query.harvest) return
-  const { harvest, ...query } = route.query
-  if (harvest) void router.replace({ query })
+  const query = { ...route.query }
+  delete query.harvest
+  delete query.view
+  void router.replace({ query })
 }
 
 const harvestBatch = computed(() => items.value.find((item) => item.id === harvestBatchId.value))
@@ -80,12 +83,32 @@ watch([query, filterStatus, filterSpecies], () => { listPage.value = 1 })
 watch(() => filteredItems.value.length, (length) => { listPage.value = Math.min(listPage.value, Math.max(1, Math.ceil(length / listPageSize))) })
 
 let contextVersion = 0; let historyVersion = 0
+let correctionVersion = 0
+const correctionLots = ref<HarvestLot[] | null>(null)
+const checkingHarvest = ref(false)
 
 const form = reactive({ species: 'SHRIMP' as Species, seedSource: '', seedQuantity: '' as string | number, stockingDate: '', expectedHarvestDate: '', actualHarvestDate: '', yieldQuantity: '' as string | number, status: 'GROWING' as BatchStatusCode, note: '' })
 
 // Chuyển đổi options cho Vuestic Select
 const statusOptions = Object.entries(STATUS_LABELS).map(([value, label]) => ({ value: value as BatchStatusCode, label }))
 const speciesOptions = Object.entries(SPECIES_LABELS).map(([value, label]) => ({ value: value as Species, label }))
+const terminalStatuses = new Set<BatchStatusCode>(['HARVESTED', 'COMPLETED'])
+const harvestableStatuses = new Set<BatchStatusCode>(['GROWING', 'READY_FOR_HARVEST'])
+const correctionStatusOptions = computed(() => {
+  const batch = editingBatch.value
+  if (!batch) return []
+  const lots = correctionLots.value
+  if (!lots) return statusOptions.filter(option => option.value === batch.status)
+  const terminal = terminalStatuses.has(batch.status)
+  const finalLot = batch.actual_harvest_date && lots.some(lot =>
+    lot.batch_id === batch.id && lot.harvest.is_final
+    && Date.parse(lot.harvest.harvest_date) === Date.parse(batch.actual_harvest_date!)
+    && Number(lot.quantity) === Number(lot.harvest.quantity),
+  )
+  return statusOptions.filter(({ value }) => value === batch.status || (terminal
+    ? Boolean(finalLot && terminalStatuses.has(value))
+    : lots.length ? harvestableStatuses.has(value) : !terminalStatuses.has(value)))
+})
 
 // Helper màu sắc cho Badge trạng thái
 const statusColors: Record<string, string> = {
@@ -97,24 +120,54 @@ const statusColors: Record<string, string> = {
   CANCELLED: 'danger',
 }
 
-const canEnterHarvest = computed(() => Boolean(editingId.value) && ['HARVESTED', 'COMPLETED'].includes(form.status))
+const canEnterHarvest = computed(() => Boolean(editingId.value) && terminalStatuses.has(form.status))
 const numeric = (value: string | number) => value === '' ? null : Number(value)
 const day = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh' })
 const displayDate = (value: string | null | undefined) => value ? day.format(new Date(value)) : '—'
 const dateOnly = (value: string | null | undefined) => value
   ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(value)) : ''
 
-function reset() { correctionReason.value = ''; expectedVersion.value = 1; editingId.value = null; Object.assign(form, { species: 'SHRIMP', seedSource: '', seedQuantity: '', stockingDate: '', expectedHarvestDate: '', actualHarvestDate: '', yieldQuantity: '', status: 'GROWING', note: '' }); formError.value = '' }
+function reset() { ++correctionVersion; correctionLots.value = null; checkingHarvest.value = false; correctionReason.value = ''; expectedVersion.value = 1; editingId.value = null; Object.assign(form, { species: 'SHRIMP', seedSource: '', seedQuantity: '', stockingDate: '', expectedHarvestDate: '', actualHarvestDate: '', yieldQuantity: '', status: 'GROWING', note: '' }); formError.value = '' }
 function openCreate() { if (!canCreateBatch.value || saving.value || loading.value) return; reset(); showForm.value = true }
-function openEdit(item: BatchItem) { if (!canEditBatch.value || saving.value || loading.value) return; correctionReason.value = ''; formError.value = ''; expectedVersion.value = item.current_version; editingId.value = item.id; Object.assign(form, { species: item.species, seedSource: item.seed_source ?? '', seedQuantity: item.seed_quantity, stockingDate: dateOnly(item.stocking_date), expectedHarvestDate: dateOnly(item.expected_harvest_date), actualHarvestDate: dateOnly(item.actual_harvest_date), yieldQuantity: item.yield_quantity ?? '', status: item.status, note: item.note ?? '' }); showForm.value = true }
+async function openEdit(item: BatchItem) {
+  if (!canEditBatch.value || saving.value || loading.value) return
+  reset()
+  const version = correctionVersion
+  expectedVersion.value = item.current_version
+  editingId.value = item.id
+  Object.assign(form, { species: item.species, seedSource: item.seed_source ?? '', seedQuantity: item.seed_quantity, stockingDate: dateOnly(item.stocking_date), expectedHarvestDate: dateOnly(item.expected_harvest_date), actualHarvestDate: dateOnly(item.actual_harvest_date), yieldQuantity: item.yield_quantity ?? '', status: item.status, note: item.note ?? '' })
+  showForm.value = true
+  checkingHarvest.value = true
+  try {
+    const response = await api.get<{ items: HarvestLot[] }>(`/farms/${farmId.value}/ponds/${pondId.value}/batches/${item.id}/harvests`)
+    if (version === correctionVersion) correctionLots.value = response.items
+  } catch {
+    // Keep the existing status until harvest data can be checked.
+  } finally {
+    if (version === correctionVersion) checkingHarvest.value = false
+  }
+}
 const formDismiss = draftDismiss(() => [form, correctionReason.value], () => saving.value, showForm).dismiss
 function close() { showForm.value = false; reset() }
+
+function openHarvestFromCorrection() {
+  const batchId = editingId.value
+  if (!batchId) return
+  formDismiss(() => {
+    close()
+    harvestBatchId.value = batchId
+  })
+}
 
 async function submit() {
   if (!(editingId.value ? canEditBatch.value : canCreateBatch.value) || saving.value || loading.value) return
   const version = contextVersion
   formError.value = ''; success.value = ''; warning.value = ''
   if (!form.stockingDate || numeric(form.seedQuantity) === null) { formError.value = 'Vui lòng nhập số lượng giống và ngày thả giống.'; return }
+  if (editingId.value && !correctionStatusOptions.value.some(option => option.value === form.status)) {
+    formError.value = 'Chọn trạng thái phù hợp với dữ liệu thu hoạch.'
+    return
+  }
 
   const payload: BatchInput = { species: form.species, seedSource: form.seedSource.trim() || null, seedQuantity: Number(form.seedQuantity), stockingDate: form.stockingDate, expectedHarvestDate: form.expectedHarvestDate || null, status: form.status, note: form.note.trim() || null }
 
@@ -335,7 +388,7 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
       @harvest="harvestBatchId = detailBatch.id; detailId = ''" />
 
     <HarvestModal v-if="harvestBatch" :key="harvestBatch.id" :batch="harvestBatch" :farm-id="farmId" :pond-id="pondId"
-      :permissions="permissions" @close="closeHarvest" @updated="updateHarvestBatch" />
+      :permissions="permissions" :initial-section="route.query.view === 'lots' ? 'lots' : 'harvest'" @close="closeHarvest" @updated="updateHarvestBatch" />
 
     <!-- Modal Form -->
     <va-modal title="batch-form-title" :model-value="showForm" @update:model-value="(open: boolean) => { if (!open) close() }" :mobile-fullscreen="false" :before-close="formDismiss" close-button aria-close-label="Đóng biểu mẫu" :no-dismiss="saving" hide-default-actions overlay-opacity="0.5">
@@ -360,8 +413,14 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
 
         <va-input v-model="form.expectedHarvestDate" type="date" label="Ngày dự kiến thu hoạch" class="col-span-1" />
 
-        <va-select v-if="editingId" v-model="form.status" :options="statusOptions" value-by="value" text-by="label"
+        <va-select v-if="editingId" v-model="form.status" :options="correctionStatusOptions" value-by="value" text-by="label"
           label="Trạng thái" class="col-span-2" />
+        <div v-if="editingId" class="harvest-section col-span-2">
+          <p v-if="checkingHarvest" role="status">Đang kiểm tra các đợt thu hoạch…</p>
+          <p v-else-if="!correctionLots" role="status">Chưa kiểm tra được các đợt thu hoạch. Trạng thái vụ được giữ nguyên.</p>
+          <p>Để ghi ngày và sản lượng thực tế, dùng Thu hoạch &amp; Lô.</p>
+          <va-button type="button" preset="secondary" :disabled="saving" @click="openHarvestFromCorrection">Mở Thu hoạch &amp; Lô</va-button>
+        </div>
 
         <template v-if="canEnterHarvest">
           <div class="harvest-section col-span-2">

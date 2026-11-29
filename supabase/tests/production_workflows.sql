@@ -11,15 +11,16 @@ DECLARE
   harvest_id uuid;
 BEGIN
   INSERT INTO auth.users(id) VALUES (staff),(verifier);
-  INSERT INTO public.organizations(id,name,type) VALUES (household,'Harvest scope fixture','FARMER_HOUSEHOLD');
+  INSERT INTO public.organizations(id,name,type) VALUES (household,'Harvest scope fixture','HOUSEHOLD');
   INSERT INTO public.user_profiles(id,full_name,role) VALUES (staff,'Minh','FARMER'),(verifier,'Cường','FARMER');
   INSERT INTO public.organization_memberships(organization_id,user_id,role,permissions)
-    VALUES (household,staff,'STAFF','{}'),(household,verifier,'REPRESENTATIVE',ARRAY['HARVEST_CONFIRM']);
+    VALUES (household,staff,'EMPLOYEE','{}'),(household,verifier,'OWNER',ARRAY['HARVEST_CONFIRM']);
   INSERT INTO public.farms(id,organization_id,owner_id,farm_name) VALUES (farm,household,verifier,'Production farm');
   INSERT INTO public.ponds(id,farm_id,pond_code,pond_name)
     VALUES (pond,farm,'PRODUCTION-A','Pond A'),(outside_pond,farm,'PRODUCTION-B','Pond B');
-  INSERT INTO public.pond_assignments(pond_id,organization_id,user_id,permissions,granted_by)
-    VALUES (pond,household,staff,ARRAY['READ','HARVEST_CREATE','HARVEST_EDIT'],verifier);
+  INSERT INTO public.pond_assignments(pond_id,organization_id,user_id,permissions,granted_by,membership_id)
+    SELECT pond,household,staff,ARRAY['READ','LOG_CREATE','LOG_EDIT','HARVEST_CREATE','HARVEST_EDIT'],verifier,id
+    FROM public.organization_memberships WHERE organization_id=household AND user_id=staff;
   INSERT INTO public.batches(id,pond_id,batch_code,species,seed_quantity,stocking_date,status)
     VALUES (batch,pond,'PRODUCTION-A','SHRIMP',100,now()-interval '5 days','GROWING'),
       (outside_batch,outside_pond,'PRODUCTION-B','SHRIMP',100,now()-interval '5 days','GROWING');

@@ -1,18 +1,14 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { createClient } = require('@supabase/supabase-js')
 const { aggregate, createLotsService } = require('../src/modules/lots/lots.service')
 const { createLotsRepository } = require('../src/modules/lots/lots.repository')
-const { filters, dateBounds, searchPattern } = require('../src/modules/lots/lots.validation')
+const { filters, dateBounds } = require('../src/modules/lots/lots.validation')
 const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const farmer = { id: id(1), role: 'FARMER' }
 function harvest(n, quantity, timestamp, species = 'SHRIMP', snapshot = true) {
   return { id: id(n), quantity, harvest_date: timestamp,
     batch: { id: id(20), species: 'CRAB', pond: { id: id(30), pond_name: 'Ao hiện tại', farm: { id: id(40), farm_name: 'Tên mới' } } },
     lots: snapshot ? { provenance: { batch: { species }, farm: { name: 'Cơ sở lúc thu' }, pond: { name: 'Ao lúc thu' } } } : null }
-}
-function database(fetcher) {
-  return createClient('https://example.supabase.co', 'test-key', { auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: fetcher } })
 }
 test('partial harvests add exactly once; month uses Vietnam day; immutable snapshot wins over edited batch', () => {
   const data = [harvest(2, '0.10', '2026-10-31T17:00:00Z'), harvest(3, '0.20', '2026-11-15T01:00:00Z'), harvest(4, '2.35', '2026-10-31T16:59:59Z', 'CRAB', false)]
@@ -43,65 +39,43 @@ test('a missing or foreign lot cannot reach dossier or history; scoped authoriza
   await assert.rejects(service.report(farmer, 'bad-id'), { status: 404 })
   assert.equal(reads, 1)
 })
-test('real PostgREST URL includes current actor scope, inner joins, inclusive VN day and escaped search literal', async () => {
-  const urls = []
-  const db = database(async url => { urls.push(new URL(url)); return new Response('[]', { status: 200, headers: { 'content-type': 'application/json', 'content-range': '*/0' } }) })
-  const repo = createLotsRepository(db)
-  const input = filters({ search: 'a%,status.eq.COMPLETED', from: '2026-11-01', to: '2026-11-01', farmId: id(4) }, { paginated: true })
-  await repo.page(farmer, input)
-  const query = urls[0].searchParams
-  assert.equal(query.get('p_actor'), farmer.id)
-  assert.equal(query.get('batch.pond.farm_id'), `eq.${id(4)}`)
-  assert.match(query.get('select'), /farms!inner/)
-  assert.match(query.get('select'), /blockchain_event_id/)
-  assert.deepEqual(query.getAll('harvest.harvest_date'), ['gte.2026-11-01T00:00:00+07:00', 'lt.2026-11-01T17:00:00.000Z'])
-  assert.ok(query.get('or').includes(`lot_code.imatch.${searchPattern(input.search)}`))
-  await repo.page({ id: id(7), role: 'ADMIN' }, filters({}, { paginated: true }))
-  assert.equal(urls[1].searchParams.get('p_actor'), id(7))
-  assert.ok(urls.every(url => url.pathname.endsWith('/rpc/production_lots')))
+test('organization, farm, pond, date and literal search are applied before pagination', async () => {
+  const organizationId = id(51), farmId = id(4), pondId = id(41)
+  const calls = []
+  const farms = [{ id: farmId, farm_name: 'Selected farm' }]
+  const ponds = [{ id: pondId, farm_id: farmId }]
+  const db = { async query(sql, params) {
+    calls.push({ sql, params })
+    if (sql.includes('AS farms')) return { rows: [{ farms, ponds }] }
+    if (sql.includes('FROM public.harvests harvest JOIN')) return { rows: [] }
+    return { rows: [{ items: [], count: 0 }] }
+  } }
+  const service = createLotsService(createLotsRepository(db), {})
+  assert.deepEqual(await service.options(farmer, { organizationId }), { farms, ponds })
+  const search = 'a%,status.eq.COMPLETED'
+  await service.list(farmer, { organizationId, farmId, pondId, from: '2026-11-01', to: '2026-11-01', search, page: 2 })
+  await service.production(farmer, { organizationId, pondId })
+  assert.deepEqual(calls[0].params.slice(0, 2), [farmer.id, organizationId])
+  assert.deepEqual(calls[1].params, [farmer.id, organizationId, farmId, pondId,
+    '2026-11-01T00:00:00+07:00', '2026-11-01T17:00:00.000Z', null, null, null, search, 12, 12])
+  assert.ok(!calls[1].sql.includes(search))
+  assert.match(calls[1].sql, /'READ' = ANY\(pond.permissions\)/)
+  assert.match(calls[1].sql, /position\(lower\(\$10\) IN lower\(field\)\)/)
+  assert.deepEqual(calls[2].params.slice(0, 4), [farmer.id, organizationId, null, pondId])
 })
 
-test('literal search survives PostgREST decoding without regex or wildcard injection', () => {
-  for (const input of ['%', '_', '*', '\\', '"', 'a%,status.eq.COMPLETED', 'x(y),z', '[a-z]+', '.*', '^$', 'Tôm']) {
-    // PostgREST removes one level of backslash escaping from quoted values.
-    const decoded = searchPattern(input).slice(1, -1).replace(/\\(.)/gs, '$1')
-    const matcher = new RegExp(decoded, 'i')
-    assert.ok(matcher.test(`prefix ${input} suffix`), input)
-    assert.equal(matcher.test('unrelated text'), false, input)
-  }
-})
-test('statistics read all database pages rather than stopping at the server row limit', async () => {
-  const fixture = Array.from({ length: 1003 }, (_, index) => harvest(index + 100, '1.25', '2026-11-01'))
-  const offsets = []
-  const repo = createLotsRepository(database(async url => {
-    const query = new URL(url).searchParams
-    const offset = Number(query.get('offset') ?? 0); const limit = Number(query.get('limit'))
-    offsets.push(offset)
-    assert.equal(query.get('p_actor'), farmer.id)
-    assert.ok(new URL(url).pathname.endsWith('/rpc/production_harvests'))
-    return new Response(JSON.stringify(fixture.slice(offset, offset + limit)), { headers: { 'content-type': 'application/json' } })
-  }))
-  const result = await createLotsService(repo, {}).production(farmer, {})
-  assert.deepEqual(offsets, [0, 500, 1000])
-  assert.equal(result.summary.quantity, 1253.75)
-  assert.equal(result.summary.harvestCount, 1003)
-})
-
-test('statistics accept exactly 20000 rows and reject a sentinel row instead of returning truncated totals', async () => {
-  for (const length of [20000, 20001]) {
+test('statistics read past the former PostgREST limit and reject a sentinel row', async () => {
+  for (const length of [1003, 20000, 20001]) {
     const fixture = Array.from({ length }, (_, index) => harvest(index + 100, '0.01', '2026-11-01'))
-    const repo = createLotsRepository(database(async url => {
-      const query = new URL(url).searchParams
-      const offset = Number(query.get('offset') ?? 0)
-      const limit = Number(query.get('limit'))
-      return new Response(JSON.stringify(fixture.slice(offset, offset + limit)), { headers: { 'content-type': 'application/json' } })
-    }))
+    const repo = createLotsRepository({ async query(sql, params) {
+      assert.match(sql, /ORDER BY harvest.id LIMIT \$7/)
+      assert.equal(params[0], farmer.id)
+      assert.equal(params[6], 20001)
+      return { rows: fixture }
+    } })
     const result = createLotsService(repo, {}).production(farmer, {})
-    if (length === 20000) {
-      assert.equal((await result).summary.quantity, 200)
-    } else {
-      await assert.rejects(result, { status: 422 })
-    }
+    if (length === 20001) await assert.rejects(result, { status: 422 })
+    else assert.equal((await result).summary.quantity, length / 100)
   }
 })
 test('list projects one-to-one QR and snapshot while omitting internal provenance and owner IDs', async () => {

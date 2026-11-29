@@ -9,7 +9,7 @@ const qr = { lot_id: id(4), trace_code: id(8), status: 'ACTIVE', issuer_organiza
 function setup(overrides = {}) {
   const calls = []
   const service = createTraceService({
-    ownedLot: async () => ({ id: scope.lotId }),
+    visibleLot: async () => ({ id: scope.lotId, canRevokeLegacy: true }),
     findQrByLot: async () => qr,
     issue: async () => { calls.push('unsafe issue'); return qr },
     revoke: async () => { calls.push('unsafe revoke'); return qr },
@@ -40,9 +40,18 @@ test('farm owner can revoke only legacy QR and reason is trimmed', async () => {
   await assert.rejects(setup().service.revoke(farmer, scope, { reason: 'Thu hồi' }), { status: 403 })
 })
 test('wrong farm scope and malformed UUID are hidden', async () => {
-  const { service } = setup({ ownedLot: async () => null })
+  const { service } = setup({ visibleLot: async () => null })
   await assert.rejects(service.get(farmer, scope), { status: 404 })
   await assert.rejects(service.get(farmer, { ...scope, lotId: 'bad' }), { status: 404 })
+})
+test('assignees can view QR but cannot revoke a legacy code', async () => {
+  const legacy = { ...qr, issuer_organization_id: null }
+  const { service, calls } = setup({
+    visibleLot: async () => ({ id: scope.lotId, canRevokeLegacy: false }), findQrByLot: async () => legacy,
+  })
+  assert.equal((await service.get(farmer, scope)).canRevoke, false)
+  await assert.rejects(service.revoke(farmer, scope, { reason: 'Thu hồi' }), { status: 403 })
+  assert.deepEqual(calls, [])
 })
 for (const profile of [farmer, { ...distributor, role: 'ADMIN' }, { ...distributor, role: 'TRANSPORTER' }, { ...distributor, organization_id: null }, { ...distributor, status: false }]) {
   test(`receiving QR denies ineligible profile ${JSON.stringify(profile)}`, async () => {

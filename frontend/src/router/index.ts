@@ -2,6 +2,13 @@ import { createRouter, createWebHistory } from 'vue-router'
 
 import HomePage from '../pages/home/HomePage.vue'
 import { useAuthStore } from '../stores/auth.store'
+import {
+  clearStaffActivation,
+  parseStaffActivation,
+  saveStaffActivation,
+  STAFF_ACTIVATION_PATH,
+  STAFF_ACTIVATION_ROUTE,
+} from '../pages/organizations/staff-activation'
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -12,19 +19,19 @@ const router = createRouter({
       component: () => import('../pages/lots/LotReportPage.vue'),
     },
     {
-      path: '/lo-hang',
+      path: '/lots',
       name: 'lots',
       component: () => import('../pages/lots/LotsPage.vue'),
       meta: { requiresAuth: true, roles: ['FARMER', 'ADMIN'] },
     },
     {
-      path: '/thong-ke/san-luong',
+      path: '/statistics/production',
       name: 'production',
       component: () => import('../pages/lots/ProductionPage.vue'),
       meta: { requiresAuth: true, roles: ['FARMER', 'ADMIN'] },
     },
     {
-      path: '/lo-hang/:lotId/bao-cao',
+      path: '/lots/:lotId/report',
       name: 'lot-report',
       component: () => import('../pages/lots/LotReportPage.vue'),
       meta: { requiresAuth: true, roles: ['FARMER', 'ADMIN'] },
@@ -68,7 +75,18 @@ const router = createRouter({
       meta: { guestOnly: true },
     },
     {
-      path: '/to-chuc',
+      path: STAFF_ACTIVATION_PATH,
+      name: STAFF_ACTIVATION_ROUTE,
+      component: () => import('../pages/organizations/StaffActivationPage.vue'),
+    },
+    {
+      path: '/profile',
+      name: 'personal-profile',
+      component: () => import('../pages/auth/PersonalProfilePage.vue'),
+      meta: { requiresAuth: true },
+    },
+    {
+      path: '/organizations',
       component: () => import('../pages/organizations/OrganizationWorkspace.vue'),
       meta: { requiresAuth: true, role: 'FARMER' },
       children: [
@@ -78,43 +96,21 @@ const router = createRouter({
           component: () => import('../pages/organizations/OrganizationOverview.vue'),
         },
         {
-          path: 'ho-nuoi',
-          name: 'org-household-setup',
-          component: () => import('../pages/organizations/HouseholdSetup.vue'),
-        },
-        {
-          path: 'loi-moi',
-          name: 'org-invitations',
-          component: () => import('../pages/organizations/OrganizationInvitations.vue'),
-        },
-        {
-          path: 'loi-moi/:invitationId',
-          name: 'org-invitation',
-          component: () => import('../pages/organizations/OrganizationInvitationReview.vue'),
+          path: ':orgId/profile',
+          name: 'org-profile',
+          component: () => import('../pages/organizations/OrganizationProfile.vue'),
           props: true,
         },
         {
-          path: ':orgId/thanh-vien',
-          name: 'org-households',
-          component: () => import('../pages/organizations/OrganizationHouseholds.vue'),
-          props: true,
-        },
-        {
-          path: ':orgId/thanh-vien/:relationId',
-          name: 'org-household-detail',
-          component: () => import('../pages/organizations/OrganizationHouseholdDetail.vue'),
-          props: true,
-        },
-        {
-          path: ':orgId/nhan-su',
+          path: ':orgId/staff',
           name: 'org-staff',
           component: () => import('../pages/organizations/OrganizationStaff.vue'),
           props: true,
         },
         {
-          path: ':orgId/van-hanh-ao',
-          name: 'org-pond-operations',
-          component: () => import('../pages/organizations/OrganizationPondOperations.vue'),
+          path: ':orgId/staff/:memberId',
+          name: 'org-staff-detail',
+          component: () => import('../pages/organizations/OrganizationStaff.vue'),
           props: true,
         },
       ],
@@ -126,12 +122,13 @@ const router = createRouter({
       meta: { requiresAuth: true },
     },
     ...([
-      ['farm-ponds', 'ao-nuoi', 'ponds'],
-      ['farm-batches', 'vu-nuoi', 'batches'],
-      ['farm-logs', 'nhat-ky', 'logs'],
-      ['farm-harvest', 'thu-hoach', 'harvest'],
+      ['farm-ponds', 'ponds', 'ponds'],
+      ['farm-batches', 'batches', 'batches'],
+      ['farm-logs', 'logs', 'logs'],
+      ['farm-harvest', 'harvest', 'harvest'],
+      ['farm-transport', 'transports', 'transport'],
     ] as const).map(([name, path, section]) => ({
-      path: `/quan-ly/${path}`,
+      path: `/management/${path}`,
       name,
       component: () => import('../pages/farms/FarmWorkspace.vue'),
       props: { section },
@@ -148,6 +145,20 @@ const router = createRouter({
       name: 'receipts',
       component: () => import('../pages/transports/DistributorReceipts.vue'),
       meta: { requiresAuth: true, role: 'DISTRIBUTOR' },
+    },
+    {
+      path: '/farms/:farmId',
+      name: 'farm-detail',
+      component: () => import('../pages/farms/ProductionScopeDetail.vue'),
+      props: true,
+      meta: { requiresAuth: true },
+    },
+    {
+      path: '/farms/:farmId/ponds/:pondId',
+      name: 'pond-detail',
+      component: () => import('../pages/farms/ProductionScopeDetail.vue'),
+      props: true,
+      meta: { requiresAuth: true },
     },
     {
       path: '/farms/:farmId/ponds',
@@ -167,6 +178,24 @@ const router = createRouter({
       component: () => import('../pages/batches/FarmingLogsPage.vue'),
       meta: { requiresAuth: true },
     },
+    // Keep bookmarks and previously emailed links working on the canonical routes.
+    ...Object.entries({
+      '/lo-hang': 'lots',
+      '/lo-hang/:lotId/bao-cao': 'lot-report',
+      '/thong-ke/san-luong': 'production',
+      '/xac-nhan-noi-lam-viec': STAFF_ACTIVATION_ROUTE,
+      '/ho-so-ca-nhan': 'personal-profile',
+      '/to-chuc': 'organizations',
+      '/to-chuc/:orgId/ho-so': 'org-profile',
+      '/to-chuc/:orgId/nhan-vien': 'org-staff',
+      '/to-chuc/:orgId/nhan-vien/:memberId': 'org-staff-detail',
+      '/quan-ly/ao-nuoi': 'farm-ponds',
+      '/quan-ly/vu-nuoi': 'farm-batches',
+      '/quan-ly/nhat-ky': 'farm-logs',
+      '/quan-ly/thu-hoach': 'farm-harvest',
+      '/quan-ly/van-chuyen': 'farm-transport',
+      '/farms/:farmId/chi-tiet': 'farm-detail',
+    }).map(([path, name]) => ({ path, redirect: { name } })),
     {
       path: '/:pathMatch(.*)*',
       redirect: '/',
@@ -176,6 +205,13 @@ const router = createRouter({
 
 router.beforeEach(async (to) => {
   const authStore = useAuthStore()
+
+  if (to.name === STAFF_ACTIVATION_ROUTE && (to.hash || Object.hasOwn(to.query, 'staff_token'))) {
+    const credential = parseStaffActivation(to.hash, to.query.staff_token)
+    if (credential) saveStaffActivation(credential)
+    else clearStaffActivation()
+    return { name: STAFF_ACTIVATION_ROUTE, replace: true }
+  }
 
   if (to.meta.guestOnly && authStore.isAuthenticated) {
     return { name: 'home' }

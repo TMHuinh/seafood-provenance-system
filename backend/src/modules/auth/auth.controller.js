@@ -21,6 +21,18 @@ async function login(request, response, next) {
   }
 }
 
+async function staffSetup(request, response, next) {
+  try {
+    response.set('Cache-Control', 'no-store')
+    response.json({ success: true, ...await authService.staffSetup(request.body) })
+  } catch (error) {
+    if (error.code === 'ACTIVATION_UNAVAILABLE') {
+      return response.status(error.status).json({ success: false, code: error.code, message: error.message })
+    }
+    next(error)
+  }
+}
+
 async function forgotPassword(request, response, next) {
   try {
     const result = await authService.forgotPassword(request.body?.email)
@@ -81,4 +93,4 @@ async function logout(request, response, next) {
   }
 }
 
-module.exports = { forgotPassword, listUsers, login, logout, me, register, resetPassword, updateUser }
+module.exports = { forgotPassword, listUsers, login, logout, me, register, resetPassword, staffSetup, updateUser }

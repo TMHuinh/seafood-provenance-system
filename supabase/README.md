@@ -1,5 +1,14 @@
 # Supabase Cloud và migration
 
+Để chuyển sang mô hình đơn vị nuôi trồng, áp dụng tuần tự các migration
+`202611290001` đến `202611290004` sau khi môi trường đã có đến
+`202611280012`. Chạy đối soát quyền sở hữu và thử trên bản sao dữ liệu
+trước ngày chuyển đổi. Xem chính sách chuyển đổi, điều kiện dừng và phương án
+khôi phục trong phần [nâng cấp mô hình đơn vị nuôi trồng và nhân viên](#nâng-cấp-mô-hình-đơn-vị-nuôi-trồng-và-nhân-viên).
+
+Sau `202611290004`, migration `202611290005_owner_role_permissions.sql`
+gắn quyền xác nhận nhật ký và thu hoạch với vai trò chủ đơn vị và gỡ RPC tự sửa quyền.
+
 Áp dụng `202611240005_lot_packaging.sql` sau `202611240004_enqueue_batch_snapshot.sql`
 trước khi triển khai backend và frontend có chức năng đóng gói. Migration thêm
 hồ sơ đóng gói/kiểm định theo chuyến nhận, xếp hàng ghi hash cùng giao dịch xác
@@ -45,6 +54,68 @@ Migration ban đầu dùng định dạng cũ gồm hai phần:
 Khi khởi tạo project cloud, chỉ chạy nội dung nằm giữa `-- migrate:up` và
 `-- migrate:down` trong Supabase Dashboard → SQL Editor. Không chạy nguyên file
 vì phần `migrate:down` sẽ xóa schema vừa tạo.
+
+## Nâng cấp mô hình đơn vị nuôi trồng và nhân viên
+
+Mốc nâng cấp là database hiện tại sau các migration lịch sử qua
+`202611290005_owner_role_permissions.sql`. Dùng các migration tiến `006`–`011`.
+Hai file lịch sử bắt đầu bằng `202611290001` được giữ nguyên. Khi tạo database
+kiểm thử mới, runner bỏ qua riêng `202611290001_batch_harvest_integrity.sql` vì
+`006` đã hợp nhất bản sửa này với kiểm tra phạm vi của `003`.
+
+1. Dùng bản sao staging chạy [preflight chỉ đọc](checks/farming-employment-preflight.sql).
+   Đối chiếu ledger hoặc nhật ký SQL Editor và định nghĩa đang chạy của
+   `correct_batch`. Xác minh các trường hợp một người có hai nơi làm việc,
+   giai đoạn thiếu cơ sở, lịch phân công tương lai và định danh Nguyễn A/B.
+2. Áp dụng `006`–`008`. Xác minh role kết nối `seafood_api` do `008` tạo với
+   `NOLOGIN`. Người quản trị đặt thông tin đăng nhập cho role giới hạn này,
+   rồi cấu hình `DATABASE_URL` ở backend qua kho bí mật triển khai. Khi máy chủ
+   cần CA riêng, cấu hình `DATABASE_SSL_CA_FILE`. Cấu hình gửi email trong Supabase Auth
+   theo phần xác nhận nơi làm việc bên dưới.
+3. Chụp dữ liệu và dừng API ghi cùng worker trước khi chạy `009`. Dùng các biến
+   phiên trên **cùng kết nối PostgreSQL** khi có quyết định đã xác minh.
+
+   | Biến phiên | Giá trị được duyệt |
+   | --- | --- |
+   | `seafood.employment_farm_map` | JSON object có khóa là ID giai đoạn nhân viên, giá trị là ID cơ sở thuộc đơn vị đó. |
+   | `seafood.employment_end_ids` | JSON array chứa những ID giai đoạn nhân viên đã xác minh cần kết thúc. |
+   | `seafood.verified_employment_53fb3260` | JSON chính xác từ `proposed_incident_tuple` sau khi đối chiếu người, membership, ao, cơ sở và chủ thực tế. |
+
+   Đặt các biến bằng `SELECT set_config(tên_biến, giá_trị_json, false)` rồi
+   chạy file `009` trong phiên đó. Kiểm tra lại snapshot, giữ cả bản sao và
+   nhật ký thay đổi. Nếu có ngoại lệ chưa xử lý, migration dừng trong giao dịch.
+4. Giữ API và worker cũ ở trạng thái dừng. Chạy `010` để gỡ bảng lời mời, bảng
+   quyền cấp cơ sở, view và RPC nội bộ cũ. Chạy [kiểm tra phụ thuộc trước khi dọn](checks/farming-employment-cleanup-preflight.sql)
+   ở mốc `010`, rồi chạy `011` để gỡ RPC nghiệp vụ,
+   quyền ghi cũ và các cột nhân sự dư. Migration giữ trigger bảo vệ lịch sử,
+   tính bất biến của bằng chứng, tổng thu hoạch và chủ cuối. Khởi động backend,
+   worker và frontend mới sau `011`. Backend mới tự ghi phiên bản vụ và hàng
+   đợi bằng chứng trong giao dịch. Diễn tập thứ tự này ở staging trước khi
+   áp dụng trên môi trường thật.
+5. So sánh ID, tác giả, snapshot, event ID, hash và URL QR trước và sau. Chạy
+   thử đăng ký, email, xác nhận, cấp quyền, nghỉ việc và chuyển nơi làm trên
+   staging. Kiểm thử cả luồng vận chuyển, nhận hàng, đóng gói và truy xuất.
+   Sau khi chạy bản mới với dữ liệu thật, dùng migration sửa tiến nếu cần khắc
+   phục và đối soát sự kiện đã ghi blockchain trước mọi quyết định khôi phục.
+
+### Email xác nhận nơi làm việc
+
+Backend gọi `signInWithOtp` của Supabase Auth để gửi email đến tài khoản đã có
+trong dự án hoặc vừa được chủ đơn vị cấp. Người mới mở liên kết để đặt mật khẩu.
+Người đã có tài khoản có thể đăng nhập bằng Magic Link. Cả hai xác nhận đơn vị
+và cơ sở trên ứng dụng trước khi được kích hoạt.
+
+- Trước khi triển khai backend mới, thêm `<FRONTEND_URL>/staff-activation**`
+  vào Redirect URLs trong **Authentication → URL Configuration**. Giữ URL
+  `/xac-nhan-noi-lam-viec**` nếu còn email cũ chưa dùng. Supabase giữ tham số
+  `staff_token` khi chuyển hướng về frontend. Môi trường phát triển dùng
+  `http://localhost:5173` hoặc `http://127.0.0.1:5173`.
+- Mẫu **Magic Link** và **Confirm signup** của Supabase Auth cần dùng
+  `{{ .ConfirmationURL }}` cho nút mở liên kết. Email được gửi bằng cấu hình Auth
+  của dự án. Để gửi cho địa chỉ bên ngoài nhóm quản trị, thiết lập SMTP tùy chỉnh
+  trong Supabase Auth và kiểm tra gửi thử trên staging.
+- Thời hạn xác nhận nơi làm việc là 48 giờ. Liên kết đăng nhập trong email dùng
+  thời hạn Email OTP của Supabase Auth. Chủ có thể gửi lại từ trang **Nhân viên**.
 
 ## Chuẩn hóa cho Supabase CLI
 

@@ -1,4 +1,6 @@
 import { defineStore } from 'pinia'
+import { useOrganizationsStore } from './organizations.store'
+import { organizationQuery } from '../pages/organizations/access'
 
 import { api, ApiError } from '../api/client'
 import { captureStoreRequest, requireCurrent } from './request-guard'
@@ -29,7 +31,7 @@ export const useFarmsStore = defineStore('farms', {
       this.loading = true
       this.error = ''
       try {
-        const result = await api.get<FarmListResponse>('/farms')
+        const result = await api.get<FarmListResponse>(organizationQuery('/farms', useOrganizationsStore().activeId))
         if (current()) {
           this.items = result.items ?? []
           this.canCreate = result.can_create === true

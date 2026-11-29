@@ -19,6 +19,7 @@ const role = ref<'FARMER' | 'TRANSPORTER' | 'DISTRIBUTOR'>('FARMER')
 const joinOrganization = ref(false)
 const organizationName = ref('')
 const organizationType = ref('')
+const farmingUnitName = ref('')
 
 const errorMessage = ref('')
 const successMessage = ref('')
@@ -28,7 +29,10 @@ const fieldErrors = ref<Record<string, string>>({})
 
 const isSubmitting = computed(() => authStore.loading)
 
-const roleOptions = computed(() => ROLE_OPTIONS.map((o) => ({ text: o.label, value: o.value })))
+const roleOptions = computed(() => ROLE_OPTIONS.map((o) => ({
+  text: o.value === 'FARMER' ? 'Chủ đơn vị nuôi trồng' : o.label,
+  value: o.value,
+})))
 const orgTypeOptions = computed(() =>
   ORG_TYPE_OPTIONS.map((o) => ({ text: o.label, value: o.value })),
 )
@@ -67,8 +71,11 @@ function validate(): boolean {
   if (confirmPassword.value !== password.value) {
     errors.confirmPassword = 'Nhập lại mật khẩu không khớp'
   }
-  if (joinOrganization.value && !organizationName.value.trim()) {
+  if (role.value !== 'FARMER' && joinOrganization.value && !organizationName.value.trim()) {
     errors.organizationName = 'Vui lòng nhập tên tổ chức'
+  }
+  if (role.value === 'FARMER' && !farmingUnitName.value.trim()) {
+    errors.farmingUnitName = 'Vui lòng nhập tên đơn vị nuôi trồng'
   }
 
   fieldErrors.value = errors
@@ -92,8 +99,10 @@ async function handleSubmit(event: SubmitEvent) {
       phone: phone.value.trim() || undefined,
       password: password.value,
       role: normalizeOption(role.value) as 'FARMER' | 'TRANSPORTER' | 'DISTRIBUTOR' | undefined,
-      organizationName: joinOrganization.value ? organizationName.value.trim() : undefined,
-      organizationType: joinOrganization.value
+      organizationName: role.value === 'FARMER'
+        ? farmingUnitName.value.trim()
+        : joinOrganization.value ? organizationName.value.trim() : undefined,
+      organizationType: role.value !== 'FARMER' && joinOrganization.value
         ? normalizeOption(organizationType.value)
         : undefined,
     })
@@ -345,8 +354,22 @@ async function handleSubmit(event: SubmitEvent) {
             </div>
           </div>
 
-          <h2 class="auth-section-title">Thông tin tổ chức</h2>
-          <div class="org-section mb-4">
+          <div v-if="role === 'FARMER'" class="input-group mb-4">
+            <span class="form-label" id="register-farming-unit-label">Tên đơn vị nuôi trồng</span>
+            <va-input
+              v-model="farmingUnitName"
+              input-aria-labelledby="register-farming-unit-label"
+              autocomplete="organization"
+              :maxlength="255"
+              :error="Boolean(fieldErrors.farmingUnitName)"
+              :error-messages="fieldErrors.farmingUnitName"
+              size="large"
+              class="w-full"
+              @update:model-value="fieldErrors.farmingUnitName = ''"
+            />
+          </div>
+          <h2 v-else class="auth-section-title">Thông tin tổ chức</h2>
+          <div v-if="role !== 'FARMER'" class="org-section mb-4">
             <label class="checkbox-container">
               <input v-model="joinOrganization" type="checkbox" class="modern-checkbox" />
               <span class="checkbox-text">Tôi đại diện cho một tổ chức / doanh nghiệp</span>
@@ -358,7 +381,7 @@ async function handleSubmit(event: SubmitEvent) {
                 <va-input
                   input-aria-labelledby="reg-org-name-label"
                   v-model="organizationName"
-                  placeholder="VD: Hợp tác xã nuôi tôm Xanh"
+                  placeholder="VD: Công ty thủy sản Minh Hải"
                   :error="Boolean(fieldErrors.organizationName)"
                   :error-messages="fieldErrors.organizationName"
                   size="large"

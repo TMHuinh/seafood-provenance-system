@@ -1,5 +1,6 @@
 const supabase = require('../../config/supabase')
 const blockchain = require('../blockchain/blockchain.service')
+const { claimTransportEvent } = require('../blockchain/blockchain.repository')
 
 let timer = null
 let running = false
@@ -126,12 +127,9 @@ async function processBatch() {
   try {
     // Claim immediately before processing, not 20 leases that expire while queued.
     for (let i = 0; i < 20 && !stopped; i++) {
-      const { data, error } = await supabase.rpc('claim_transport_event_outbox', {
-        p_limit: 1, p_lease_seconds: 300,
-      }).abortSignal(AbortSignal.timeout(10000))
-      if (error) throw error
-      if (!data?.length) break
-      await processEvent(data[0])
+      const event = await claimTransportEvent()
+      if (!event) break
+      await processEvent(event)
     }
   } catch (error) {
     console.error('Không đọc được outbox vận chuyển:', error)

@@ -6,20 +6,29 @@ DECLARE
   former_verifier uuid := gen_random_uuid();
   farm uuid := gen_random_uuid(); pond uuid := gen_random_uuid(); batch uuid := gen_random_uuid();
   log_id uuid; previous_version uuid; next_version uuid; updated_at timestamptz; draft jsonb; confirmed jsonb;
+  other_draft public.farming_logs;
   hash text := repeat('a',64); correction_hash text := repeat('b',64); event text;
 BEGIN
   INSERT INTO auth.users(id) VALUES(author),(verifier),(former_verifier);
-  INSERT INTO public.organizations(id,name,type) VALUES(org,'Log permission fixture','FARMER_HOUSEHOLD');
+  INSERT INTO public.organizations(id,name,type) VALUES(org,'Log permission fixture','HOUSEHOLD');
   INSERT INTO public.user_profiles(id,full_name,role)
     VALUES(author,'Minh','FARMER'),(verifier,'Cường','FARMER'),(former_verifier,'Vân','FARMER');
   INSERT INTO public.organization_memberships(organization_id,user_id,role,permissions)
-    VALUES(org,author,'STAFF','{}'),(org,verifier,'REPRESENTATIVE',ARRAY['LOG_CONFIRM']);
+    VALUES(org,author,'EMPLOYEE','{}'),(org,verifier,'OWNER',ARRAY['LOG_CONFIRM']);
   INSERT INTO public.farms(id,organization_id,owner_id,farm_name) VALUES(farm,org,verifier,'Production farm');
   INSERT INTO public.ponds(id,farm_id,pond_code,pond_name) VALUES(pond,farm,'LOG-SCOPE','Pond A');
-  INSERT INTO public.pond_assignments(pond_id,organization_id,user_id,permissions,granted_by)
-    VALUES(pond,org,author,ARRAY['READ','LOG_CREATE','LOG_EDIT'],verifier);
+  INSERT INTO public.pond_assignments(pond_id,organization_id,user_id,permissions,granted_by,membership_id)
+    SELECT pond,org,author,ARRAY['READ','LOG_CREATE','LOG_EDIT'],verifier,id
+    FROM public.organization_memberships WHERE organization_id=org AND user_id=author;
   INSERT INTO public.batches(id,pond_id,batch_code,species,seed_quantity,stocking_date,status)
     VALUES(batch,pond,'LOG-SCOPE','SHRIMP',100,now()-interval '5 days','GROWING');
+  INSERT INTO public.farming_logs(batch_id,created_by,log_date,log_type,details)
+    VALUES(batch,verifier,now(),'FEEDING','{}') RETURNING * INTO other_draft;
+  BEGIN
+    PERFORM public.farming_log_change_target(author,other_draft.id,other_draft.updated_at,'EDIT');
+    RAISE EXCEPTION 'Employee edited a draft without their author ID';
+  EXCEPTION WHEN no_data_found THEN NULL;
+  END;
   draft := public.create_farming_log_draft(author,batch,now(),'FEEDING','{}',NULL);
   log_id := (draft->>'id')::uuid;
   updated_at := (draft->>'updated_at')::timestamptz;

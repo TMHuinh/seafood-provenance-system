@@ -28,15 +28,10 @@ function proofPayload(job) {
   }
 }
 
-function createBlockchainOutbox(db, blockchain, { intervalMs = 15000, logger = console } = {}) {
+function createBlockchainOutbox(repository, blockchain, { intervalMs = 15000, logger = console } = {}) {
   let timer = null,
     running = false,
     stopped = false
-  const rpc = async (name, args) => {
-    const { data, error } = await db.rpc(name, args).abortSignal(AbortSignal.timeout(10000))
-    if (error) throw error
-    return data
-  }
   async function processJob(job) {
     let status = 'FAILED',
       message = null,
@@ -55,28 +50,28 @@ function createBlockchainOutbox(db, blockchain, { intervalMs = 15000, logger = c
     } catch (error) {
       message = error.message || 'Không xử lý được bằng chứng Blockchain'
     }
-    const saved = await rpc('finish_blockchain_outbox', {
-      p_event: job.event_id,
-      p_token: job.lease_token,
-      p_status: status,
-      p_error: message,
-      p_delay: retryDelaySeconds(job.attempt_count + 1),
+    const saved = await repository.finishBlockchainJob({
+      eventId: job.event_id,
+      leaseToken: job.lease_token,
+      status,
+      error: message,
+      retrySeconds: retryDelaySeconds(job.attempt_count + 1),
     })
     if (!saved) throw new Error('Lease outbox đã hết hạn hoặc chuyển sang worker khác')
     return result
   }
   async function deliver(eventId) {
-    const jobs = await rpc('claim_blockchain_outbox', { p_event: eventId })
-    return jobs?.length ? processJob(jobs[0]) : null
+    const job = await repository.claimBlockchainJob(eventId)
+    return job ? processJob(job) : null
   }
   async function processBatch() {
     if (running || stopped) return
     running = true
     try {
       for (let i = 0; i < 20 && !stopped; i++) {
-        const jobs = await rpc('claim_blockchain_outbox', { p_event: null })
-        if (!jobs?.length) break
-        await processJob(jobs[0])
+        const job = await repository.claimBlockchainJob(null)
+        if (!job) break
+        await processJob(job)
       }
     } catch (error) {
       logger.error('Không xử lý được outbox Blockchain:', error.message)
@@ -103,7 +98,7 @@ function createBlockchainOutbox(db, blockchain, { intervalMs = 15000, logger = c
 
 let singleton
 const instance = () =>
-  (singleton ||= createBlockchainOutbox(require('../../config/supabase'), require('./blockchain.service')))
+  (singleton ||= createBlockchainOutbox(require('./blockchain.repository'), require('./blockchain.service')))
 module.exports = {
   createBlockchainOutbox,
   retryDelaySeconds,

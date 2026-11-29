@@ -3,12 +3,14 @@ const env = require('../../config/env')
 const { createAuthClient } = supabase
 
 const authRepository = require('./auth.repository')
-const { ORG_TYPES, USER_ROLES } = require('./auth.constants')
+const { USER_ROLES } = require('./auth.constants')
+const { startStaffSession } = require('../organizations/staff-activation.service')
 const {
   validateEmail,
   validateLogin,
   validatePasswordReset,
   validateRegister,
+  validateStaffSetup,
 } = require('./auth.validation')
 
 function createHttpError(message, status = 400) {
@@ -42,6 +44,7 @@ function mapAuthError(error) {
 }
 
 async function register(input = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) input = {}
   const {
     fullName,
     email,
@@ -54,40 +57,52 @@ async function register(input = {}) {
     walletAddress,
   } = input
 
-  validateRegister({ fullName, email, password, role, organizationType })
+  validateRegister(input)
 
   const authClient = createAuthClient()
-  const { data: authResult, error } = await authClient.auth.signUp({
-    email: String(email).toLowerCase(),
+  const normalizedEmail = email.trim().toLowerCase()
+  const registrationRole = role ?? 'FARMER'
+  const signup = await authClient.auth.signUp({
+    email: normalizedEmail,
     password,
     options: {
       data: {
         full_name: String(fullName).trim(),
-        role: role ?? 'FARMER',
+        role: registrationRole,
       },
     },
   })
 
-  if (error) {
-    throw mapAuthError(error)
-  }
-  if (authResult.user && authResult.user.identities?.length === 0) {
-    throw createHttpError('Email này đã được đăng ký', 409)
-  }
-  if (!authResult.user) {
+  let authResult = signup.data
+  const retry = authResult?.user?.identities?.length === 0 ||
+    ['user_already_exists', 'email_exists'].includes(signup.error?.code) ||
+    /already registered/i.test(signup.error?.message ?? '')
+  if (retry) {
+    if (registrationRole !== 'FARMER') throw createHttpError('Email này đã được đăng ký', 409)
+    const recovered = await authClient.auth.signInWithPassword({ email: normalizedEmail, password })
+    if (recovered.error || !recovered.data?.user?.email_confirmed_at ||
+      recovered.data.user.user_metadata?.role !== registrationRole) {
+      throw createHttpError('Email này đã được đăng ký', 409)
+    }
+    authResult = recovered.data
+  } else if (signup.error) throw mapAuthError(signup.error)
+  if (!authResult?.user) {
     throw createHttpError('Không thể tạo tài khoản. Vui lòng thử lại', 500)
+  }
+  if (authResult.user.app_metadata?.staff_provisioned === true ||
+      authResult.user.email?.trim().toLowerCase() !== normalizedEmail) {
+    throw createHttpError('Email này đã được đăng ký', 409)
   }
 
   const profile = await authRepository.createProfile(authResult.user, {
     fullName,
-    email,
     phone,
     role,
     organizationName,
     organizationType,
     organizationAddress,
     walletAddress,
-  })
+  }, { retry })
 
   return {
     requiresConfirmation: authResult.session === null,
@@ -101,7 +116,7 @@ async function login(input) {
 
   const authClient = createAuthClient()
   const { data, error } = await authClient.auth.signInWithPassword({
-    email: String(input.email).toLowerCase(),
+    email: String(input.email).trim().toLowerCase(),
     password: String(input.password),
   })
 
@@ -112,7 +127,18 @@ async function login(input) {
   const profile = await authRepository.findProfileById(data.user.id)
 
   if (!profile || profile.status !== true) throw Object.assign(createHttpError('Tài khoản không hoạt động hoặc chưa có hồ sơ', 403), { code: 'ACCOUNT_DISABLED' })
-  return { accessToken: data.session.access_token, user: profile }
+  return { accessToken: data.session.access_token, user: personalProfile(profile) }
+}
+
+function personalProfile(profile) {
+  return profile.role === 'FARMER' ? { ...profile, organization_id: null, organization: null } : profile
+}
+
+async function staffSetup(input) {
+  validateStaffSetup(input)
+  const { accessToken, userId, requiresSetup } = await startStaffSession(input)
+  if (requiresSetup) return { requiresSetup: true }
+  return { accessToken, user: await getMe(userId) }
 }
 
 async function forgotPassword(email) {
@@ -137,13 +163,17 @@ async function resetPassword(input = {}) {
   validatePasswordReset({ accessToken, refreshToken, password })
 
   const authClient = createAuthClient()
-  const { error: sessionError } = await authClient.auth.setSession({
+  const { data: session, error: sessionError } = await authClient.auth.setSession({
     access_token: accessToken,
     refresh_token: refreshToken,
   })
   if (sessionError) throw mapAuthError(sessionError)
 
-  const { error } = await authClient.auth.updateUser({ password: String(password) })
+  const { error } = session.user?.app_metadata?.staff_password_pending === true
+    ? await supabase.auth.admin.updateUserById(session.user.id, {
+      password: String(password), app_metadata: { staff_password_pending: false },
+    })
+    : await authClient.auth.updateUser({ password: String(password) })
   if (error) throw mapAuthError(error)
 }
 
@@ -185,20 +215,16 @@ async function updateUser(userId, input = {}, actorId) {
   }
   if (Object.keys(changes).length === 0) throw createHttpError('Không có thông tin nào để cập nhật')
 
-  const current = await authRepository.findProfileById(userId)
-  if (!current) throw createHttpError('Không tìm thấy người dùng', 404)
-
   if (userId === actorId && (changes.role && changes.role !== 'ADMIN' || changes.status === false)) {
     throw createHttpError('Bạn không thể tự hạ quyền hoặc khóa tài khoản quản trị của mình')
   }
 
-  const removesActiveAdmin = current.role === 'ADMIN' && current.status &&
-    ((changes.role && changes.role !== 'ADMIN') || changes.status === false)
-  if (removesActiveAdmin && (await authRepository.countActiveAdmins()) <= 1) {
-    throw createHttpError('Không thể hạ quyền hoặc khóa quản trị viên đang hoạt động cuối cùng')
+  try {
+    return await authRepository.updateProfile(userId, changes, actorId)
+  } catch (error) {
+    if (error.code === 'PT409') throw createHttpError('Đơn vị phải có chủ sở hữu đang hoạt động', 409)
+    throw error
   }
-
-  return authRepository.updateProfile(userId, changes)
 }
 
 async function getMe(userId) {
@@ -207,7 +233,7 @@ async function getMe(userId) {
     throw createHttpError('Hồ sơ người dùng chưa được khởi tạo', 404)
   }
   if (profile.status !== true) throw Object.assign(createHttpError('Tài khoản đã bị khóa hoặc ngừng hoạt động', 403), { code: 'ACCOUNT_DISABLED' })
-  return profile
+  return personalProfile(profile)
 }
 
 async function logout(token) {
@@ -224,7 +250,7 @@ module.exports = {
   logout,
   register,
   resetPassword,
+  staffSetup,
   updateUser,
-  ORG_TYPES,
   USER_ROLES,
 }

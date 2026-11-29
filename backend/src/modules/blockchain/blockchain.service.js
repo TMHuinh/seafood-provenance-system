@@ -47,7 +47,9 @@ function buildEventId(eventType, entityId) {
   return `${eventType}:${entityId}`
 }
 
-function createBlockchainService({ db: supabase, config: env, providerFactory } = {}) {
+function createBlockchainService({
+  db: supabase, config: env, providerFactory, signerLeases = require('./blockchain.repository'),
+} = {}) {
   function isContractConfigured() {
     return Boolean(env.blockchainRpcUrl && env.blockchainContractAddress && env.blockchainPrivateKey)
   }
@@ -123,11 +125,7 @@ function createBlockchainService({ db: supabase, config: env, providerFactory } 
       contractAddress = contractAddress || env.blockchainContractAddress
       const wallet = new ethers.Wallet(env.blockchainPrivateKey, provider)
       signerKey = `${networkId}:${wallet.address.toLowerCase()}`
-      const claimed = await supabase
-        .rpc('claim_blockchain_signer', { p_key: signerKey })
-        .abortSignal(AbortSignal.timeout(10000))
-      if (claimed.error) throw claimed.error
-      signerToken = claimed.data
+      signerToken = await signerLeases.claimSigner(signerKey)
       if (!signerToken)
         return { status: 'PENDING', contractAddress, chainId: networkId, error: 'Ví ký đang xử lý sự kiện khác' }
       const fresh = await onNetwork(networkId, contractAddress)
@@ -247,10 +245,7 @@ function createBlockchainService({ db: supabase, config: env, providerFactory } 
     } finally {
       if (signerToken) {
         try {
-          const released = await supabase
-            .rpc('release_blockchain_signer', { p_key: signerKey, p_token: signerToken })
-            .abortSignal(AbortSignal.timeout(10000))
-          if (released.error) throw released.error
+          await signerLeases.releaseSigner(signerKey, signerToken)
         } catch {
           console.error('Không giải phóng được lease ví ký; lease sẽ tự hết hạn')
         }

@@ -1,5 +1,15 @@
 const { randomUUID } = require('node:crypto')
 const supabase = require('../../config/supabase')
+const { createTransportRepository } = require('./transports.repository')
+const repository = createTransportRepository(require('../../config/postgres'))
+
+async function write(work) {
+  try {
+    return { data: await work(), error: null }
+  } catch (error) {
+    return { data: null, error }
+  }
+}
 const blockchain = require('../blockchain/blockchain.service')
 const batches = require('../batches/batches.repository')
 const { requireOwnedPond } = require('../batches/batches.service')
@@ -21,12 +31,12 @@ function cloudinaryImageUrl(value) {
   return imageUrl
 }
 function requireTransporter(profile) { if (profile.role !== 'TRANSPORTER') fail('Chỉ tài khoản người vận chuyển mới dùng được chức năng này', 403) }
-async function accessible(profile, farmId, pondId, batchId, lotId, { ownerOnly = false } = {}) {
-  await requireOwnedPond(profile, farmId, pondId, 'READ')
+async function accessible(profile, farmId, pondId, batchId, lotId, action = 'READ') {
+  await requireOwnedPond(profile, farmId, pondId, action)
   uuid(batchId, 'Mã vụ nuôi')
   uuid(lotId, 'Mã lô')
   const batch = await batches.findById(batchId)
-  if (!batch || batch.pond_id !== pondId || (ownerOnly && batch.pond?.farm?.owner_id !== profile.id)) {
+  if (!batch || batch.pond_id !== pondId) {
     fail('Không tìm thấy vụ nuôi', 404)
   }
   const { data, error } = await supabase.from('harvest_lots').select('id, batch_id, lot_code, quantity, status').eq('id', lotId).eq('batch_id', batchId).maybeSingle()
@@ -64,7 +74,7 @@ async function list(profile, farmId, pondId, batchId, lotId) {
   })) }
 }
 async function listRecipients(profile) {
-  if (profile.role !== 'FARMER' && profile.role !== 'ADMIN') fail('Chỉ chủ cơ sở mới được chọn nơi nhận hàng', 403)
+  if (profile.role !== 'FARMER' && profile.role !== 'ADMIN') fail('Tài khoản không có quyền chọn nơi nhận hàng', 403)
   const { data, error } = await supabase.from('user_profiles')
     .select('organization_id, organization:organizations(id, name, address, status)')
     .eq('role', 'DISTRIBUTOR').eq('status', true).not('organization_id', 'is', null)
@@ -79,9 +89,9 @@ async function listRecipients(profile) {
   return { items: [...recipients.values()].sort((a, b) => a.name.localeCompare(b.name, 'vi')) }
 }
 async function create(profile, farmId, pondId, batchId, lotId, input = {}) {
-  if (profile.role !== 'FARMER' && profile.role !== 'ADMIN') fail('Chỉ chủ cơ sở mới được tạo yêu cầu vận chuyển', 403)
+  if (profile.role !== 'FARMER' && profile.role !== 'ADMIN') fail('Tài khoản không có quyền tạo yêu cầu vận chuyển', 403)
   input = only(record(input), ['requestId', 'recipientOrganizationId', 'quantity', 'transportDate', 'fromLocation', 'toLocation', 'note'])
-  const lot = await accessible(profile, farmId, pondId, batchId, lotId, { ownerOnly: true })
+  const lot = await accessible(profile, farmId, pondId, batchId, lotId, 'TRANSPORT_CREATE')
   const recipientOrganizationId = uuid(input.recipientOrganizationId, 'Nhà phân phối nhận hàng')
   const { data: recipientOrganization, error: recipientError } = await supabase.from('organizations')
     .select('id, name, address').eq('id', recipientOrganizationId).eq('status', true).maybeSingle()
@@ -101,18 +111,14 @@ async function create(profile, farmId, pondId, batchId, lotId, input = {}) {
   if (fromLocation.localeCompare(toLocation, 'vi', { sensitivity: 'base' }) === 0) fail('Điểm đi và điểm đến phải khác nhau')
   const note = optionalText(input.note, 'Ghi chú', 5000)
   const trip = {
-    batch_id: batchId, harvest_lot_id: lotId, created_by: profile.id, handler_id: null,
+    batch_id: batchId, harvest_lot_id: lotId, created_by: profile.id, recipient_organization_id: recipientOrganizationId,
+    handler_id: null,
     transport_code: transportCode, transport_date: transportDate, vehicle: null, driver: null,
     from_location: fromLocation, to_location: toLocation, temperature: null,
     quantity, status: 'PLANNING', note, request_id: requestId,
   }
-  const { data: saved, error } = await supabase.rpc('record_lot_transport', {
-    p_batch: batchId, p_lot: lotId, p_actor: profile.id, p_request: requestId, p_code: trip.transport_code,
-    p_date: trip.transport_date, p_quantity: quantity, p_vehicle: trip.vehicle, p_driver: trip.driver,
-    p_from: trip.from_location, p_to: trip.to_location, p_temperature: null, p_note: trip.note,
-    p_recipient_organization: recipientOrganizationId,
-  })
-  if (error?.code === 'P0002') fail('Không tìm thấy lô thu hoạch', 404)
+  const { data: saved, error } = await write(() => repository.create(trip, farmId, pondId))
+  if (error?.code === 'P0002' || error?.code === '42501') fail('Không tìm thấy lô thu hoạch', 404)
   if (['40001', 'PT409'].includes(error?.code)) fail('Mã yêu cầu đã được dùng với dữ liệu khác', 409)
   if (error?.code === '23505') fail('Mã chuyến hoặc mã yêu cầu đã được sử dụng', 409)
   if (error?.code === '23514') fail('Nhà phân phối đã chọn không còn tài khoản hoạt động', 409)
@@ -144,16 +150,9 @@ async function updateTransporterStatus(profile, transportId, input = {}) {
   if (status === 'IN_TRANSIT' && (!vehicle || !driver)) fail('Cần nhập phương tiện và tài xế trước khi bắt đầu vận chuyển')
   const evidence = {}
   if (status === 'CANCELLED') evidence.cancellationReason = requiredText(input.cancellationReason, 'Lý do hủy', { min: 3, max: 1000 })
-  const { data, error } = await supabase.rpc('update_lot_transport_status', {
-    p_transport: transportId,
-    p_actor: profile.id,
-    p_status: status,
-    p_vehicle: vehicle,
-    p_driver: driver,
-    p_temperature: temperature,
-    p_temperature_supplied: input.temperature !== undefined,
-    p_evidence: evidence,
-  })
+  const { data, error } = await write(() => repository.setStatus(profile.id, transportId, {
+    status, vehicle, driver, temperature, temperatureSupplied: input.temperature !== undefined, evidence,
+  }))
   if (error?.code === '42501') fail('Bạn không có quyền cập nhật chuyến này', 403)
   if (['40001', 'PT409'].includes(error?.code)) fail('Chuyến đã thay đổi trạng thái hoặc không thể chuyển theo bước này', 409)
   if (error?.code === 'P0002') fail('Không tìm thấy chuyến vận chuyển', 404)
@@ -171,10 +170,7 @@ async function confirmDelivery(profile, transportId, input = {}) {
   if (targetError) throw targetError
   if (!target) fail('Chuyến này không được gửi tới nhà phân phối của bạn', 404)
   const receipt = validateReceipt(input, target.quantity)
-  const { data, error } = await supabase.rpc('confirm_lot_transport_delivery', {
-    p_transport: transportId, p_actor: profile.id, p_outcome: receipt.receiptOutcome,
-    p_received_quantity: receipt.receivedQuantity, p_confirmation_note: receipt.note,
-  })
+  const { data, error } = await write(() => repository.confirmDelivery(profile.id, transportId, receipt))
   if (error?.code === '42501') fail('Chỉ nhà phân phối nhận chuyến mới được xác nhận', 403)
   if (['40001', 'PT409'].includes(error?.code)) fail('Chuyến chưa được báo giao hoặc đã được kho xử lý.', 409)
   if (error?.code === 'P0002') fail('Không tìm thấy chuyến vận chuyển', 404)
@@ -193,9 +189,7 @@ async function assignRecipient(profile, transportId, input = {}) {
     .select('id').eq('id', transportId).eq('created_by', profile.id).is('recipient_organization_id', null).maybeSingle()
   if (targetError) throw targetError
   if (!target && profile.role !== 'ADMIN') fail('Chỉ cơ sở tạo yêu cầu có thể gán người nhận chuyến này', 403)
-  const { data, error } = await supabase.rpc('assign_lot_transport_recipient', {
-    p_transport: transportId, p_actor: profile.id, p_recipient_organization: recipientOrganizationId,
-  })
+  const { data, error } = await write(() => repository.assignRecipient(profile.id, transportId, recipientOrganizationId))
   if (error?.code === '42501') fail('Chỉ cơ sở tạo yêu cầu có thể gán nhà phân phối nhận hàng', 403)
   if (['40001', 'PT409'].includes(error?.code)) fail('Chuyến đã có nhà phân phối nhận hoặc đã kết thúc', 409)
   if (error?.code === 'P0002') fail('Không tìm thấy chuyến vận chuyển', 404)
@@ -228,10 +222,7 @@ async function recordCheckpoint(profile, transportId, input = {}) {
   const temperature = number(input.temperature, 'Nhiệt độ', { min: -100, max: 100, decimals: 2 })
   const location = optionalText(input.location, 'Vị trí kiểm tra', 500)
   const note = optionalText(input.note, 'Ghi chú điểm kiểm tra', 1000)
-  const { data, error } = await supabase.rpc('record_transport_checkpoint', {
-    p_transport: transportId, p_actor: profile.id, p_temperature: temperature,
-    p_location: location, p_note: note,
-  })
+  const { data, error } = await write(() => repository.checkpoint(profile.id, transportId, { temperature, location, note }))
   if (error?.code === '42501') fail('Bạn không có quyền cập nhật chuyến này', 403)
   if (['40001', 'PT409'].includes(error?.code)) fail('Chỉ được ghi nhận kiểm tra khi chuyến đang vận chuyển', 409)
   if (error?.code === 'P0002') fail('Không tìm thấy chuyến vận chuyển', 404)
@@ -254,21 +245,13 @@ async function recordTrackingUpdate(profile, transportId, input = {}) {
   const deliveryProofUrl = trackingStatus === 'DELIVERED_REPORTED'
     ? cloudinaryImageUrl(input.deliveryProofUrl)
     : null
-  const { data, error } = await supabase.rpc('record_lot_transport_tracking_update', {
-    p_transport: transportId, p_actor: profile.id, p_tracking_status: trackingStatus,
-    p_location: location, p_temperature: temperature, p_note: note,
-    p_proof_image_url: deliveryProofUrl,
-  })
+  const { data, error } = await write(() => repository.tracking(profile.id, transportId, {
+    trackingStatus, location, temperature, note, deliveryProofUrl,
+  }))
   if (error?.code === '42501') fail('Chỉ người vận chuyển nhận chuyến mới được cập nhật hành trình', 403)
   if (['40001', 'PT409'].includes(error?.code)) fail('Chỉ cập nhật hành trình khi chuyến đang vận chuyển và chưa báo giao', 409)
   if (error?.code === 'P0002') fail('Không tìm thấy chuyến vận chuyển', 404)
   if (error?.code === '22023') fail('Trạng thái, địa điểm hoặc ghi chú cập nhật không hợp lệ')
-  if (error?.code === 'PGRST202' || error?.code === '42883') {
-    fail('Database chưa có RPC cập nhật hành trình. Hãy chạy migration 202610260002 và 202610260003, rồi thử lại.', 503)
-  }
-  if (error?.code === '23514') {
-    fail('Database chưa bật loại sự kiện hành trình. Hãy chạy migration 202610260002, sau đó 202610260003.', 503)
-  }
   if (error) throw error
   outbox.nudge()
   return { transport: data.transport, event_id: data.event_id }
@@ -314,7 +297,7 @@ async function transporterDashboard(profile) {
 async function claim(profile, transportId) {
   requireTransporter(profile)
   uuid(transportId, 'Mã chuyến vận chuyển')
-  const { data, error } = await supabase.rpc('claim_lot_transport', { p_transport: transportId, p_actor: profile.id })
+  const { data, error } = await write(() => repository.claim(profile.id, transportId))
   if (error?.code === '42501') fail('Tài khoản không có vai trò người vận chuyển', 403)
   if (['40001', 'PT409'].includes(error?.code)) fail('Chuyến vừa được người khác nhận hoặc không còn ở trạng thái chờ', 409)
   if (error?.code === 'P0002') fail('Không tìm thấy yêu cầu vận chuyển', 404)

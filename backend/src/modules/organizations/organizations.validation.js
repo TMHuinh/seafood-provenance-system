@@ -1,61 +1,58 @@
-function invalid(message) {
-  throw Object.assign(new Error(message), { status: 400 })
+function fail(message, status, code) {
+  throw Object.assign(new Error(message), { status, ...(code ? { code } : {}) })
 }
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+function invalid(message) { fail(message, 400) }
+function unavailable(message) { fail(message, 404) }
 
 function id(value, label = 'Mã định danh') {
-  if (typeof value !== 'string' || !UUID.test(value)) invalid(`${label} không hợp lệ`)
+  if (typeof value !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)) {
+    invalid(`${label} không hợp lệ`)
+  }
   return value.toLowerCase()
 }
 
-function text(value, label, max, { optional = false, min = 1 } = {}) {
-  if (optional && (value === undefined || value === null || value === '')) return null
-  if (typeof value !== 'string' || value.trim().length < min || value.trim().length > max) {
-    invalid(`${label} phải có từ ${min} đến ${max} ký tự`)
+function text(value, label, max, { optional = false } = {}) {
+  if (optional && (value == null || (typeof value === 'string' && !value.trim()))) return null
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > max || value.includes('\0')) {
+    invalid(`${label} phải có từ 1 đến ${max} ký tự`)
   }
   return value.trim()
 }
 
-function bool(value, label) {
-  if (typeof value !== 'boolean') invalid(`${label} không hợp lệ`)
-  return value
-}
-
-function farmIds(value) {
-  if (!Array.isArray(value)) invalid('Danh sách cơ sở nuôi không hợp lệ')
-  return [...new Set(value.map(item => id(item, 'Mã cơ sở nuôi')))].sort()
-}
-
-function sharing(input = {}) {
-  const logs = bool(input?.shareLogs ?? false, 'Lựa chọn chia sẻ nhật ký')
-  const batches = input?.sharedBatchIds ?? []
-  if (!Array.isArray(batches) || batches.length > 200) invalid('Danh sách vụ nuôi được chia sẻ không hợp lệ')
-  return { p_share_logs: logs, p_batch_ids: [...new Set(batches.map(value => id(value, 'Mã vụ nuôi')))].sort() }
-}
-
 function email(value) {
-  const normalized = text(value, 'Email tài khoản', 255).toLowerCase()
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) invalid('Email tài khoản không hợp lệ')
+  const normalized = text(value, 'Email', 255).toLowerCase()
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) invalid('Email không hợp lệ')
   return normalized
 }
 
-function permissions(value, supported) {
-  if (!Array.isArray(value) || value.length > supported.length || value.some(item => !supported.includes(item))) {
-    invalid('Phạm vi quyền không hợp lệ')
+const pondActions = ['READ', 'BATCH_CREATE', 'BATCH_EDIT', 'LOG_CREATE', 'LOG_EDIT', 'LOG_CONFIRM',
+  'HARVEST_CREATE', 'HARVEST_EDIT', 'HARVEST_CONFIRM', 'TRANSPORT_CREATE']
+
+function grants(input) {
+  if (!Array.isArray(input) || input.length > 200) invalid('Danh sách quyền ao không hợp lệ')
+  const seen = new Set()
+  return input.map(item => {
+    const pondId = id(item?.pondId, 'Mã ao')
+    const actions = item?.actions
+    if (seen.has(pondId) || !Array.isArray(actions) || actions.length > pondActions.length
+      || !actions.includes('READ') || actions.some(action => !pondActions.includes(action))
+      || new Set(actions).size !== actions.length) invalid('Quyền ao phải hợp lệ và có quyền xem')
+    seen.add(pondId)
+    return { pondId, actions: pondActions.filter(action => actions.includes(action)) }
+  })
+}
+
+function profile(input) {
+  return {
+    name: text(input?.name, 'Tên đơn vị', 255),
+    address: text(input?.address, 'Địa chỉ', 1000, { optional: true }),
+    representative: text(input?.representative, 'Người đại diện', 255, { optional: true }),
+    phone: text(input?.phone, 'Số điện thoại', 20, { optional: true }),
+    email: typeof input?.email === 'string' && input.email.trim() ? email(input.email)
+      : text(input?.email, 'Email', 255, { optional: true }),
+    taxCode: text(input?.taxCode, 'Mã số thuế', 50, { optional: true }),
   }
-  return [...new Set(value)]
 }
 
-function startsAt(value) {
-  if (value === undefined || value === null || value === '') return null
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/.test(value)
-    || !Number.isFinite(Date.parse(value))) invalid('Thời điểm bắt đầu không hợp lệ')
-  return new Date(value).toISOString()
-}
-
-const confirmationPermissions = ['LOG_CONFIRM', 'HARVEST_CONFIRM']
-const assignmentPermissions = ['READ', 'BATCH_CREATE', 'BATCH_EDIT', 'LOG_CREATE', 'LOG_EDIT', 'HARVEST_CREATE', 'HARVEST_EDIT',
-  ...confirmationPermissions]
-
-module.exports = { id, text, bool, sharing, farmIds, email, permissions, startsAt, confirmationPermissions, assignmentPermissions }
+module.exports = { fail, invalid, unavailable, id, text, email, grants, profile, pondActions }

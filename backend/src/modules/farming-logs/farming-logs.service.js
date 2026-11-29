@@ -1,148 +1,160 @@
-const { requirePondAction } = require('../ponds/pond-access')
+const { withTransaction } = require('../../config/postgres')
 const { blockchainPayload, payloadHashes } = require('./farming-log-proof')
-const farmingLogsRepository = require('./farming-logs.repository')
+const repository = require('./farming-logs.repository')
 const { normalizeFarmingLogInput, validateFarmingLog, farmingLogIssue, UUID_PATTERN } = require('./farming-logs.validation')
-const blockchainService = require('../blockchain/blockchain.service')
+const blockchain = require('../blockchain/blockchain.service')
 const outbox = require('../blockchain/blockchain.outbox')
-const batchesRepository = require('../batches/batches.repository')
 
-function createHttpError(message, status) {
-  const error = new Error(message)
-  error.status = status
-  return error
+function httpError(message, status) {
+  return Object.assign(new Error(message), { status })
 }
 
-function validateId(id, fieldName = 'ID') {
-  if (!UUID_PATTERN.test(String(id))) {
-    throw createHttpError(`${fieldName} không hợp lệ`, 400)
+function validateId(id, label) {
+  if (!UUID_PATTERN.test(String(id))) throw httpError(`${label} không hợp lệ`, 400)
+}
+
+function logEventId(log) {
+  return blockchain.buildEventId('FARMING_LOG_RECORDED', log.id)
+}
+
+async function write(work, { lifecycle = false } = {}) {
+  try {
+    return await withTransaction(work)
+  } catch (error) {
+    if (['23505', '40001', '55P03', 'PT409'].includes(error.code)) throw repository.changed()
+    if (lifecycle && !error.status) {
+      const status = error.code === 'P0002' ? 404 : error.code === '22023' ? 400 : 503
+      throw httpError('Không thể lưu thay đổi nhật ký', status)
+    }
+    throw error
   }
 }
 
-const LOG_NOT_FOUND = 'Không tìm thấy nhật ký nuôi'
-
-async function requireAccessibleBatch(profile, batchId, action, notFound = 'Không tìm thấy lô nuôi') {
-  validateId(batchId, 'Mã lô nuôi (batchId)')
-
-  const batch = await batchesRepository.findById(batchId)
-  if (!batch) {
-    throw createHttpError(notFound, 404)
-  }
-
-  await requirePondAction(profile, batch.pond_id, action, { notFound })
-  return batch
-}
-
-async function requireAccessibleLog(profile, id, action) {
-  validateId(id, 'Mã nhật ký')
-  const log = await farmingLogsRepository.findById(id)
-  if (!log) throw createHttpError(LOG_NOT_FOUND, 404)
-  const batch = await requireAccessibleBatch(profile, log.batch_id, action, LOG_NOT_FOUND)
-  return { log, batch }
-}
-
-async function create(profile, input) {
-  const logData = normalizeFarmingLogInput(input)
-  const batch = await requireAccessibleBatch(profile, logData.batch_id, 'LOG_CREATE')
-  const log = await farmingLogsRepository.create(profile.id, logData)
-  return { ...log, validation_issue: farmingLogIssue(log, batch) }
+function create(profile, input) {
+  const changes = normalizeFarmingLogInput(input)
+  return write(async tx => {
+    const { batch } = await repository.lockBatch(tx, profile.id, changes.batch_id, 'LOG_CREATE')
+    const log = await repository.create(tx, profile.id, changes)
+    return { ...log, validation_issue: farmingLogIssue(log, batch) }
+  })
 }
 
 async function authorizeImageUpload(profile, batchId) {
-  await requireAccessibleBatch(profile, batchId, 'LOG_CREATE')
+  validateId(batchId, 'Mã lô nuôi (batchId)')
+  await repository.readBatch(profile.id, batchId, { action: 'LOG_CREATE', includeLogs: false })
 }
 
-async function update(profile, id, input) {
-  const { log: existing, batch } = await requireAccessibleLog(profile, id, 'LOG_EDIT')
-  if (existing.lifecycle_status !== 'DRAFT') throw createHttpError('Nhật ký đã xác nhận; hãy dùng chức năng Đính chính', 409)
-
-  const changes = normalizeFarmingLogInput({
-    ...input,
-    batchId: existing.batch_id,
+function update(profile, id, input) {
+  validateId(id, 'Mã nhật ký')
+  return write(async tx => {
+    const { log: prior, batch } = await repository.lockLogChange(tx, profile.id, id, 'EDIT')
+    if (prior.lifecycle_status !== 'DRAFT') throw httpError('Nhật ký đã xác nhận; hãy dùng chức năng Đính chính', 409)
+    const changes = normalizeFarmingLogInput({ ...input, batchId: prior.batch_id })
+    const log = await repository.edit(tx, profile.id, prior, changes, logEventId(prior))
+    return { ...log, validation_issue: farmingLogIssue(log, batch) }
   })
-
-  const log = await farmingLogsRepository.applyChange(profile.id, existing, 'EDIT', { changes })
-  return { ...log, validation_issue: farmingLogIssue(log, batch) }
 }
 
 async function deliverCommitted(log, eventId) {
   try { await outbox.deliver(eventId) }
   catch (error) { console.error('Bằng chứng nhật ký đang chờ worker:', error.message) }
-  // A failed chain call must not turn a committed business operation into an HTTP error.
-  try { return await farmingLogsRepository.findById(log.id) ?? log } catch { return log }
+  try { return await repository.findById(log.id) ?? log } catch { return log }
 }
 
-async function confirm(profile, id) {
-  const { log: existing, batch } = await requireAccessibleLog(profile, id, 'LOG_CONFIRM')
-  if (existing.lifecycle_status !== 'DRAFT') throw createHttpError('Chỉ bản nháp mới có thể xác nhận', 409)
-  validateFarmingLog(existing, batch)
-  const eventId = blockchainService.buildEventId('FARMING_LOG_RECORDED', id)
-  const payload = blockchainPayload(existing)
-  const log = await farmingLogsRepository.commitLifecycle(existing, profile.id, 'CONFIRM', {}, null, payload, blockchainService.hashData(payload))
-  return deliverCommitted(log, eventId)
-}
-
-async function correct(profile, id, input) {
-  const { log: existing, batch } = await requireAccessibleLog(profile, id, 'LOG_EDIT')
-  await requirePondAction(profile, batch.pond_id, 'LOG_CONFIRM', { notFound: LOG_NOT_FOUND })
-  if (existing.lifecycle_status !== 'CONFIRMED') throw createHttpError('Chỉ nhật ký đã xác nhận mới có thể đính chính', 409)
-  if (Number(input?.expectedVersion) !== existing.current_version) throw createHttpError('Nhật ký đã có phiên bản mới hơn', 409)
-  const reason = String(input?.correctionReason ?? '').trim()
-  if (reason.length < 3 || reason.length > 1000) throw createHttpError('Lý do đính chính phải có từ 3 đến 1000 ký tự', 400)
-  const changes = normalizeFarmingLogInput({ ...input, batchId: existing.batch_id })
-  const nextVersion = existing.current_version + 1
-  const candidate = { ...existing, ...changes, current_version: nextVersion }
-  validateFarmingLog(candidate, batch)
-  const eventId = `${blockchainService.buildEventId('FARMING_LOG_RECORDED', id)}:v${nextVersion}`
-  const payload = blockchainPayload(candidate)
-  const log = await farmingLogsRepository.commitLifecycle(existing, profile.id, 'CORRECT', changes, reason, payload, blockchainService.hashData(payload), input.evidenceUrl ?? null)
-  return deliverCommitted(log, eventId)
-}
-
-async function revoke(profile, id, input) {
-  const { log: existing } = await requireAccessibleLog(profile, id, 'LOG_CONFIRM')
-  if (existing.lifecycle_status !== 'CONFIRMED') throw createHttpError('Nhật ký không ở trạng thái có thể thu hồi', 409)
-  const reason = String(input?.reason ?? '').trim()
-  if (reason.length < 3 || reason.length > 1000) throw createHttpError('Lý do thu hồi phải có từ 3 đến 1000 ký tự', 400)
-  const eventId = `${blockchainService.buildEventId('FARMING_LOG_RECORDED', id)}:revoke:v${existing.current_version}`
-  const payload = { targetEventId: existing.current_version_id, reason }
-  const log = await farmingLogsRepository.commitLifecycle(existing, profile.id, 'REVOKE', {}, reason, payload, blockchainService.hashData(payload))
-  return deliverCommitted(log, eventId)
-}
-
-async function history(profile, id) {
-  const { log } = await requireAccessibleLog(profile, id, 'READ')
-  return {
-    currentVersion: log.current_version,
-    items: log.lifecycle_status === 'DRAFT' ? [] : await farmingLogsRepository.findVersions(id, log.current_version),
+function reason(value, action) {
+  const normalized = String(value ?? '').trim()
+  if (normalized.length < 3 || normalized.length > 1000) {
+    throw httpError(`Lý do ${action} phải có từ 3 đến 1000 ký tự`, 400)
   }
+  return normalized
+}
+
+async function transition(profile, id, operation, prepare) {
+  validateId(id, 'Mã nhật ký')
+  const { log, eventId } = await write(async tx => {
+    const { log: prior, batch } = await repository.lockLogChange(tx, profile.id, id, operation)
+    const details = prepare(prior, batch)
+    const log = await repository.commitLifecycle(tx, profile.id, prior, {
+      ...details, action: operation, hash: blockchain.hashData(details.payload),
+    })
+    return { log, eventId: details.eventId }
+  }, { lifecycle: true })
+  return deliverCommitted(log, eventId)
+}
+
+function confirm(profile, id) {
+  return transition(profile, id, 'CONFIRM', (prior, batch) => {
+    if (prior.lifecycle_status !== 'DRAFT') throw httpError('Chỉ bản nháp mới có thể xác nhận', 409)
+    validateFarmingLog(prior, batch)
+    return { candidate: prior, eventId: logEventId(prior), payload: blockchainPayload(prior), reason: null }
+  })
+}
+
+function correct(profile, id, input) {
+  return transition(profile, id, 'CORRECT', (prior, batch) => {
+    if (prior.lifecycle_status !== 'CONFIRMED' || !prior.current_version_id) {
+      throw httpError('Chỉ nhật ký đã xác nhận mới có thể đính chính', 409)
+    }
+    if (Number(input?.expectedVersion) !== prior.current_version) throw httpError('Nhật ký đã có phiên bản mới hơn', 409)
+    const changes = normalizeFarmingLogInput({ ...input, batchId: prior.batch_id })
+    const candidate = { ...prior, ...changes, current_version: prior.current_version + 1 }
+    validateFarmingLog(candidate, batch)
+    const base = logEventId(prior)
+    return {
+      candidate,
+      reason: reason(input?.correctionReason, 'đính chính'),
+      eventId: `${base}:v${candidate.current_version}`,
+      competingEventId: `${base}:revoke:v${prior.current_version}`,
+      payload: blockchainPayload(candidate),
+      evidence: input?.evidenceUrl ?? null,
+    }
+  })
+}
+
+function revoke(profile, id, input) {
+  return transition(profile, id, 'REVOKE', prior => {
+    if (prior.lifecycle_status !== 'CONFIRMED' || !prior.current_version_id) {
+      throw httpError('Nhật ký không ở trạng thái có thể thu hồi', 409)
+    }
+    const explanation = reason(input?.reason, 'thu hồi')
+    const base = logEventId(prior)
+    return {
+      reason: explanation,
+      eventId: `${base}:revoke:v${prior.current_version}`,
+      competingEventId: `${base}:v${prior.current_version + 1}`,
+      payload: { targetEventId: prior.current_version_id, reason: explanation },
+    }
+  })
+}
+
+function history(profile, id) {
+  validateId(id, 'Mã nhật ký')
+  return repository.history(profile.id, id)
 }
 
 async function listByBatch(profile, batchId) {
-  const batch = await requireAccessibleBatch(profile, batchId, 'READ')
-  const items = await farmingLogsRepository.findAllByBatch(batchId)
-  return { count: items.length, items: items.map(log => ({
+  validateId(batchId, 'Mã lô nuôi (batchId)')
+  const { batch, logs } = await repository.readBatch(profile.id, batchId)
+  return { count: logs.length, items: logs.map(({ current_event_id, ...log }) => ({
     ...log, validation_issue: log.lifecycle_status === 'REVOKED' ? null : farmingLogIssue(log, batch),
   })) }
 }
 
 async function verify(profile, batchId) {
-  await requireAccessibleBatch(profile, batchId, 'READ')
-
-  const logs = await farmingLogsRepository.findAllByBatch(batchId)
-  const records = await blockchainService.getRecordsByBatch(batchId)
-  const recordByEventId = new Map(records.map((record) => [record.event_id, record]))
-  const versions = await farmingLogsRepository.findCurrentVersions(logs.map(log => log.current_version_id))
-  const versionsById = new Map(versions.map(version => [version.id, version]))
+  validateId(batchId, 'Mã lô nuôi (batchId)')
+  const { logs } = await repository.readBatch(profile.id, batchId)
+  const records = await blockchain.getRecordsByBatch(batchId)
+  const recordByEventId = new Map(records.map(record => [record.event_id, record]))
 
   const details = await Promise.all(logs.map(async (log) => {
-    const validPayloadHashes = payloadHashes(log, blockchainService.hashData, blockchainService.hashLegacyData)
+    const validPayloadHashes = payloadHashes(log, blockchain.hashData, blockchain.hashLegacyData)
     const storedMatches = Boolean(log.data_hash) && validPayloadHashes.has(log.data_hash)
-    const baseEventId = blockchainService.buildEventId('FARMING_LOG_RECORDED', log.id)
-    const eventId = versionsById.get(log.current_version_id)?.blockchain_event_id ?? (log.current_version > 1 ? `${baseEventId}:v${log.current_version}` : baseEventId)
+    const baseEventId = logEventId(log)
+    const eventId = log.current_event_id ?? (log.current_version > 1 ? `${baseEventId}:v${log.current_version}` : baseEventId)
     const record = recordByEventId.get(eventId) ?? null
     let onChainDataHash = '', unavailable = false
     if (log.lifecycle_status === 'CONFIRMED' && record?.status === 'SUCCESS') {
-      try { onChainDataHash = await blockchainService.getDataHashFromContract(eventId, record.contract_address, record.chain_id) }
+      try { onChainDataHash = await blockchain.getDataHashFromContract(eventId, record.contract_address, record.chain_id) }
       catch { unavailable = true }
     }
 
@@ -200,20 +212,4 @@ async function verify(profile, batchId) {
   return { batchId, checkedAt: new Date().toISOString(), summary, details }
 }
 
-// Local fast rejection; commit_farming_log also locks/CAS-checks across processes.
-// Its transaction commits business data + outbox, with chain delivery afterwards.
-const mutatingLogs = new Set()
-async function mutate(id, operation) {
-  validateId(id, 'Mã nhật ký')
-  if (mutatingLogs.has(id)) throw createHttpError('Nhật ký đang được xử lý. Vui lòng tải lại sau', 409)
-  if (mutatingLogs.size >= 100) throw createHttpError('Hệ thống đang xử lý nhiều nhật ký. Vui lòng thử lại', 503)
-  mutatingLogs.add(id)
-  try { return await operation() } finally { mutatingLogs.delete(id) }
-}
-module.exports = {
-  create, authorizeImageUpload, history, listByBatch, verify,
-  update: (profile, id, input) => mutate(id, () => update(profile, id, input)),
-  confirm: (profile, id) => mutate(id, () => confirm(profile, id)),
-  correct: (profile, id, input) => mutate(id, () => correct(profile, id, input)),
-  revoke: (profile, id, input) => mutate(id, () => revoke(profile, id, input)),
-}
+module.exports = { create, authorizeImageUpload, history, listByBatch, verify, update, confirm, correct, revoke }

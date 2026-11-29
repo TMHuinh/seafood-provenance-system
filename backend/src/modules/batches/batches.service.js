@@ -11,12 +11,18 @@ function httpError(message, status) { const error = new Error(message); error.st
 function validId(id, label) { if (!UUID.test(String(id))) throw httpError(`${label} không hợp lệ`, 400) }
 async function requireOwnedPond(profile, farmId, pondId, action) {
   validId(farmId, 'Mã cơ sở'); validId(pondId, 'Mã ao')
-  await requirePondAction(profile, pondId, action)
+  await requirePondAction(profile, pondId, action, { farmId })
   const pond = await pondsRepository.findByIdAndFarm(pondId, farmId)
   if (!pond) throw httpError('Không tìm thấy ao nuôi', 404)
   return pond
 }
-function mapWriteError(error) { if (error.code === '23505') throw httpError('Mã vụ nuôi đã tồn tại', 409); if (error.code === '23503') throw httpError('Không thể xóa vụ nuôi đang có dữ liệu liên quan', 409); throw error }
+function mapWriteError(error) {
+  if (error.code === '23505') throw httpError('Mã vụ nuôi đã tồn tại', 409)
+  if (error.code === '23503') throw httpError('Không thể xóa vụ nuôi đang có dữ liệu liên quan', 409)
+  if (error.code === 'P0002') throw httpError('Không tìm thấy vụ nuôi hoặc ao nuôi', 404)
+  if (error.code === '22023') throw httpError('Dữ liệu vụ nuôi không hợp lệ', 400)
+  throw error
+}
 
 function createNotFound(message = 'Không tìm thấy lô hàng') {
   const error = new Error(message)
@@ -33,18 +39,20 @@ function pagination(input = {}) {
   if (input.search !== undefined && (typeof input.search !== 'string' || input.search.length > 100)) throw httpError('Từ khóa tìm kiếm tối đa 100 ký tự', 400)
   const status = input.status ?? ''
   if (status && !batchesRepository.BATCH_STATUSES.includes(status)) throw httpError('Trạng thái vụ nuôi không hợp lệ', 400)
-  return { page, pageSize, search: (input.search ?? '').trim(), status }
+  const { organizationId = '', farmId = '' } = input
+  for (const [id, label] of [[organizationId, 'Mã đơn vị nuôi trồng'], [farmId, 'Mã cơ sở nuôi']]) {
+    if (id !== '' && (typeof id !== 'string' || !UUID.test(id))) throw httpError(`${label} không hợp lệ`, 400)
+  }
+  return { page, pageSize, search: (input.search ?? '').trim(), status, organizationId, farmId }
 }
 async function list(profile, input) {
   const options = pagination(input)
-  const [result, summary] = await Promise.all([
-    batchesRepository.findPage(profile, options), batchesRepository.summarize(profile, options.search),
-  ])
+  const result = await batchesRepository.findPage(profile, options)
   const items = result.items.map(batch => ({ ...batch, pond: batch.pond ? {
     id: batch.pond.id, pond_code: batch.pond.pond_code, pond_name: batch.pond.pond_name,
     status: batch.pond.status, farm_id: batch.pond.farm_id, farm_name: batch.pond.farm?.farm_name ?? null,
   } : null }))
-  return { count: result.count, items, summary, page: options.page, pageSize: options.pageSize, totalPages: Math.ceil(result.count / options.pageSize) }
+  return { count: result.count, items, summary: result.summary, page: options.page, pageSize: options.pageSize, totalPages: Math.ceil(result.count / options.pageSize) }
 }
 async function detail(profile, id) {
   if (!UUID.test(String(id))) throw createNotFound()
@@ -99,7 +107,7 @@ async function createForPond(profile, farmId, pondId, input) {
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const normalized = normalizeBatchInput({ ...input, batchCode: generateBusinessCode('VU') })
-      batch = await batchesRepository.create(pondId, normalized)
+      batch = await batchesRepository.create(pondId, normalized, profile.id)
       break
     } catch (error) {
       if (error.code === '23505' && attempt < 2) continue
@@ -107,7 +115,7 @@ async function createForPond(profile, farmId, pondId, input) {
     }
   }
 
-  // The batch-version trigger commits the exact payload and work item atomically.
+  // The batch version and its proof job are already committed together.
   try {
     const result = await outbox.deliver(`BATCH_CREATED:${batch.id}`)
     return { batch, blockchain: { status: result?.record.status ?? 'PENDING', transactionHash: result?.record.transaction_hash ?? null } }
@@ -167,6 +175,14 @@ async function historyForPond(profile, farmId, pondId, id) {
   })) }
 }
 
-async function removeForPond(profile, farmId, pondId, id) { await requireOwnedPond(profile, farmId, pondId, 'MANAGE'); validId(id, 'Mã vụ nuôi'); try { const item = await batchesRepository.removeByPond(id, pondId); if (!item) throw httpError('Không tìm thấy vụ nuôi', 404) } catch (e) { mapWriteError(e) } }
+async function removeForPond(profile, farmId, pondId, id) {
+  await requireOwnedPond(profile, farmId, pondId, 'MANAGE')
+  validId(id, 'Mã vụ nuôi')
+  try {
+    await batchesRepository.removeByPond(id, pondId, profile.id)
+  } catch (error) {
+    mapWriteError(error)
+  }
+}
 
 module.exports = { requireOwnedPond, historyForPond, createForPond, detail, list, listByPond, removeForPond, updateForPond }

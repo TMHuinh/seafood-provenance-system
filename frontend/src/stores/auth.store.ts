@@ -1,12 +1,14 @@
 import { defineStore } from 'pinia'
 
 import { api, setToken, getToken, captureSession, StaleRequestError, ApiError } from '../api/client'
+import { useOrganizationsStore } from './organizations.store'
 import { useBatchesStore } from './batches.store'
 import { useFarmsStore } from './farms.store'
 import { usePondsStore } from './ponds.store'
 import { usePondBatchesStore } from './pond-batches.store'
 import { useFarmingLogsStore } from './farming-logs.store'
 import type { AuthResponse, UserProfile } from '../types'
+import { clearStaffActivation } from '../pages/organizations/staff-activation'
 
 let authAttempt = 0
 
@@ -79,6 +81,19 @@ export const useAuthStore = defineStore('auth', {
       }
     },
 
+    async setupStaff(payload: { token: string; tokenHash?: string; accessToken?: string; password?: string }): Promise<boolean> {
+      const current = captureSession()
+      const result = await api.post<AuthResponse | { requiresSetup: true }>('/auth/staff-setup', payload, false)
+      if (!current()) throw new StaleRequestError()
+      if ('requiresSetup' in result) return true
+      if (!result.accessToken) throw new ApiError('Không thể tạo phiên đăng nhập. Vui lòng đăng nhập lại.', 401)
+      this.clearSession()
+      this.token = result.accessToken
+      setToken(result.accessToken)
+      this.user = result.user ?? null
+      return false
+    },
+
     async fetchMe(): Promise<void> {
       if (!this.token) return
       const current = captureSession()
@@ -93,6 +108,7 @@ export const useAuthStore = defineStore('auth', {
 
     async logout(): Promise<void> {
       const current = captureSession()
+      clearStaffActivation()
       try {
         if (this.token) {
           await api.post<void>('/auth/logout', undefined, true)
@@ -108,6 +124,7 @@ export const useAuthStore = defineStore('auth', {
       this.user = null
       setToken(null)
       this.loading = false
+      useOrganizationsStore().$reset()
       this.resetDomainState()
     },
 
@@ -117,15 +134,17 @@ export const useAuthStore = defineStore('auth', {
       this.user = null
       this.loading = false
       setToken(this.token)
+      useOrganizationsStore().$reset()
       this.resetDomainState()
     },
 
     resetDomainState(): void {
-      useBatchesStore().$reset()
-      useFarmsStore().$reset()
-      usePondsStore().$reset()
-      usePondBatchesStore().$reset()
-      useFarmingLogsStore().$reset()
+      useBatchesStore().clear()
+      for (const store of [useFarmsStore(), usePondsStore(), usePondBatchesStore(), useFarmingLogsStore()]) {
+        const version = store.requestVersion + 1
+        store.$reset()
+        store.requestVersion = version
+      }
     },
   },
 })

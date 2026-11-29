@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import FarmerOverview from './FarmerOverview.vue'
 import DistributorOverview from '../transports/DistributorOverview.vue'
 import LoadingState from '../../components/LoadingState.vue'
 import EmptyState from '../../components/EmptyState.vue'
@@ -17,7 +16,6 @@ import {
   ROLE_LABELS,
   type BlockchainRecord,
   type LotTransport,
-  type FarmListResponse,
   type Role,
 } from '../../types'
 
@@ -42,8 +40,6 @@ const {
   summary,
 } = storeToRefs(batchesStore)
 const { loadBatches, openDetail, closeDetail, setPage, applyFilters } = batchesStore
-const farmCount = ref<number | null>(null)
-const managedFarms = ref<FarmListResponse['items']>([])
 const receivingTrips = ref<LotTransport[]>([])
 const loadingReceivingOverview = ref(false)
 const receivingOverviewError = ref('')
@@ -54,19 +50,13 @@ const roleLabel = computed(() => {
   return role ? (ROLE_LABELS[role] ?? role) : ''
 })
 
-const role = computed(() => authStore.user?.role ?? 'FARMER')
+const role = computed(() => {
+  const current = authStore.user?.role
+  return current === 'TRANSPORTER' || current === 'DISTRIBUTOR' ? current : 'ADMIN'
+})
 const roleCopy = computed(
   () =>
     ({
-      FARMER: {
-        title: 'Tổng quan vùng nuôi',
-        description:
-          'Từ cơ sở, ao nuôi đến thu hoạch và vận chuyển — mọi thông tin quan trọng được tập trung tại đây.',
-        action: 'Mở cơ sở nuôi',
-        actionIcon: 'domain',
-        tableTitle: 'Vụ nuôi gần đây',
-        tableDescription: 'Theo dõi trạng thái và hồ sơ nguồn gốc của các vụ nuôi.',
-      },
       TRANSPORTER: {
         title: 'Tổng quan vận chuyển',
         description:
@@ -95,37 +85,6 @@ const roleCopy = computed(
 )
 
 const homeStats = computed(() => {
-  if (role.value === 'FARMER')
-    return [
-      {
-        label: 'Cơ sở nuôi',
-        value: farmCount.value ?? '—',
-        hint: 'Đang quản lý',
-        icon: 'domain',
-        tone: 'teal',
-      },
-      {
-        label: 'Tổng vụ nuôi',
-        value: summary.value?.total ?? 0,
-        hint: search.value || status.value ? 'Theo bộ lọc hiện tại' : 'Hồ sơ đã ghi nhận',
-        icon: 'inventory_2',
-        tone: 'blue',
-      },
-      {
-        label: 'Đang nuôi',
-        value: summary.value?.byStatus?.GROWING ?? 0,
-        hint: 'Vụ đang sinh trưởng',
-        icon: 'water',
-        tone: 'green',
-      },
-      {
-        label: 'Chờ thu hoạch',
-        value: summary.value?.byStatus?.READY_FOR_HARVEST ?? 0,
-        hint: 'Có thể ghi nhận thu hoạch',
-        icon: 'agriculture',
-        tone: 'amber',
-      },
-    ]
   if (role.value === 'DISTRIBUTOR') {
     const trips = receivingTrips.value
     const inTransit = trips.filter((trip) => trip.status === 'IN_TRANSIT')
@@ -212,7 +171,6 @@ const greeting = computed(() => {
 const workRoute = computed(
   () =>
     ({
-      FARMER: 'farms',
       TRANSPORTER: 'transports',
       DISTRIBUTOR: 'receipts',
       ADMIN: null,
@@ -341,15 +299,7 @@ onMounted(async () => {
       await loadReceivingOverview()
     } else {
       await loadBatches()
-      if (role.value === 'FARMER') {
-        try {
-          const result = await api.get<FarmListResponse>('/farms')
-          farmCount.value = result.count
-          managedFarms.value = result.items
-        } catch {
-          farmCount.value = null
-        }
-      }
+
     }
   }
 })
@@ -535,11 +485,10 @@ onMounted(async () => {
             </div>
           </dl>
         </section>
-        <FarmerOverview v-if="role === 'FARMER'" :farms="managedFarms" :recent="batches" />
 
         <!-- Hồ sơ lô phù hợp theo quyền của vai trò -->
         <section
-          v-if="role === 'FARMER' || role === 'ADMIN'"
+          v-if="role === 'ADMIN'"
           id="lot-directory"
           class="table-card-promax"
           aria-labelledby="lot-directory-title"
@@ -606,9 +555,7 @@ onMounted(async () => {
             :description="
               search || status
                 ? 'Thử đổi từ khóa hoặc trạng thái.'
-                : role === 'FARMER'
-                  ? 'Tạo cơ sở và vụ nuôi để bắt đầu xây dựng hồ sơ nguồn gốc.'
-                  : 'Chưa có hồ sơ nào được ghi nhận trên hệ thống.'
+                : 'Chưa có hồ sơ nào được ghi nhận trên hệ thống.'
             "
           />
 
@@ -695,7 +642,7 @@ onMounted(async () => {
 
     <!-- MODAL CHI TIẾT & BLOCKCHAIN TIMELINE (Cấu trúc V4 - Trị dứt điểm vỡ layout) -->
     <va-modal
-      v-if="role === 'FARMER' || role === 'ADMIN'"
+      v-if="role === 'ADMIN'"
       title="batch-detail-title" :mobile-fullscreen="false"
       :model-value="detailVisible"
       @update:model-value="

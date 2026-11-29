@@ -31,7 +31,12 @@ const farmName = ref(''); const pondName = ref(''); const batchInfo = ref<BatchI
 const permissions = ref<string[]>([])
 const canCreateLog = computed(() => permissions.value.includes('LOG_CREATE'))
 const canConfirmLog = computed(() => permissions.value.includes('LOG_CONFIRM'))
-const canEditLog = (log: FarmingLog) => canEditFarmingLog(log.lifecycle_status, permissions.value)
+const managesPond = computed(() => auth.user?.role === 'ADMIN' || permissions.value.includes('MANAGE'))
+const canRevokeLog = computed(() => managesPond.value && canConfirmLog.value)
+const canEditLog = (log: FarmingLog) => canEditFarmingLog(log.lifecycle_status, permissions.value, {
+  managesPond: managesPond.value,
+  isAuthor: log.created_by === auth.user?.id,
+})
 let contextVersion = 0; let historyVersion = 0; let verifyVersion = 0
 const showForm = ref(false); const formError = ref(''); const success = ref('')
 const imageUploading = ref(false); const imageError = ref('')
@@ -288,14 +293,14 @@ const showRevoke = ref(false)
 const revokeTarget = ref('')
 const revokeReason = ref('')
 function openRevoke(log: FarmingLog) {
-  if (!canConfirmLog.value || log.lifecycle_status !== 'CONFIRMED') return
+  if (!canRevokeLog.value || log.lifecycle_status !== 'CONFIRMED') return
   revokeTarget.value = log.id
   revokeReason.value = ''
   showRevoke.value = true
 }
 async function revokeLog() {
   const reason = revokeReason.value.trim()
-  if (!canConfirmLog.value || saving.value || loading.value || !reason) return
+  if (!canRevokeLog.value || saving.value || loading.value || !reason) return
   const version = contextVersion
   try {
     await logStore.revoke(revokeTarget.value, reason)
@@ -463,7 +468,7 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
             <td class="record-actions" role="cell">
               <div class="log-actions">
                 <va-button size="small" preset="secondary" @click="openDetail(log)">Xem</va-button>
-                <details v-if="log.current_version_id || canEditLog(log) || (canConfirmLog && log.lifecycle_status !== 'REVOKED')"
+                <details v-if="log.current_version_id || canEditLog(log) || (canConfirmLog && log.lifecycle_status === 'DRAFT') || (canRevokeLog && log.lifecycle_status === 'CONFIRMED')"
                   class="log-actions-menu" name="log-actions" @keydown.esc.stop="runAction($event)">
                   <summary aria-label="Thao tác nhật ký" title="Thao tác nhật ký"><va-icon name="more_horiz" aria-hidden="true" /></summary>
                   <div class="log-menu-panel">
@@ -473,7 +478,7 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
                     </template>
                     <template v-if="log.lifecycle_status === 'CONFIRMED'">
                       <button v-if="canEditLog(log)" type="button" :disabled="saving" @click="runAction($event, () => openEdit(log))">Đính chính</button>
-                      <button v-if="canConfirmLog" type="button" class="danger-action" :disabled="saving" @click="runAction($event, () => openRevoke(log))">Thu hồi</button>
+                      <button v-if="canRevokeLog" type="button" class="danger-action" :disabled="saving" @click="runAction($event, () => openRevoke(log))">Thu hồi</button>
                     </template>
                     <button v-if="log.current_version_id" type="button" @click="runAction($event, () => showHistory(log))">Lịch sử</button>
                   </div>
@@ -532,7 +537,7 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
           <va-button v-if="canEditLog(selectedLog)" :disabled="saving" @click="actOnDetail(openEdit)">{{ selectedLog.lifecycle_status === 'DRAFT' ? 'Chỉnh sửa' : 'Đính chính' }}</va-button>
           <va-button v-if="canConfirmLog && selectedLog.lifecycle_status === 'DRAFT'" preset="secondary" color="success" :disabled="saving" @click="actOnDetail(confirmLog)">Xác nhận</va-button>
           <va-button v-if="selectedLog.current_version_id" preset="secondary" icon="history" @click="actOnDetail(showHistory)">Lịch sử</va-button>
-          <va-button v-if="canConfirmLog && selectedLog.lifecycle_status === 'CONFIRMED'" preset="secondary" color="danger" :disabled="saving" @click="actOnDetail(openRevoke)">Thu hồi</va-button>
+          <va-button v-if="canRevokeLog && selectedLog.lifecycle_status === 'CONFIRMED'" preset="secondary" color="danger" :disabled="saving" @click="actOnDetail(openRevoke)">Thu hồi</va-button>
         </footer>
       </template>
     </dialog>

@@ -10,7 +10,7 @@ import LotQrPanel from '../../components/LotQrPanel.vue'
 import { useAuthStore } from '../../stores/auth.store'
 import { SPECIES_LABELS, type BatchItem, type HarvestDraft, type HarvestLot, type HarvestCreateResponse, type LotTransport, type TransportEvent, type TransportRecipient } from '../../types'
 
-const props = defineProps<{ batch: BatchItem; farmId: string; pondId: string; permissions: string[] }>()
+const props = defineProps<{ batch: BatchItem; farmId: string; pondId: string; permissions: string[]; initialSection?: 'harvest' | 'lots' }>()
 const emit = defineEmits<{ close: []; updated: [batch: BatchItem] }>()
 const auth = useAuthStore()
 const lots = ref<HarvestLot[]>([])
@@ -22,9 +22,9 @@ const canCreateTransport = ref(false)
 const harvestable = computed(() => ['GROWING', 'READY_FOR_HARVEST'].includes(props.batch.status))
 const canAssignRecipient = (trip: LotTransport) => {
   const actor = auth.user
-  return actor?.role === 'ADMIN' || (actor?.role === 'FARMER' && actor.id === trip.created_by)
+  return actor?.role === 'ADMIN' || (actor?.role === 'FARMER' && actor.id === trip.created_by && props.permissions.includes('TRANSPORT_CREATE'))
 }
-const section = ref<'harvest' | 'lots'>('harvest')
+const section = ref<'harvest' | 'lots'>(props.initialSection ?? 'harvest')
 const tripFilter = ref('')
 const transportStatuses = { PLANNING: 'Chờ nhận chuyến', IN_TRANSIT: 'Đang vận chuyển', PENDING: 'Chờ xác nhận', DELIVERED: 'Đã nhận hàng', REJECTED: 'Đã từ chối nhận', CANCELLED: 'Đã hủy' }
 function tripStatus(trip: LotTransport) {

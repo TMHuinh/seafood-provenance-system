@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useOrganizationsStore } from '../../stores/organizations.store'
+import { organizationQuery } from '../organizations/access'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { VaAlert, VaButton } from 'vuestic-ui'
@@ -11,6 +13,8 @@ import type { LotOptions, ProductionFilters as Filters, ProductionResponse } fro
 import { date, downloadCsv, quantity, queryString, speciesLabel } from './lot-utils'
 
 const route = useRoute(); const router = useRouter()
+const organizations = useOrganizationsStore()
+const scoped = (path: string) => organizationQuery(path, organizations.activeId)
 const emptyFilters = (): Filters => ({ farmId: '', pondId: '', species: '', from: '', to: '' })
 const filters = ref<Filters>(emptyFilters())
 const options = ref<LotOptions>({ farms: [], ponds: [] })
@@ -28,7 +32,7 @@ const period = computed(() => result.value ? `${result.value.filters.from ? date
 
 async function loadOptions() {
   optionsLoading.value = true; optionsError.value = ''
-  try { const response = await api.get<LotOptions>('/lots/options'); if (active) options.value = response }
+  try { const response = await api.get<LotOptions>(scoped('/lots/options')); if (active) options.value = response }
   catch (cause) { if (active) optionsError.value = cause instanceof Error ? cause.message : 'Không tải được bộ lọc' }
   finally { if (active) optionsLoading.value = false }
 }
@@ -38,7 +42,7 @@ async function load() {
   filters.value = { farmId: string('farmId'), pondId: string('pondId'), species: string('species'), from: string('from'), to: string('to') }
   loading.value = true; error.value = ''; result.value = null
   try {
-    const response = await api.get<ProductionResponse>(`/lots/production?${queryString(filters.value)}`)
+    const response = await api.get<ProductionResponse>(scoped(`/lots/production?${queryString(filters.value)}`))
     if (current === version) result.value = response
   } catch (cause) { if (current === version) error.value = cause instanceof Error ? cause.message : 'Không tải được thống kê sản lượng' }
   finally { if (current === version) loading.value = false }

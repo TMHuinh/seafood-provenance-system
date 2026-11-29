@@ -11,7 +11,7 @@ async function create(request, response, next) {
 
 async function list(request, response, next) {
   try {
-    const result = await farmsService.list(request.auth.profile)
+    const result = await farmsService.list(request.auth.profile, request.query)
     response.json({ success: true, ...result })
   } catch (error) {
     next(error)

@@ -13,6 +13,10 @@ function day(value, label) {
 }
 function filters(input = {}, { paginated = false } = {}) {
   const result = {}
+  if (input.organizationId && (typeof input.organizationId !== 'string' || !UUID.test(input.organizationId))) {
+    fail('Mã đơn vị nuôi trồng không hợp lệ')
+  }
+  result.organizationId = input.organizationId || null
   for (const key of ['farmId', 'pondId']) {
     if (input[key] && (typeof input[key] !== 'string' || !UUID.test(input[key]))) fail('Mã cơ sở hoặc ao không hợp lệ')
     result[key] = input[key] || null
@@ -39,10 +43,4 @@ function dateBounds(options) {
     until: options.to ? new Date(new Date(`${options.to}T00:00:00+07:00`).getTime() + 86400000).toISOString() : null,
   }
 }
-// Escape regex syntax first, then PostgREST's quoted literal syntax.
-// imatch avoids LIKE's wildcard aliases (% and *), keeping every search literal.
-function searchPattern(value) {
-  const literal = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  return `"${literal.replace(/[\\"]/g, '\\$&')}"`
-}
-module.exports = { UUID, fail, requireManager, filters, dateBounds, searchPattern }
+module.exports = { UUID, fail, requireManager, filters, dateBounds }

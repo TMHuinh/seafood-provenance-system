@@ -41,19 +41,20 @@ export function setToken(token: string | null): void {
 }
 
 export const AUTH_UNAUTHORIZED_EVENT = 'auth:unauthorized'
+export const PRODUCTION_SCOPE_DENIED_EVENT = 'production:scope-denied'
 
 interface RequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
   body?: unknown
   auth?: boolean
+  headers?: Record<string, string>
 }
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const { method = 'GET', body, auth = true } = options
   const sessionCurrent = captureSession()
 
-  const headers: Record<string, string> = {
-  }
+  const headers: Record<string, string> = { ...options.headers }
   const multipart = typeof FormData !== 'undefined' && body instanceof FormData
   if (!multipart) headers['Content-Type'] = 'application/json'
 
@@ -86,6 +87,10 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
       setToken(null)
       window.dispatchEvent(new Event(AUTH_UNAUTHORIZED_EVENT))
     }
+    if (auth && (response.status === 403 || response.status === 404)
+      && /^\/(?:farms|batches|farming-logs|lots|transports)(?:[/?]|$)/.test(path)) {
+      window.dispatchEvent(new Event(PRODUCTION_SCOPE_DENIED_EVENT))
+    }
     throw new ApiError(
       data?.message ?? `Yêu cầu thất bại (mã ${response.status})`,
       response.status,
@@ -98,11 +103,13 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
 
 export const api = {
   get: <T>(path: string, auth = true) => request<T>(path, { method: 'GET', auth }),
-  post: <T>(path: string, body?: unknown, auth = true) =>
-    request<T>(path, { method: 'POST', body, auth }),
+  post: <T>(path: string, body?: unknown, auth = true, headers?: Record<string, string>) =>
+    request<T>(path, { method: 'POST', body, auth, headers }),
   upload: <T>(path: string, body: FormData, auth = true) =>
     request<T>(path, { method: 'POST', body, auth }),
   patch: <T>(path: string, body?: unknown, auth = true) =>
     request<T>(path, { method: 'PATCH', body, auth }),
+  put: <T>(path: string, body?: unknown, auth = true) =>
+    request<T>(path, { method: 'PUT', body, auth }),
   delete: <T>(path: string, auth = true) => request<T>(path, { method: 'DELETE', auth }),
 }

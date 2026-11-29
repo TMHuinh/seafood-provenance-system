@@ -10,7 +10,7 @@
 .org-panel dt { color: var(--app-muted); }
 .org-panel dd { margin: 0; }
 .org-select { display: grid; gap: .35rem; color: var(--app-muted); }
-.org-select :is(select, input) {
+.org-select :is(select, input, textarea) {
   width: 100%; min-height: 44px; max-width: 100%; font: inherit;
   background: var(--app-surface); color: var(--app-ink);
   border: 1px solid var(--app-control-line); border-radius: var(--app-control-radius); padding: .5rem .75rem;
@@ -89,4 +89,8 @@
 @media (max-width: 600px) {
   .org-page .org-actions > .va-button { flex: 1 1 auto; }
   .org-search > * { flex: 1 1 100%; }
+}
+
+@media (pointer: coarse) {
+  .org-select :is(select, input, textarea) { font-size: 16px; }
 }

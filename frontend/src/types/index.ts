@@ -1,6 +1,6 @@
 // Shared domain and API types used by stores, pages and reusable components.
 export type Role = 'ADMIN' | 'FARMER' | 'TRANSPORTER' | 'DISTRIBUTOR'
-export type OrgType = 'FARMER_HOUSEHOLD' | 'COOPERATIVE' | 'COMPANY' | 'PROCESSOR' | 'DISTRIBUTOR' | 'RETAILER' | 'EXPORTER'
+export type OrgType = 'FARMING_UNIT' | 'COMPANY' | 'PROCESSOR' | 'DISTRIBUTOR' | 'RETAILER' | 'EXPORTER'
 export type Species = 'SHRIMP' | 'CRAB'
 export type BatchStatusCode = 'PREPARING' | 'GROWING' | 'READY_FOR_HARVEST' | 'HARVESTED' | 'COMPLETED' | 'CANCELLED'
 export type BlockchainStatus = 'PENDING' | 'SUCCESS' | 'FAILED'
@@ -421,14 +421,12 @@ export interface RoleOption {
 }
 
 export const ROLE_OPTIONS: RoleOption[] = [
-  { value: 'FARMER', label: 'Nông hộ / người nuôi' },
+  { value: 'FARMER', label: 'Nuôi trồng thủy sản' },
   { value: 'TRANSPORTER', label: 'Vận chuyển' },
   { value: 'DISTRIBUTOR', label: 'Phân phối' },
 ]
 
 export const ORG_TYPE_OPTIONS: { value: OrgType; label: string }[] = [
-  { value: 'FARMER_HOUSEHOLD', label: 'Hộ nông dân' },
-  { value: 'COOPERATIVE', label: 'Hợp tác xã' },
   { value: 'COMPANY', label: 'Công ty' },
   { value: 'PROCESSOR', label: 'Chế biến' },
   { value: 'DISTRIBUTOR', label: 'Phân phối' },
@@ -452,7 +450,7 @@ export const SPECIES_LABELS: Record<Species, string> = {
 
 export const ROLE_LABELS: Record<Role, string> = {
   ADMIN: 'Quản trị',
-  FARMER: 'Nông hộ',
+  FARMER: 'Nuôi trồng',
   TRANSPORTER: 'Vận chuyển',
   DISTRIBUTOR: 'Phân phối',
 }

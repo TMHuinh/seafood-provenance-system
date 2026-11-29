@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useOrganizationsStore } from '../../stores/organizations.store'
+import { organizationQuery } from '../organizations/access'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { VaAlert, VaButton } from 'vuestic-ui'
@@ -12,6 +14,8 @@ import type { LotListResponse, LotOptions, ProductionFilters as Filters } from '
 import { date, lotStatusLabels, quantity, queryString, speciesLabel } from './lot-utils'
 
 const route = useRoute(); const router = useRouter()
+const organizations = useOrganizationsStore()
+const scoped = (path: string) => organizationQuery(path, organizations.activeId)
 const auth = useAuthStore()
 const emptyFilters = (): Filters => ({ farmId: '', pondId: '', species: '', from: '', to: '' })
 const filters = ref<Filters>(emptyFilters())
@@ -24,7 +28,7 @@ const pages = computed(() => Math.max(1, result.value?.totalPages ?? 1))
 
 async function loadOptions() {
   optionsLoading.value = true; optionsError.value = ''
-  try { const response = await api.get<LotOptions>('/lots/options'); if (active) options.value = response }
+  try { const response = await api.get<LotOptions>(scoped('/lots/options')); if (active) options.value = response }
   catch (cause) { if (active) optionsError.value = cause instanceof Error ? cause.message : 'Không tải được cơ sở và ao nuôi' }
   finally { if (active) optionsLoading.value = false }
 }
@@ -35,7 +39,7 @@ async function load() {
   search.value = string('search'); status.value = string('status')
   loading.value = true; error.value = ''; result.value = null
   try {
-    const response = await api.get<LotListResponse>(`/lots?${queryString({ ...filters.value, search: search.value, status: status.value, page: string('page') || 1, pageSize: 12 })}`)
+    const response = await api.get<LotListResponse>(scoped(`/lots?${queryString({ ...filters.value, search: search.value, status: status.value, page: string('page') || 1, pageSize: 12 })}`))
     if (current === version) result.value = response
   } catch (cause) { if (current === version) error.value = cause instanceof Error ? cause.message : 'Không tải được danh sách lô' }
   finally { if (current === version) loading.value = false }

@@ -64,6 +64,13 @@ VITE_API_URL=http://localhost:3000
 
 ## Database và migration
 
+Luồng nuôi trồng dùng một mô hình chung cho nông hộ và doanh nghiệp. Khi đăng ký
+theo vai trò người nuôi, hệ thống tạo đơn vị và cấp quyền chủ đơn vị. Chủ quản
+lý cơ sở, ao và nhân viên. Nhân viên xác nhận nơi làm việc qua email và thao tác
+theo quyền được cấp ở từng ao.
+
+[Mô hình đơn vị nuôi trồng](FARMING-ORGANIZATION.md)
+
 Schema được lưu trong `supabase/migrations/` và triển khai lên Supabase Cloud.
 Xem [`supabase/README.md`](supabase/README.md) trước khi chạy migration.
 
@@ -424,7 +431,8 @@ thật, contract trên Hardhat và trình duyệt thật. Database test được
 chạy chuỗi migration UP và xóa cùng volume khi kết thúc. Không chạy đồng thời
 hai phiên test trên các cổng này. Không dùng project test này để chứa dữ liệu cần giữ.
 
-Luồng kiểm tra: đăng ký/đăng nhập theo vai trò → cơ sở/ao/vụ → nhật ký → thu
+Luồng kiểm tra đi từ đăng ký và đăng nhập theo vai trò qua tạo đơn vị, email
+xác nhận nơi làm việc, cấp và thu hồi quyền theo ao, cơ sở/ao/vụ, nhật ký và thu
 hoạch một phần/kết thúc → vận chuyển/bên nhận → phát hành QR → truy xuất/báo cáo
 → tìm lô/thống kê/PDF trên trình duyệt → thu hồi QR. Có kiểm tra ví chưa có quyền,
 RPC lỗi/khôi phục, worker chạy lại, yêu cầu trùng/xung đột và lease database.

@@ -19,28 +19,32 @@ const DETAIL_KEYS = {
   ENVIRONMENT: ['temperature', 'salinity', 'ph', 'dissolvedOxygen'], MORTALITY: ['mortalityCount'],
 }
 function createTraceService(repo, chain, { timeoutMs = 2500 } = {}) {
-  async function owned(profile, scope) {
+  async function visible(profile, scope) {
     if (!['farmId', 'pondId', 'id', 'lotId'].every(key => UUID.test(String(scope[key])))) fail('Không tìm thấy lô hàng', 404)
-    const lot = await repo.ownedLot(profile, scope)
+    const lot = await repo.visibleLot(profile, scope)
     if (!lot) fail('Không tìm thấy lô hàng', 404)
     return lot
   }
-  function ownerResult(qr) {
-    return { qr, canIssue: false, canRevoke: qr?.status === 'ACTIVE' && !qr.issuer_organization_id }
+  function farmResult(qr, canRevokeLegacy) {
+    return { qr, canIssue: false, canRevoke: canRevokeLegacy && qr?.status === 'ACTIVE' && !qr.issuer_organization_id }
   }
   function reason(input) {
     if (typeof input?.reason !== 'string' || input.reason.trim().length < 3 || input.reason.trim().length > 500) fail('Lý do thu hồi phải có 3–500 ký tự', 400)
     return input.reason.trim()
   }
-  async function get(profile, scope) { await owned(profile, scope); return ownerResult(await repo.findQrByLot(scope.lotId)) }
+  async function get(profile, scope) {
+    const lot = await visible(profile, scope)
+    return farmResult(await repo.findQrByLot(scope.lotId), lot.canRevokeLegacy)
+  }
   async function issue() { fail('Chỉ nhà phân phối đã xác nhận nhận hàng mới được phát hành QR', 403) }
   async function revoke(profile, scope, input) {
-    await owned(profile, scope)
+    const lot = await visible(profile, scope)
+    if (!lot.canRevokeLegacy) fail('Bạn không có quyền thu hồi mã QR này', 403)
     const value = reason(input)
     const qr = await repo.findQrByLot(scope.lotId, { legacyOnly: true })
     if (!qr) fail('Lô chưa phát hành QR', 404)
     if (qr.issuer_organization_id) fail('Chỉ tổ chức phát hành mới được thu hồi QR này', 403)
-    return ownerResult(await repo.revokeLegacy(profile.id, scope.lotId, value))
+    return farmResult(await repo.revokeLegacy(profile.id, scope.lotId, value), true)
   }
   async function receiving(profile, scope, action, input) {
     if (profile.role !== 'DISTRIBUTOR' || profile.status !== true || !UUID.test(String(profile.organization_id))) {

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useOrganizationsStore } from '../../stores/organizations.store'
 import { draftDismiss } from '../../components/overlay-dismiss'
 import LoadingState from '../../components/LoadingState.vue'
 import DecimalField from '../../components/DecimalField.vue'
@@ -15,31 +16,19 @@ import {
 import { api } from '../../api/client'
 import { useAuthStore } from '../../stores/auth.store'
 import { usePondsStore } from '../../stores/ponds.store'
-import { usePondBatchesStore } from '../../stores/pond-batches.store'
-import { STATUS_LABELS, type FarmResponse, type Pond, type PondInput, type PondStatus } from '../../types'
+import { type FarmResponse, type Pond, type PondInput, type PondStatus } from '../../types'
 
 const route = useRoute()
 const router = useRouter()
+const organizations = useOrganizationsStore()
 const store = usePondsStore()
-const batchStore = usePondBatchesStore()
 const auth = useAuthStore()
 const farmer = computed(() => auth.user?.role === 'FARMER')
-const detailId = ref('')
-const detailPond = computed(() => store.items.find((pond) => pond.id === detailId.value))
-
 const { items, loading, saving, error } = storeToRefs(store)
 const farmId = computed(() => String(route.params.farmId))
 const farmName = ref('')
 const canManageFarm = ref(false)
-const activeBatches = computed(() => detailPond.value && batchStore.scope === `/farms/${farmId.value}/ponds/${detailPond.value.id}/batches`
-  ? batchStore.items.filter((batch) => ['PREPARING', 'GROWING', 'READY_FOR_HARVEST'].includes(batch.status))
-  : [])
 let contextVersion = 0
-
-function openDetail(pond: Pond) {
-  detailId.value = pond.id
-  void batchStore.load(farmId.value, pond.id)
-}
 
 const showForm = ref(false)
 const editingId = ref<string | null>(null)
@@ -149,6 +138,7 @@ async function submit() {
       success.value = 'Đã tạo ao nuôi mới thành công.'
     }
     close()
+    if (organizations.activeId) void organizations.load()
   } catch {
     if (version === contextVersion) formError.value = error.value
   }
@@ -163,13 +153,14 @@ async function remove(pond: Pond) {
     await store.remove(farmId.value, pond.id)
     if (version !== contextVersion) return
     success.value = 'Đã xóa ao nuôi khỏi hệ thống.'
+    if (organizations.activeId) void organizations.load()
   } catch { }
 }
 
 async function loadContext() {
   const version = ++contextVersion; const id = farmId.value
   canManageFarm.value = false
-  detailId.value = ''; showForm.value = false; reset(); success.value = ''; farmName.value = ''; query.value = ''; filterStatus.value = ''
+showForm.value = false; reset(); success.value = ''; farmName.value = ''; query.value = ''; filterStatus.value = ''
   await store.load(id)
   if (version !== contextVersion) return
   try {
@@ -188,8 +179,10 @@ onUnmounted(() => { ++contextVersion })
 <template>
   <main class="ponds-page" :class="{ 'farmer-ponds': farmer }" :aria-busy="loading">
 
-    <PageHeader title="Ao nuôi" :context="farmName" description="Quản lý thông tin ao và mở từng vụ nuôi tại cơ sở này.">
+    <PageHeader title="Ao nuôi" :context="farmName">
       <template #actions>
+        <VaButton v-if="canManageFarm && organizations.abilities.staff" preset="secondary" icon="groups"
+          :to="{ name: 'org-staff', params: { orgId: organizations.activeId }, query: { farm: farmId } }">Nhân viên tại cơ sở</VaButton>
         <va-button v-if="canManageFarm" icon="add" :disabled="loading || saving" @click="openCreate">Thêm ao nuôi</va-button>
       </template>
     </PageHeader>
@@ -250,47 +243,17 @@ onUnmounted(() => { ++contextVersion })
               @click="router.push({ name: 'pond-batches', params: { farmId, pondId: pond.id } })">
               Xem vụ nuôi
             </va-button>
-            <va-button v-if="farmer" preset="secondary" icon="info" aria-label="Chi tiết ao" @click="openDetail(pond)" />
+            <VaButton v-if="farmer" preset="secondary" icon="info" aria-label="Chi tiết ao"
+              :to="{ name: 'pond-detail', params: { farmId, pondId: pond.id } }" />
+            <VaButton v-if="pond.permissions?.includes('MANAGE') && organizations.abilities.staff"
+              preset="secondary" icon="groups" aria-label="Cấp quyền tại ao"
+              :to="{ name: 'org-staff', params: { orgId: organizations.activeId }, query: { farm: farmId, pond: pond.id } }" />
             <va-button v-if="pond.permissions?.includes('MANAGE')" preset="secondary" icon="edit" color="info" aria-label="Chỉnh sửa" @click="openEdit(pond)" />
             <va-button v-if="canManageFarm && pond.permissions?.includes('MANAGE')" preset="secondary" icon="delete" color="danger" aria-label="Xóa" @click="remove(pond)" />
           </div>
         </va-card>
       </div>
     </va-inner-loading>
-
-    <va-modal v-if="detailPond" title="pond-detail-title" :mobile-fullscreen="false" :model-value="true" hide-default-actions
-      @update:model-value="(open: boolean) => { if (!open) detailId = '' }">
-      <template #header><h2 id="pond-detail-title">{{ detailPond.pond_name }}</h2></template>
-      <dl class="pond-facts">
-        <div><dt>Mã ao</dt><dd>{{ detailPond.pond_code }}</dd></div>
-        <div><dt>Cơ sở</dt><dd>{{ farmName || '—' }}</dd></div>
-        <div><dt>Trạng thái</dt><dd>{{ statusLabels[detailPond.status] }}</dd></div>
-        <div><dt>Diện tích</dt><dd>{{ detailPond.area === null ? '—' : `${detailPond.area} ha` }}</dd></div>
-        <div><dt>Độ sâu</dt><dd>{{ detailPond.depth === null ? '—' : `${detailPond.depth} m` }}</dd></div>
-        <div><dt>Loại nước</dt><dd>{{ detailPond.water_type || '—' }}</dd></div>
-      </dl>
-      <section class="pond-batches">
-        <h3>Vụ đang hoạt động</h3>
-        <LoadingState v-if="batchStore.loading" />
-        <va-alert v-else-if="batchStore.error" color="danger" role="alert">
-          {{ batchStore.error }}
-          <va-button size="small" preset="secondary" @click="openDetail(detailPond)">Thử lại</va-button>
-        </va-alert>
-        <ul v-else-if="activeBatches.length">
-          <li v-for="batch in activeBatches" :key="batch.id">
-            <span>{{ batch.batch_code }} · {{ STATUS_LABELS[batch.status] }}</span>
-            <RouterLink :to="{ name: 'farming-logs', params: { farmId, pondId: detailPond.id, batchId: batch.id } }">Mở nhật ký</RouterLink>
-          </li>
-        </ul>
-        <p v-else>Ao chưa có vụ đang hoạt động.</p>
-      </section>
-      <div class="form-actions">
-        <va-button preset="secondary" @click="detailId = ''">Đóng</va-button>
-        <va-button @click="router.push({ name: 'pond-batches', params: { farmId, pondId: detailPond.id } })">
-          Xem vụ nuôi và lịch sử
-        </va-button>
-      </div>
-    </va-modal>
 
     <!-- Modal Form -->
     <va-modal title="pond-form-title" :model-value="showForm" @update:model-value="(open: boolean) => { if (!open) close() }" :mobile-fullscreen="false" :before-close="formDismiss" close-button aria-close-label="Đóng biểu mẫu" :no-dismiss="saving" hide-default-actions overlay-opacity="0.5">
@@ -337,14 +300,6 @@ onUnmounted(() => { ++contextVersion })
 .workspace-content .farmer-ponds .card-actions { padding: 10px 14px; }
 .farmer-ponds .stats-grid { gap: 8px; padding-top: 10px; }
 .farmer-ponds .pond-name { margin-bottom: 12px; }
-.pond-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 0 0 16px; overflow-wrap: anywhere; }
-.pond-facts dt { font-size: .8rem; color: var(--app-muted); }
-.pond-facts dd { margin: 4px 0 0; font-weight: 650; }
-.pond-batches { margin-bottom: 16px; padding-top: 12px; border-top: 1px solid var(--app-line); }
-.pond-batches h3 { margin: 0 0 8px; }
-.pond-batches ul { margin: 0; padding: 0; list-style: none; }
-.pond-batches li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; align-items: center; }
-.pond-batches a { display: inline-flex; align-items: center; min-height: 44px; color: var(--app-primary-dark); text-decoration: underline; }
 
 
 .ponds-page {

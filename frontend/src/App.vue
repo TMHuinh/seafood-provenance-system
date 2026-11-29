@@ -2,21 +2,64 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 
-import { AUTH_UNAUTHORIZED_EVENT, TOKEN_KEY } from './api/client'
+import { AUTH_UNAUTHORIZED_EVENT, PRODUCTION_SCOPE_DENIED_EVENT, TOKEN_KEY } from './api/client'
+import { VaAlert, VaButton } from 'vuestic-ui'
+import LoadingState from './components/LoadingState.vue'
+import OrganizationDashboard from './pages/organizations/OrganizationDashboard.vue'
+import { useOrganizationsStore } from './stores/organizations.store'
 import AppNavbar from './components/AppNavbar.vue'
 import { useAuthStore } from './stores/auth.store'
+import { STAFF_ACTIVATION_ROUTE } from './pages/organizations/staff-activation'
 
 const router = useRouter()
 const route = useRoute()
 const publicTrace = computed(() => ['trace', 'trace-report'].includes(String(route.name)))
+const activating = computed(() => route.name === STAFF_ACTIVATION_ROUTE)
+const personalProfile = computed(() => route.name === 'personal-profile')
 const authStore = useAuthStore()
+const organizations = useOrganizationsStore()
+const isFarmer = computed(() => authStore.user?.role === 'FARMER')
+const scopeRevision = ref(0)
+const routeSession = computed(() => {
+  if (activating.value) return STAFF_ACTIVATION_ROUTE
+  const token = authStore.token ?? 'guest'
+  return `${token}:${organizations.activeId}:${scopeRevision.value}`
+})
+const profileError = ref('')
+const waiting = computed(() => !publicTrace.value && !activating.value && authStore.isAuthenticated
+  && ((!authStore.user && !profileError.value)
+    || (!personalProfile.value && isFarmer.value && !organizations.data && !organizations.error)))
+async function loadProfile() {
+  profileError.value = ''
+  const token = authStore.token
+  await authStore.fetchMe()
+  if (token && token === authStore.token && !authStore.user) profileError.value = 'Không thể tải hồ sơ tài khoản.'
+}
+watch([() => authStore.token, publicTrace], ([token, publicPage]) => {
+  if (token && !publicPage && !authStore.user) void loadProfile()
+}, { immediate: true, flush: 'post' })
+watch([isFarmer, publicTrace, () => authStore.token], ([farmer, publicPage]) => {
+  if (farmer && !publicPage && !organizations.data && !organizations.loading) void organizations.load()
+}, { immediate: true })
+watch([() => route.params.orgId, () => route.params.farmId, () => organizations.memberships], ([orgId, farmId]) => {
+  if (typeof orgId === 'string') organizations.select(orgId)
+  else if (typeof farmId === 'string') {
+    const related = organizations.memberships.find(member => member.farms.some(item => item.id === farmId))
+    if (related) organizations.select(related.organizationId)
+  }
+}, { immediate: true })
+watch(() => organizations.activeId, () => authStore.resetDomainState())
+function retryScope() {
+  if (!authStore.user) void loadProfile()
+  else void organizations.load()
+}
 const sidebarCollapsed = ref(false)
 try { sidebarCollapsed.value = localStorage.getItem('seafood_sidebar_collapsed') === 'true' } catch { /* Storage may be unavailable in private browsing. */ }
 watch(sidebarCollapsed, (collapsed) => {
   try { localStorage.setItem('seafood_sidebar_collapsed', String(collapsed)) } catch { /* Keep the toggle usable without persistent storage. */ }
 })
 const transportWorkspace = computed(() => authStore.user?.role === 'TRANSPORTER' && ['home', 'transports'].includes(String(route.name)))
-const workspace = computed(() => authStore.isAuthenticated && !publicTrace.value && !['login', 'register'].includes(String(route.name)))
+const workspace = computed(() => authStore.isAuthenticated && !publicTrace.value && !activating.value && !['login', 'register'].includes(String(route.name)))
 
 function handleUnauthorized() {
   const redirect = route.fullPath
@@ -28,21 +71,29 @@ function handleUnauthorized() {
 function handleStorage(event: StorageEvent) {
   if (event.storageArea !== localStorage || (event.key !== TOKEN_KEY && event.key !== null)) return
   authStore.syncSession()
-  if (publicTrace.value) return
+  if (publicTrace.value || activating.value) return
   void router.replace({ name: authStore.isAuthenticated ? 'home' : 'login' })
 }
 
-onMounted(async () => {
+async function refreshDeniedScope() {
+  if (!isFarmer.value || organizations.loading) return
+  const currentId = organizations.activeId
+  const before = JSON.stringify(organizations.memberships)
+  await organizations.load()
+  if (currentId !== organizations.activeId || before === JSON.stringify(organizations.memberships)) return
+  authStore.resetDomainState()
+  scopeRevision.value++
+}
+
+onMounted(() => {
   window.addEventListener(AUTH_UNAUTHORIZED_EVENT, handleUnauthorized)
+  window.addEventListener(PRODUCTION_SCOPE_DENIED_EVENT, refreshDeniedScope)
   window.addEventListener('storage', handleStorage)
-  await router.isReady()
-  if (!publicTrace.value && authStore.token && !authStore.user) {
-    void authStore.fetchMe()
-  }
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener(AUTH_UNAUTHORIZED_EVENT, handleUnauthorized)
+  window.removeEventListener(PRODUCTION_SCOPE_DENIED_EVENT, refreshDeniedScope)
   window.removeEventListener('storage', handleStorage)
 })
 </script>
@@ -50,16 +101,22 @@ onBeforeUnmount(() => {
 <template>
   <div class="app-shell" :class="{ 'is-workspace': workspace, 'transport-workspace': transportWorkspace }" :style="{ '--sidebar-width': sidebarCollapsed ? 'var(--app-sidebar-collapsed-width)' : 'var(--app-sidebar-width)' }">
     <a class="skip-link" href="#main-content">Đến nội dung chính</a>
-    <AppNavbar v-if="!publicTrace" :collapsed="sidebarCollapsed" @toggle-sidebar="sidebarCollapsed = !sidebarCollapsed" />
+    <AppNavbar v-if="!publicTrace && !activating" :collapsed="sidebarCollapsed" @toggle-sidebar="sidebarCollapsed = !sidebarCollapsed" />
     <div id="main-content" class="workspace-content" tabindex="-1">
-      <RouterView :key="authStore.token ?? 'guest'" />
+      <LoadingState v-if="waiting" />
+      <div v-else-if="!publicTrace && !activating && ((authStore.isAuthenticated && !authStore.user && profileError) || (!personalProfile && isFarmer && organizations.error && !organizations.data))" class="page-container">
+        <VaAlert color="danger" role="alert">{{ !authStore.user ? profileError : organizations.error }}</VaAlert>
+        <VaButton preset="secondary" @click="retryScope">Thử lại</VaButton>
+      </div>
+      <OrganizationDashboard v-else-if="isFarmer && route.name === 'home'" :key="routeSession" />
+      <RouterView v-else :key="routeSession" />
     </div>
   </div>
 </template>
 
 <style scoped>
 .app-shell {
-  min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
 }

@@ -4,6 +4,8 @@ import { VaButton, VaIcon } from 'vuestic-ui'
 import { useRoute, useRouter } from 'vue-router'
 
 import { useAuthStore } from '../stores/auth.store'
+import { useOrganizationsStore } from '../stores/organizations.store'
+import { roleLabels as organizationRoleLabels } from '../pages/organizations/model'
 import { ROLE_LABELS } from '../types'
 
 defineProps<{ collapsed?: boolean }>()
@@ -12,6 +14,14 @@ const emit = defineEmits<{ 'toggle-sidebar': [] }>()
 const router = useRouter()
 const route = useRoute()
 const authStore = useAuthStore()
+const organizations = useOrganizationsStore()
+const isFarmer = computed(() => authStore.user?.role === 'FARMER')
+const activeOrg = computed(() => organizations.current)
+const orgName = computed(() => isFarmer.value ? activeOrg.value?.organizationName : authStore.organizationName)
+function switchOrganization(event: Event) {
+  organizations.select((event.target as HTMLSelectElement).value)
+  void router.push({ name: 'home' })
+}
 
 const mobileMenuOpen = ref(false)
 const mobileToggle = ref<HTMLButtonElement | null>(null)
@@ -61,14 +71,24 @@ const initials = computed(() => {
 })
 const navigation = computed(() => [
   { name: 'home', label: 'Tổng quan', icon: 'dashboard', group: 'Không gian làm việc', active: route.name === 'home' },
-  ...(authStore.user?.role === 'FARMER'
+  ...(isFarmer.value
     ? [
-        { name: 'organizations', label: 'Tổ chức của tôi', icon: 'groups', active: String(route.name).startsWith('org') },
-        { name: 'farms', label: 'Cơ sở nuôi', icon: 'domain', group: 'Quản lý vùng nuôi', active: route.name === 'farms' },
-        { name: 'farm-ponds', label: 'Ao nuôi', icon: 'water', active: ['farm-ponds', 'ponds'].includes(String(route.name)) },
-        { name: 'farm-batches', label: 'Vụ nuôi', icon: 'calendar_month', active: route.name === 'farm-batches' || (route.name === 'pond-batches' && !route.query.harvest) },
-        { name: 'farm-logs', label: 'Nhật ký nuôi', icon: 'edit_document', active: ['farm-logs', 'farming-logs'].includes(String(route.name)) },
-        { name: 'farm-harvest', label: 'Thu hoạch & Lô hàng', icon: 'agriculture', group: 'Thu hoạch và phân phối', active: route.name === 'farm-harvest' || (route.name === 'pond-batches' && Boolean(route.query.harvest)) },
+        ...(activeOrg.value ? [{ name: 'organizations', label: 'Thông tin đơn vị', icon: 'domain', group: 'Đơn vị nuôi trồng', active: ['organizations', 'org-profile'].includes(String(route.name)) }] : []),
+        ...(organizations.abilities.staff ? [{ name: 'org-staff', label: 'Nhân viên', icon: 'groups', active: ['org-staff', 'org-staff-detail'].includes(String(route.name)), orgId: organizations.activeId }] : []),
+        ...(organizations.abilities.facilities
+          ? [{ name: 'farms', label: 'Cơ sở nuôi', icon: 'domain', group: 'Nuôi trồng', active: ['farms', 'farm-detail'].includes(String(route.name)) }]
+          : []),
+        ...(organizations.abilities.production ? [
+          { name: 'farm-ponds', label: activeOrg.value?.role === 'EMPLOYEE' ? 'Ao được phân công' : 'Ao nuôi', icon: 'water', active: ['farm-ponds', 'ponds', 'pond-detail'].includes(String(route.name)) },
+          { name: 'farm-batches', label: 'Vụ nuôi', icon: 'calendar_month', active: route.name === 'farm-batches' || (route.name === 'pond-batches' && !route.query.harvest) },
+          { name: 'farm-logs', label: 'Nhật ký nuôi', icon: 'edit_document', active: ['farm-logs', 'farming-logs'].includes(String(route.name)) },
+          ...(organizations.abilities.harvest ? [
+            { name: 'farm-harvest', label: 'Thu hoạch', icon: 'agriculture', group: 'Thu hoạch và truy xuất', active: route.name === 'farm-harvest' || (route.name === 'pond-batches' && Boolean(route.query.harvest)) },
+          ] : []),
+          ...(organizations.abilities.transport ? [
+            { name: 'farm-transport', label: 'Vận chuyển', icon: 'local_shipping', active: route.name === 'farm-transport' },
+          ] : []),
+        ] : []),
       ]
     : []),
   ...(authStore.user?.role === 'TRANSPORTER'
@@ -104,28 +124,28 @@ const navigation = computed(() => [
         },
       ]
     : []),
-  ...(['FARMER', 'ADMIN'].includes(authStore.user?.role ?? '')
+  ...(authStore.user?.role === 'ADMIN' || (isFarmer.value && organizations.abilities.facilities)
     ? [
-        { name: 'lots', label: 'Tìm kiếm lô hàng', icon: 'inventory_2', group: 'Tra cứu và báo cáo', active: ['lots', 'lot-report'].includes(String(route.name)) },
+        { name: 'lots', label: 'Lô thu hoạch', icon: 'inventory_2', group: 'Tra cứu và báo cáo', active: ['lots', 'lot-report'].includes(String(route.name)) },
         { name: 'production', label: 'Thống kê sản lượng', icon: 'bar_chart', active: route.name === 'production' },
       ]
     : []),
 ])
 const pageTitles: Record<string, string> = {
   home: 'Tổng quan',
-  organizations: 'Tổ chức của tôi',
-  'org-household-setup': 'Hồ sơ hộ nuôi',
-  'org-invitations': 'Lời mời tổ chức',
-  'org-invitation': 'Chi tiết lời mời',
-  'org-households': 'Quan hệ thành viên',
-  'org-household-detail': 'Dữ liệu hộ thành viên',
-  'org-staff': 'Nhân sự',
-  'org-pond-operations': 'Phân công và bàn giao ao',
+  organizations: 'Thông tin đơn vị',
+  'org-profile': 'Hồ sơ đơn vị',
+  'org-staff': 'Nhân viên',
+  'org-staff-detail': 'Chi tiết nhân viên',
+  'personal-profile': 'Hồ sơ cá nhân',
+  'farm-transport': 'Vận chuyển',
   'farm-ponds': 'Ao nuôi',
   'farm-batches': 'Vụ nuôi',
   'farm-logs': 'Nhật ký nuôi',
   'farm-harvest': 'Thu hoạch & Lô hàng',
   farms: 'Cơ sở nuôi',
+  'farm-detail': 'Chi tiết cơ sở',
+  'pond-detail': 'Chi tiết ao',
   ponds: 'Ao nuôi',
   'pond-batches': 'Vụ nuôi',
   'farming-logs': 'Nhật ký nuôi',
@@ -140,7 +160,9 @@ const farmRoutes = ['farms', 'ponds', 'pond-batches', 'farming-logs']
 const breadcrumbs = computed(() => {
   const current = String(route.name)
   const index = farmRoutes.indexOf(current)
-  const names = index < 0 ? [current] : farmRoutes.slice(0, index + 1)
+  const names = current === 'farm-detail' ? ['farms', current]
+    : current === 'pond-detail' ? ['farms', 'ponds', current]
+      : index < 0 ? [current] : farmRoutes.slice(0, index + 1)
   const { farmId, pondId } = route.params
   return names.map((name) => ({
     name,
@@ -148,7 +170,8 @@ const breadcrumbs = computed(() => {
     params: name === 'ponds' ? { farmId } : name === 'pond-batches' ? { farmId, pondId } : {},
   }))
 })
-const roleName = computed(() => (authStore.user?.role ? ROLE_LABELS[authStore.user.role] : ''))
+const roleName = computed(() => activeOrg.value
+  ? organizationRoleLabels[activeOrg.value.role] : authStore.user?.role ? ROLE_LABELS[authStore.user.role] : '')
 
 async function handleLogout() {
   if (accountMenu.value) accountMenu.value.open = false
@@ -237,7 +260,7 @@ async function handleHome() {
             :aria-current="route.name === item.name ? 'page' : item.active ? 'location' : undefined"
             :aria-label="item.label"
             :title="item.label"
-            :to="{ name: item.name }"
+            :to="{ name: item.name, params: 'orgId' in item ? { orgId: String(item.orgId) } : {} }"
             @click="route.name === item.name && closeMobileMenu()"
           >
             <va-icon :name="item.icon" size="20px" aria-hidden="true" />
@@ -250,7 +273,7 @@ async function handleHome() {
         <va-icon :name="isTransporter ? 'local_shipping' : 'domain'" aria-hidden="true" />
         <div>
           <span>{{ roleName }}</span
-          ><strong>{{ isTransporter ? authStore.fullName : authStore.organizationName || authStore.fullName }}</strong>
+          ><strong>{{ isTransporter ? authStore.fullName : orgName || authStore.fullName }}</strong>
         </div>
       </div>
 
@@ -288,6 +311,13 @@ async function handleHome() {
         </ol>
       </nav>
     </div>
+    <label v-if="organizations.memberships.length > 1" class="organization-switcher">
+      <select :value="organizations.activeId" aria-label="Đơn vị đang làm việc" @change="switchOrganization">
+        <option v-for="item in organizations.memberships" :key="item.organizationId" :value="item.organizationId">
+          {{ item.organizationName }} · {{ organizationRoleLabels[item.role] }}
+        </option>
+      </select>
+    </label>
     <details
       ref="accountMenu"
       class="account-menu"
@@ -302,7 +332,11 @@ async function handleHome() {
       <div class="account-popover">
         <strong>{{ authStore.fullName }}</strong>
         <span v-if="roleName">{{ roleName }}</span>
-        <span v-if="authStore.organizationName">{{ authStore.organizationName }}</span>
+        <span v-if="orgName">{{ orgName }}</span>
+        <span v-if="authStore.user?.email">{{ authStore.user.email }}</span>
+        <RouterLink :to="{ name: 'personal-profile' }" class="account-logout">
+          <va-icon name="person" size="18px" aria-hidden="true" /> Hồ sơ cá nhân
+        </RouterLink>
         <button type="button" class="account-logout" @click="handleLogout">
           <va-icon name="logout" size="18px" aria-hidden="true" /> Đăng xuất
         </button>
@@ -312,6 +346,11 @@ async function handleHome() {
 </template>
 
 <style scoped>
+.organization-switcher { min-width: 0; margin-inline-start: auto; }
+.organization-switcher select { max-width: min(230px, 32vw); min-height: 40px; text-overflow: ellipsis; color: var(--app-ink); background: var(--app-surface); border: 1px solid var(--app-line); border-radius: var(--app-control-radius); padding-inline: .5rem; font: inherit; }
+@media (max-width: 530px) {
+  .organization-switcher select { max-width: min(175px, 32vw); }
+}
 .app-navbar {
   position: sticky;
   top: 0;

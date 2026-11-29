@@ -17,19 +17,62 @@ const pass = (label) => {
   checks.push(label)
   console.log(`PASS ${label}`)
 }
-async function api(method, endpoint, token, body, expected = 200) {
+async function api(method, endpoint, token, body, expected = 200, headers = {}) {
   const response = await fetch(`${apiUrl}${endpoint}`, {
     method,
     headers: {
       'content-type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...headers,
     },
     body: body === undefined ? undefined : JSON.stringify(body),
     signal: AbortSignal.timeout(120000),
   })
-  const value = await response.json()
+  const value = response.status === 204 ? null : await response.json()
   assert.equal(response.status, expected, `${method} ${endpoint}: ${JSON.stringify(value)}`)
   return value
+}
+
+async function staffLink(email, previous) {
+  let received = 0
+  const destinations = new Set()
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const { messages } = await (await fetch(`http://127.0.0.1:6549/api/v1/search?query=${encodeURIComponent(`to:${email}`)}`)).json()
+    received = messages?.length ?? 0
+    for (const message of messages ?? []) {
+      const { HTML, Text } = await (await fetch(`http://127.0.0.1:6549/api/v1/message/${message.ID}`)).json()
+      for (const [, value] of (HTML ?? '').matchAll(/href=["']([^"']+)["']/gi)) {
+        const link = new URL(value.replaceAll('&amp;', '&'))
+        const destination = new URL(link.searchParams.get('redirect_to') ?? webUrl)
+        destinations.add(`${link.origin}${link.pathname} → ${destination.pathname}`)
+        if (link.href === previous?.href || link.origin !== 'http://127.0.0.1:6541' || link.pathname !== '/auth/v1/verify') continue
+        if (destination.pathname === '/xac-nhan-noi-lam-viec') return link
+      }
+      if (!HTML && Text) {
+        const verify = Text.match(/http:\/\/127\.0\.0\.1:6541\/auth\/v1\/verify\?[^\s<>]+/)
+        if (verify) {
+          const link = new URL(verify[0])
+          if (link.href !== previous?.href && new URL(link.searchParams.get('redirect_to') ?? webUrl).pathname === '/xac-nhan-noi-lam-viec') return link
+        }
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, 200))
+  }
+  throw new Error(`Mailpit received ${received} messages for the staff account. Redirects: ${[...destinations].join(', ')}`)
+}
+
+async function followStaffLink(link) {
+  const response = await fetch(link, { redirect: 'manual' })
+  assert.ok([302, 303].includes(response.status), 'Supabase Auth must redirect the verified staff link')
+  const callback = new URL(response.headers.get('location'))
+  assert.equal(callback.origin, webUrl)
+  assert.equal(callback.pathname, '/xac-nhan-noi-lam-viec')
+  const token = callback.searchParams.get('staff_token')
+  const params = new URLSearchParams(callback.hash.slice(1))
+  const accessToken = params.get('access_token')
+  assert.ok(['magiclink', 'signup', 'email'].includes(params.get('type')), `Unexpected Supabase callback type ${params.get('type')}`)
+  assert.ok(token && accessToken, 'Supabase must return a session and retain the work confirmation token')
+  return { token, accessToken }
 }
 async function main() {
   // Reject accidental execution against any external database or preconfigured application.
@@ -40,15 +83,17 @@ async function main() {
     SUPABASE_URL: 'http://127.0.0.1:6541',
     SUPABASE_SECRET_KEY: jwt('service_role'),
     SUPABASE_ANON_KEY: jwt('anon'),
+    DATABASE_URL: 'postgres://seafood_api:local-test-api-password@127.0.0.1:6540/seafood_test?sslmode=disable',
     BLOCKCHAIN_RPC_URL: 'http://127.0.0.1:6547',
     BLOCKCHAIN_PRIVATE_KEY: writerKey,
     CLOUDINARY_NAME: 'seafood-test',
     CLOUDINARY_API_KEY: '',
     CLOUDINARY_API_SECRET: '',
   })
-  console.log('Starting isolated services on localhost ports 6540–6547')
+  console.log('Starting isolated services on localhost ports 6540–6549')
   docker(['up', '-d', '--wait'])
   await ready('http://127.0.0.1:6543/health')
+  await ready('http://127.0.0.1:6549/api/v1/messages')
   await ready(rpcUrl, { jsonrpc: '2.0', id: 1, method: 'eth_chainId', params: [] })
   await migrate()
   proxy = await gateway()
@@ -72,6 +117,9 @@ async function main() {
     const server = app.listen(6544, '127.0.0.1', () => resolve(server))
   })
   const db = require('../src/config/supabase')
+  const pg = require('../src/config/postgres')
+  const blockchainRepository = require('../src/modules/blockchain/blockchain.repository')
+  const harvestRepository = require('../src/modules/harvests/harvests.repository').createHarvestRepository(pg)
   async function rows(table, filter = {}) {
     let query = db.from(table).select('*')
     for (const [key, value] of Object.entries(filter)) query = query.eq(key, value)
@@ -109,8 +157,8 @@ async function main() {
         email,
         password,
         role,
-        organizationName: `Test organization ${role}`,
-        organizationType: role === 'DISTRIBUTOR' ? 'DISTRIBUTOR' : 'COMPANY',
+        organizationName: role === 'FARMER' ? `Đơn vị nuôi ${email.split('@')[0]}` : `Test organization ${role}`,
+        ...(role !== 'FARMER' && { organizationType: role === 'DISTRIBUTOR' ? 'DISTRIBUTOR' : 'COMPANY' }),
       },
       201,
     )
@@ -124,8 +172,51 @@ async function main() {
     distributor = await register('DISTRIBUTOR'),
     wrongDistributor = await register('DISTRIBUTOR')
   pass('real Auth registration and login for all workflow roles')
+  async function currentOrganization(owner) {
+    const { memberships } = await api('GET', '/organizations/workspace', owner.token)
+    assert.deepEqual(memberships.map(({ role }) => role), ['OWNER'])
+    return { id: memberships[0].organizationId, name: memberships[0].organizationName }
+  }
+  const org = await currentOrganization(farmer)
+  const otherOrg = await currentOrganization(stranger)
+  await api('GET', '/organizations/invitations', farmer.token, undefined, 404)
+  async function requestStaff(owner, organization, facility, email, fullName) {
+    return api('POST', `/organizations/${organization.id}/staff`, owner.token,
+      { email, fullName, farmId: facility.id }, 202, { 'Idempotency-Key': randomUUID() })
+  }
+  async function activateStaff(owner, organization, facility, fullName) {
+    const email = `staff-${randomUUID()}@seafood.test`
+    const password = 'Local-staff-password-123!'
+    await requestStaff(owner, organization, facility, email, fullName)
+    const mailLink = await staffLink(email)
+    const { token, accessToken } = await followStaffLink(mailLink)
+    assert.equal((await api('POST', '/auth/staff-setup', null, { token, accessToken })).requiresSetup, true)
+    await api('POST', '/organizations/staff-activation/confirm', accessToken, { token }, 409)
+    const session = await api('POST', '/auth/staff-setup', null, { token, accessToken, password })
+    assert.deepEqual((await api('GET', '/organizations/workspace', session.accessToken)).memberships, [])
+    assert.deepEqual(await api('POST', '/organizations/staff-activation/preview', session.accessToken, { token }), {
+      organizationName: organization.name, farmName: facility.farm_name,
+    })
+    const { membershipId } = await api('POST', '/organizations/staff-activation/confirm', session.accessToken, { token })
+    await api('POST', '/organizations/staff-activation/confirm', session.accessToken, { token }, 404)
+    const workspace = await api('GET', '/organizations/workspace', session.accessToken)
+    assert.deepEqual(workspace.memberships.map(({ role }) => role), ['EMPLOYEE'])
+    assert.deepEqual(workspace.memberships[0].ponds, [])
+    return { email, password, user: session.user, token: session.accessToken, membershipId, mailLink }
+  }
+  function grantPond(owner, organization, employee, pondId, actions) {
+    return api('PUT', `/organizations/${organization.id}/staff/${employee.membershipId}/ponds`,
+      owner.token, { grants: [{ pondId, actions }] })
+  }
   const farm = (
-    await api('POST', '/farms', farmer.token, { farmName: 'Cơ sở E2E', address: 'Cà Mau', area: 1000 }, 201)
+    await api('POST', '/farms', farmer.token, {
+      organizationId: org.id, farmName: 'Cơ sở E2E', address: 'Cà Mau', area: 1000,
+    }, 201)
+  ).farm
+  const foreignFarm = (
+    await api('POST', '/farms', stranger.token, {
+      organizationId: otherOrg.id, farmName: 'Cơ sở ngoài phạm vi', address: 'Cà Mau', area: 100,
+    }, 201)
   ).farm
   const pond = (
     await api(
@@ -137,6 +228,14 @@ async function main() {
     )
   ).pond
   const batchPath = `/farms/${farm.id}/ponds/${pond.id}/batches`
+  const employee = await activateStaff(farmer, org, farm, 'Nhân viên nhật ký')
+  const shipmentStaff = await activateStaff(farmer, org, farm, 'Nhân viên giao hàng')
+  await api('GET', batchPath, employee.token, undefined, 404)
+  await grantPond(farmer, org, employee, pond.id, ['READ'])
+  await grantPond(farmer, org, shipmentStaff, pond.id, ['READ'])
+  await api('GET', batchPath, employee.token)
+  await api('GET', `/farms/${foreignFarm.id}/ponds`, shipmentStaff.token, undefined, 404)
+  pass('registered owners provision verified employees with explicit, facility-bound pond grants')
   const batch = (
     await api(
       'POST',
@@ -174,30 +273,37 @@ async function main() {
     logDate: '2026-02-01T00:00:00+07:00',
     details: { feedType: 'Thức ăn E2E', feedAmount: 2 },
   }
-  const draft = (await api('POST', '/farming-logs', farmer.token, logInput, 201)).log
+  await api('POST', '/farming-logs', employee.token, logInput, 404)
+  await grantPond(farmer, org, employee, pond.id, ['READ', 'LOG_CREATE'])
+  const draft = (await api('POST', '/farming-logs', employee.token, logInput, 201)).log
   assert.equal((await rows('blockchain_outbox', { entity_id: draft.id })).length, 0)
   await api('POST', `/farming-logs/${draft.id}/confirm`, stranger.token, {}, 404)
+  await api('POST', `/farming-logs/${draft.id}/confirm`, employee.token, {}, 404)
+  await api('POST', `/farming-logs/${draft.id}/confirm`, shipmentStaff.token, {}, 404)
   await api('POST', `/farming-logs/${draft.id}/confirm`, farmer.token, {})
   await api('POST', `/farming-logs/${draft.id}/confirm`, farmer.token, {}, 409)
   await retry()
   assert.equal((await rows('farming_log_versions', { farming_log_id: draft.id })).length, 1)
-  pass('draft stays off-chain; confirmation enqueues once and denies foreign owner')
+  await api('PATCH', `/organizations/${org.id}/staff/${employee.membershipId}`, farmer.token, { active: false })
+  await api('GET', batchPath, employee.token, undefined, 404)
+  assert.equal((await api('GET', '/auth/me', employee.token)).user.id, employee.user.id)
+  assert.equal((await rows('farming_logs', { id: draft.id }))[0].created_by, employee.user.id)
+  await requestStaff(stranger, otherOrg, foreignFarm, employee.email, employee.user.full_name)
+  const transfer = await followStaffLink(await staffLink(employee.email, employee.mailLink))
+  const reused = await api('POST', '/auth/staff-setup', null, transfer)
+  assert.equal(reused.user.id, employee.user.id)
+  await api('POST', '/organizations/staff-activation/confirm', reused.accessToken, { token: transfer.token })
+  assert.equal((await api('GET', '/organizations/workspace', employee.token)).memberships[0].organizationId, otherOrg.id)
+  pass('separate confirmation grants, durable author attribution and immediate access revocation')
 
   // Force the final queue insert to fail and prove the business transaction rolls back.
   sql(
     "ALTER TABLE public.blockchain_outbox ADD CONSTRAINT test_reject_queue CHECK (event_type <> 'HARVEST_RECORDED' AND COALESCE(payload->'details'->>'feedType', '') <> 'REJECT-OUTBOX') NOT VALID;",
   )
-  const rejectedHarvest = await db.rpc('record_batch_harvest', {
-    p_batch: batch.id,
-    p_pond: pond.id,
-    p_actor: farmer.user.id,
-    p_request: randomUUID(),
-    p_date: '2026-02-02',
-    p_quantity: 1,
-    p_final: false,
-    p_note: null,
-  })
-  assert.equal(rejectedHarvest.error?.code, '23514')
+  const harvestScope = { actor: farmer.user.id, farmId: farm.id, pondId: pond.id, batchId: batch.id }
+  await assert.rejects(harvestRepository.create(harvestScope, randomUUID(), {
+    date: '2026-02-02', quantity: 1, final: false, note: null,
+  }), { code: '23514' })
   assert.equal((await rows('harvests', { batch_id: batch.id })).length, 0)
   await api(
     'POST',
@@ -216,6 +322,21 @@ async function main() {
   assert.equal((await rows('batch_versions', { batch_id: batch.id })).length, 1)
   sql('ALTER TABLE public.blockchain_outbox DROP CONSTRAINT test_reject_queue;')
   pass('queue insertion failure rolls back harvest, batch version and log correction together')
+
+  const harvestPath = `${batchPath}/${batch.id}/harvests`
+  const pendingHarvest = { requestId: randomUUID(), harvestDate: '2026-02-02', quantity: 2.5, isFinal: false }
+  await grantPond(farmer, org, shipmentStaff, pond.id, ['READ', 'HARVEST_CREATE'])
+  const pending = await api('POST', `${harvestPath}/drafts`, shipmentStaff.token, pendingHarvest, 201)
+  const pendingPath = `${harvestPath}/drafts/${pending.draft.id}`
+  await api('PATCH', pendingPath, shipmentStaff.token, { ...pendingHarvest, expectedVersion: 1 }, 404)
+  await api('POST', `${pendingPath}/confirm`, shipmentStaff.token, { expectedVersion: 1 }, 404)
+  await grantPond(farmer, org, shipmentStaff, pond.id, ['READ', 'HARVEST_CREATE', 'HARVEST_EDIT'])
+  assert.equal((await api('PATCH', pendingPath, shipmentStaff.token, {
+    ...pendingHarvest, quantity: 3, expectedVersion: 1,
+  })).draft.version, 2)
+  await api('POST', `${pendingPath}/confirm`, farmer.token, { expectedVersion: 1 }, 409)
+  assert.equal((await api('GET', harvestPath, farmer.token)).drafts[0].author_name, 'Nhân viên giao hàng')
+  pass('harvest draft creation, editing and confirmation have independent pond permissions')
 
   // Block application RPC access while preserving all existing EVM state.
   rpcProxy.setOffline(true)
@@ -249,33 +370,29 @@ async function main() {
     .from('blockchain_outbox')
     .update({ payload: { tampered: true } })
     .eq('event_id', queuedEvent)
-  assert.equal(tampered.error?.code, '22023')
+  assert.equal(tampered.error?.code, '42501')
   sql('UPDATE public.blockchain_outbox SET retry_after = NOW();')
-  const claim = async () => {
-    const result = await db.rpc('claim_blockchain_outbox', { p_event: queuedEvent })
-    if (result.error) throw result.error
-    return result.data
-  }
+  const claim = () => blockchainRepository.claimBlockchainJob(queuedEvent)
   const [claimedOne, claimedTwo] = await Promise.all([claim(), claim()])
-  assert.equal(claimedOne.length + claimedTwo.length, 1)
-  const oldLease = [...claimedOne, ...claimedTwo][0].lease_token
+  assert.equal([claimedOne, claimedTwo].filter(Boolean).length, 1)
+  const oldLease = (claimedOne ?? claimedTwo).lease_token
   sql("UPDATE public.blockchain_outbox SET lease_until = NOW() - INTERVAL '1 second' WHERE lease_until IS NOT NULL;")
-  const replacement = (await claim())[0]
+  const replacement = await claim()
   assert.notEqual(replacement.lease_token, oldLease)
-  const staleFinish = await db.rpc('finish_blockchain_outbox', {
-    p_event: queuedEvent,
-    p_token: oldLease,
-    p_status: 'FAILED',
-    p_error: 'stale',
-    p_delay: 15,
+  const staleFinish = await blockchainRepository.finishBlockchainJob({
+    eventId: queuedEvent,
+    leaseToken: oldLease,
+    status: 'FAILED',
+    error: 'stale',
+    retrySeconds: 15,
   })
-  assert.equal(staleFinish.data, false)
+  assert.equal(staleFinish, false)
   sql("UPDATE public.blockchain_outbox SET lease_until = NOW() - INTERVAL '1 second' WHERE lease_until IS NOT NULL;")
   assert.equal(
     sql(
-      "SELECT has_function_privilege('anon','public.claim_blockchain_outbox(text)','execute'), has_table_privilege('authenticated','public.blockchain_outbox','update');",
+      "SELECT to_regprocedure('public.claim_blockchain_outbox(text)') IS NULL, has_table_privilege('authenticated','public.blockchain_outbox','update');",
     ).trim(),
-    'f|f',
+    't|f',
   )
   pass('real SQL enforces immutable queue, exclusive/expired leases and service-only access')
   rpcProxy.setOffline(false)
@@ -300,22 +417,14 @@ async function main() {
   pass('RPC outage → harvest remains saved → request replay/conflict → retry recovers proof')
 
   // Simulate a crash after the SQL harvest transaction, before API proof submission.
-  const interrupted = await db.rpc('record_batch_harvest', {
-    p_batch: batch.id,
-    p_pond: pond.id,
-    p_actor: farmer.user.id,
-    p_request: randomUUID(),
-    p_date: '2026-02-03',
-    p_quantity: 7.5,
-    p_final: true,
-    p_note: null,
+  const interrupted = await harvestRepository.create(harvestScope, randomUUID(), {
+    date: '2026-02-03', quantity: 7.5, final: true, note: null,
   })
-  if (interrupted.error) throw interrupted.error
-  const finalLot = interrupted.data.lot
+  const finalLot = interrupted.lot
   assert.equal((await rows('blockchain_records', { event_id: finalLot.blockchain_event_id })).length, 0)
   const { createBlockchainOutbox } = worker
-  const restartedWorker = createBlockchainOutbox(db, require('../src/modules/blockchain/blockchain.service'))
-  const competingWorker = createBlockchainOutbox(db, require('../src/modules/blockchain/blockchain.service'))
+  const restartedWorker = createBlockchainOutbox(blockchainRepository, require('../src/modules/blockchain/blockchain.service'))
+  const competingWorker = createBlockchainOutbox(blockchainRepository, require('../src/modules/blockchain/blockchain.service'))
   await Promise.all([restartedWorker.processBatch(), competingWorker.processBatch()])
   assert.equal((await rows('blockchain_outbox', { event_id: finalLot.blockchain_event_id }))[0].status, 'SUCCESS')
   const production = await api('GET', '/lots/production', farmer.token)
@@ -323,11 +432,30 @@ async function main() {
   await api('GET', `/lots/${finalLot.id}/report`, stranger.token, undefined, 404)
   pass('SQL commit survives API/worker restart; partial/final harvest totals and owner scope')
 
+  const legacyCode = randomUUID()
+  sql(`INSERT INTO public.lot_trace_codes(lot_id,trace_code) VALUES ('${finalLot.id}','${legacyCode}');`)
+  const legacyPath = `${batchPath}/${batch.id}/lots/${finalLot.id}/qr`
+  assert.equal((await api('GET', legacyPath, shipmentStaff.token)).canRevoke, false)
+  await api('POST', legacyPath + '/revoke', shipmentStaff.token, { reason: 'Quản lý không phát hành mã cũ' }, 403)
+  assert.equal((await api('GET', `/public/trace/${legacyCode}`, null)).trace.proof.status, 'MATCH')
+  await api('POST', legacyPath + '/revoke', farmer.token, { reason: 'Thu hồi mã fixture lịch sử' })
+  assert.equal((await api('GET', `/public/trace/${legacyCode}`, null)).status, 'REVOKED')
+  pass('scoped farm reads and owner-only revocation preserve legacy QR verification')
+
+  await api('POST', `${batchPath}/${batch.id}/lots/${finalLot.id}/transports`, shipmentStaff.token, {
+    requestId: randomUUID(),
+    recipientOrganizationId: distributor.user.organization_id,
+    quantity: 1,
+    transportDate: '2026-02-04T01:00:00Z',
+    fromLocation: 'Cơ sở E2E',
+    toLocation: 'Kho E2E',
+  }, 404)
+  await grantPond(farmer, org, shipmentStaff, pond.id, ['READ', 'TRANSPORT_CREATE'])
   const trip = (
     await api(
       'POST',
       `${batchPath}/${batch.id}/lots/${finalLot.id}/transports`,
-      farmer.token,
+      shipmentStaff.token,
       {
         requestId: randomUUID(),
         recipientOrganizationId: distributor.user.organization_id,
@@ -339,6 +467,7 @@ async function main() {
       201,
     )
   ).transport
+  assert.equal(trip.created_by, shipmentStaff.user.id)
   await api('POST', `/transports/${trip.id}/qr`, distributor.token, {}, 409)
   await api('POST', `/transports/${trip.id}/claim`, transporter.token, {})
   await api('PATCH', `/transports/${trip.id}/status`, transporter.token, {
@@ -503,12 +632,105 @@ async function main() {
   browser = await chromium.launch(process.env.E2E_BROWSER_CHANNEL ? { channel: process.env.E2E_BROWSER_CHANNEL } : {})
   const page = await browser.newPage()
   const errors = []
-  page.on('pageerror', (error) => errors.push(error.message))
+  function watchBrowser(target) {
+    target.on('pageerror', (error) => errors.push(error.message))
+    target.on('response', response => {
+      if (response.status() >= 500 && response.url().startsWith(apiUrl)) {
+        errors.push(`${response.status()} ${response.request().method()} ${new URL(response.url()).pathname}`)
+      }
+    })
+  }
+  watchBrowser(page)
   await page.goto(`${webUrl}/login`)
   await page.locator('input[type=email]').fill(farmer.email)
   await page.locator('input[type=password]').fill(farmer.password)
   await page.locator('button[type="submit"]').click()
   await page.waitForURL(`${webUrl}/`)
+  await page.getByRole('heading', { name: 'Tổng quan nuôi trồng' }).waitFor()
+  await page.setViewportSize({ width: 390, height: 844 })
+  const staffPath = `${webUrl}/to-chuc/${org.id}/nhan-vien`
+  const browserEmployeeEmail = `staff-ui-${randomUUID()}@seafood.test`
+  const browserEmployeeName = 'Nhân viên qua trình duyệt'
+  const browserEmployeePassword = 'Browser-staff-password-123!'
+  await page.goto(staffPath)
+  await page.getByRole('heading', { name: 'Nhân viên', exact: true }).waitFor()
+  const addEmployee = page.getByRole('button', { name: 'Thêm nhân viên', exact: true })
+  await addEmployee.click()
+  const staffDialog = page.getByRole('dialog')
+  await staffDialog.getByRole('button', { name: 'Thêm và gửi email' }).waitFor()
+  await page.keyboard.press('Escape')
+  await staffDialog.waitFor({ state: 'hidden' })
+  await addEmployee.click()
+  await staffDialog.getByLabel('Họ và tên').fill(browserEmployeeName)
+  await staffDialog.getByLabel('Email nhân viên').fill(browserEmployeeEmail)
+  await staffDialog.getByLabel('Cơ sở làm việc').selectOption(farm.id)
+  await staffDialog.getByRole('button', { name: 'Thêm và gửi email' }).click()
+  const browserEmployeeRow = page.getByRole('listitem').filter({ hasText: browserEmployeeEmail })
+  await browserEmployeeRow.getByText('Chờ xác nhận', { exact: true }).waitFor()
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+
+  const employeeContext = await browser.newContext({ viewport: { width: 390, height: 844 } })
+  const employeePage = await employeeContext.newPage()
+  watchBrowser(employeePage)
+  try {
+    const link = await staffLink(browserEmployeeEmail)
+    const activationPath = `${webUrl}/xac-nhan-noi-lam-viec`
+    await employeePage.goto(link.href)
+    await employeePage.waitForURL(activationPath)
+    const passwordBox = employeePage.getByLabel('Mật khẩu mới', { exact: true })
+    await passwordBox.waitFor({ timeout: 8000 }).catch(async error => {
+      throw new Error(`Staff password step missing. ${await employeePage.locator('.activation-card').innerText({ timeout: 1000 })}`, { cause: error })
+    })
+    await employeePage.reload()
+    await passwordBox.fill(browserEmployeePassword)
+    await employeePage.getByLabel('Nhập lại mật khẩu', { exact: true }).fill(browserEmployeePassword)
+    await employeePage.getByRole('button', { name: 'Đặt mật khẩu và tiếp tục' }).click()
+    await employeePage.getByText(org.name, { exact: true }).waitFor()
+    await employeePage.getByText(farm.farm_name, { exact: true }).waitFor()
+    await employeePage.getByRole('button', { name: 'Xác nhận', exact: true }).click()
+    await employeePage.waitForURL(`${webUrl}/`)
+    await employeePage.getByRole('heading', { name: 'Chưa được giao ao', exact: true }).waitFor()
+    const browserToken = await employeePage.evaluate(() => localStorage.getItem('seafood_provenance_token'))
+    assert.ok(browserToken)
+    await api('GET', batchPath, browserToken, undefined, 404)
+
+    await page.reload()
+    await browserEmployeeRow.getByRole('button', { name: 'Quyền theo ao', exact: true }).click()
+    const pondGrants = page.getByRole('group', { name: `Quyền tại ${pond.pond_name}`, exact: true })
+    await page.locator('details > summary').filter({ hasText: pond.pond_name }).first().waitFor()
+    if (!(await pondGrants.isVisible())) {
+      await page.locator('details > summary').filter({ hasText: pond.pond_name }).first().click()
+    }
+    await pondGrants.getByLabel('Xem hồ sơ ao').check()
+    assert.equal(await pondGrants.getByLabel('Sửa nhật ký').isChecked(), false)
+    await page.getByRole('button', { name: 'Lưu quyền', exact: true }).click()
+    await page.getByText('Đã cập nhật quyền theo ao.', { exact: true }).waitFor()
+    await api('GET', batchPath, browserToken)
+    await api('POST', '/farming-logs', browserToken, logInput, 404)
+
+    await page.getByRole('button', { name: 'Kết thúc việc làm', exact: true }).click()
+    await page.getByRole('dialog').getByRole('button', { name: 'Xác nhận kết thúc', exact: true }).click()
+    await page.getByText('Đã nghỉ', { exact: true }).waitFor()
+    await api('GET', batchPath, browserToken, undefined, 404)
+    await employeePage.goto(`${webUrl}/ho-so-ca-nhan`)
+    await employeePage.getByRole('heading', { name: 'Hồ sơ cá nhân', exact: true }).waitFor()
+    await employeePage.getByText(browserEmployeeEmail, { exact: true }).last().waitFor()
+
+    await requestStaff(stranger, otherOrg, foreignFarm, browserEmployeeEmail, browserEmployeeName)
+    const transferLink = await staffLink(browserEmployeeEmail, link)
+    await employeePage.evaluate(() => localStorage.removeItem('seafood_provenance_token'))
+    await employeePage.goto(transferLink.href)
+    await employeePage.waitForURL(activationPath)
+    await employeePage.getByText(otherOrg.name, { exact: true }).waitFor()
+    await employeePage.getByText(foreignFarm.farm_name, { exact: true }).waitFor()
+    await employeePage.getByRole('button', { name: 'Xác nhận', exact: true }).click()
+    await employeePage.waitForURL(`${webUrl}/`)
+    await employeePage.getByRole('heading', { name: 'Chưa được giao ao', exact: true }).waitFor()
+  } finally {
+    await employeeContext.close()
+  }
+  await page.setViewportSize({ width: 1280, height: 900 })
+  pass('mobile staff UI delivers and activates an account, grants pond READ, ends employment and accepts a transfer')
   await page.goto(`${webUrl}/farms/${farm.id}/ponds/${pond.id}/batches/${batch.id}/logs`)
   await page.getByRole('button', { name: /Kiểm tra Blockchain/ }).click()
   await page.getByRole('heading', { name: 'Kết quả đồng bộ Blockchain' }).waitFor()
@@ -543,7 +765,7 @@ async function main() {
   assert.match(Buffer.concat(chunks).toString('utf8'), /"Tổng sản lượng \(kg\)","20"/)
   await page.setViewportSize({ width: 390, height: 844 })
   const publicPage = await browser.newPage({ viewport: { width: 390, height: 844 } })
-  publicPage.on('pageerror', (error) => errors.push(error.message))
+  watchBrowser(publicPage)
   await publicPage.goto(`${webUrl}/trace/${code}/report`)
   await publicPage.getByRole('heading', { name: 'Báo cáo kết quả truy xuất' }).waitFor()
   await publicPage.getByText(packagingInput.inspectionResult, { exact: true }).waitFor()

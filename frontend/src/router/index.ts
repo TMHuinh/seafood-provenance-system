@@ -2,6 +2,13 @@ import { createRouter, createWebHistory } from 'vue-router'
 
 import HomePage from '../pages/home/HomePage.vue'
 import { useAuthStore } from '../stores/auth.store'
+import {
+  clearStaffActivation,
+  parseStaffActivation,
+  saveStaffActivation,
+  STAFF_ACTIVATION_PATH,
+  STAFF_ACTIVATION_ROUTE,
+} from '../pages/organizations/staff-activation'
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -68,6 +75,17 @@ const router = createRouter({
       meta: { guestOnly: true },
     },
     {
+      path: STAFF_ACTIVATION_PATH,
+      name: STAFF_ACTIVATION_ROUTE,
+      component: () => import('../pages/organizations/StaffActivationPage.vue'),
+    },
+    {
+      path: '/ho-so-ca-nhan',
+      name: 'personal-profile',
+      component: () => import('../pages/auth/PersonalProfilePage.vue'),
+      meta: { requiresAuth: true },
+    },
+    {
       path: '/to-chuc',
       component: () => import('../pages/organizations/OrganizationWorkspace.vue'),
       meta: { requiresAuth: true, role: 'FARMER' },
@@ -78,43 +96,21 @@ const router = createRouter({
           component: () => import('../pages/organizations/OrganizationOverview.vue'),
         },
         {
-          path: 'ho-nuoi',
-          name: 'org-household-setup',
-          component: () => import('../pages/organizations/HouseholdSetup.vue'),
-        },
-        {
-          path: 'loi-moi',
-          name: 'org-invitations',
-          component: () => import('../pages/organizations/OrganizationInvitations.vue'),
-        },
-        {
-          path: 'loi-moi/:invitationId',
-          name: 'org-invitation',
-          component: () => import('../pages/organizations/OrganizationInvitationReview.vue'),
+          path: ':orgId/ho-so',
+          name: 'org-profile',
+          component: () => import('../pages/organizations/OrganizationProfile.vue'),
           props: true,
         },
         {
-          path: ':orgId/thanh-vien',
-          name: 'org-households',
-          component: () => import('../pages/organizations/OrganizationHouseholds.vue'),
-          props: true,
-        },
-        {
-          path: ':orgId/thanh-vien/:relationId',
-          name: 'org-household-detail',
-          component: () => import('../pages/organizations/OrganizationHouseholdDetail.vue'),
-          props: true,
-        },
-        {
-          path: ':orgId/nhan-su',
+          path: ':orgId/nhan-vien',
           name: 'org-staff',
           component: () => import('../pages/organizations/OrganizationStaff.vue'),
           props: true,
         },
         {
-          path: ':orgId/van-hanh-ao',
-          name: 'org-pond-operations',
-          component: () => import('../pages/organizations/OrganizationPondOperations.vue'),
+          path: ':orgId/nhan-vien/:memberId',
+          name: 'org-staff-detail',
+          component: () => import('../pages/organizations/OrganizationStaff.vue'),
           props: true,
         },
       ],
@@ -130,6 +126,7 @@ const router = createRouter({
       ['farm-batches', 'vu-nuoi', 'batches'],
       ['farm-logs', 'nhat-ky', 'logs'],
       ['farm-harvest', 'thu-hoach', 'harvest'],
+      ['farm-transport', 'van-chuyen', 'transport'],
     ] as const).map(([name, path, section]) => ({
       path: `/quan-ly/${path}`,
       name,
@@ -148,6 +145,20 @@ const router = createRouter({
       name: 'receipts',
       component: () => import('../pages/transports/DistributorReceipts.vue'),
       meta: { requiresAuth: true, role: 'DISTRIBUTOR' },
+    },
+    {
+      path: '/farms/:farmId/chi-tiet',
+      name: 'farm-detail',
+      component: () => import('../pages/farms/ProductionScopeDetail.vue'),
+      props: true,
+      meta: { requiresAuth: true },
+    },
+    {
+      path: '/farms/:farmId/ponds/:pondId',
+      name: 'pond-detail',
+      component: () => import('../pages/farms/ProductionScopeDetail.vue'),
+      props: true,
+      meta: { requiresAuth: true },
     },
     {
       path: '/farms/:farmId/ponds',
@@ -176,6 +187,13 @@ const router = createRouter({
 
 router.beforeEach(async (to) => {
   const authStore = useAuthStore()
+
+  if (to.name === STAFF_ACTIVATION_ROUTE && (to.hash || Object.hasOwn(to.query, 'staff_token'))) {
+    const credential = parseStaffActivation(to.hash, to.query.staff_token)
+    if (credential) saveStaffActivation(credential)
+    else clearStaffActivation()
+    return { name: STAFF_ACTIVATION_ROUTE, replace: true }
+  }
 
   if (to.meta.guestOnly && authStore.isAuthenticated) {
     return { name: 'home' }

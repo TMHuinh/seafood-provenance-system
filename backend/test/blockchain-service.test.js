@@ -8,23 +8,20 @@ const { createBlockchainService, hashData } = require('../src/modules/blockchain
 function database() {
   const records = new Map()
   let busy = false
+  const signerLeases = {
+    async claimSigner() {
+      if (busy) return null
+      busy = true
+      return 'lease'
+    },
+    async releaseSigner() {
+      busy = false
+    },
+  }
   const db = {
     records,
     failFinal: false,
     beforeUpdate: null,
-    rpc(name) {
-      return {
-        abortSignal: async () => {
-          if (name === 'release_blockchain_signer') {
-            busy = false
-            return { data: null }
-          }
-          if (busy) return { data: null }
-          busy = true
-          return { data: 'lease' }
-        },
-      }
-    },
     from() {
       let multiple = false
       let operation = 'read',
@@ -102,7 +99,7 @@ function database() {
       return query
     },
   }
-  return db
+  return { db, signerLeases }
 }
 
 test('blockchain service recovers broadcasts and refuses duplicate or retargeted evidence', async (t) => {
@@ -116,11 +113,12 @@ test('blockchain service recovers broadcasts and refuses duplicate or retargeted
     blockchainContractAddress: await contract.getAddress(),
     blockchainPrivateKey: '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80',
   }
-  const db = database()
+  const { db, signerLeases } = database()
   let receiptFailure = false,
     broadcastFailure = false
   const service = createBlockchainService({
     db,
+    signerLeases,
     config,
     providerFactory: () => {
       const connection = new ethers.BrowserProvider(hre.network.provider)

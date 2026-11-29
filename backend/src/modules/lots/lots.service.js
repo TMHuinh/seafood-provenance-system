@@ -57,7 +57,7 @@ function createLotsService(repo, trace) {
       const { items, count } = await repo.page(profile, options)
       return { items: items.map(projectLot), count, page: options.page, pageSize: options.pageSize, totalPages: Math.ceil(count / options.pageSize) }
     },
-    async options(profile) { requireManager(profile); return repo.options(profile) },
+    async options(profile, input) { requireManager(profile); return repo.options(profile, filters(input).organizationId) },
     async production(profile, input) {
       requireManager(profile)
       const options = filters(input)

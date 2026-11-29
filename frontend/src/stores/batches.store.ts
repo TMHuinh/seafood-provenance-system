@@ -1,4 +1,6 @@
 import { defineStore } from 'pinia'
+import { useOrganizationsStore } from './organizations.store'
+import { organizationQuery } from '../pages/organizations/access'
 import { api, ApiError } from '../api/client'
 import { captureStoreRequest } from './request-guard'
 import type { BatchDetailResponse, BatchItem, BatchListResponse, BatchSummary } from '../types'
@@ -23,7 +25,7 @@ export const useBatchesStore = defineStore('batches', {
       if (this.search.trim()) query.set('search', this.search.trim())
       if (this.status) query.set('status', this.status)
       try {
-        const result = await api.get<BatchListResponse>(`/batches?${query}`)
+        const result = await api.get<BatchListResponse>(organizationQuery(`/batches?${query}`, useOrganizationsStore().activeId))
         if (!current()) return
         this.batches = result.items ?? []; this.summary = result.summary ?? null
         this.page = result.page; this.pageSize = result.pageSize

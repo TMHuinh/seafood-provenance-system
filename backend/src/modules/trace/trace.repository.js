@@ -1,4 +1,5 @@
 const QR_FIELDS = 'lot_id,trace_code,status,created_at,revoked_at,revocation_reason,issuer_organization_id,issuer:organizations!issuer_organization_id(name)'
+const { productionScope } = require('../ponds/pond-access')
 function createTraceRepository(db) {
   async function result(query) { const {data,error}=await query.abortSignal(AbortSignal.timeout(5000)); if(error) throw error; return data }
   async function bounded(query, limit) {
@@ -6,14 +7,14 @@ function createTraceRepository(db) {
     if (data.length > limit) throw Object.assign(new Error('Hồ sơ quá lớn, vui lòng liên hệ cơ sở'), {status:503})
     return data
   }
-  async function ownedLot(profile, scope) {
-    const farm=await result(db.from('farms').select('id').eq('id',scope.farmId).eq('owner_id',profile.id).maybeSingle())
-    if(!farm) return null
-    const pond=await result(db.from('ponds').select('id').eq('id',scope.pondId).eq('farm_id',scope.farmId).maybeSingle())
-    if(!pond) return null
-    const batch=await result(db.from('batches').select('id').eq('id',scope.id).eq('pond_id',scope.pondId).maybeSingle())
-    if(!batch) return null
-    return result(db.from('harvest_lots').select('id').eq('id',scope.lotId).eq('batch_id',scope.id).maybeSingle())
+  async function visibleLot(profile, scope) {
+    const { rows } = await require('../../config/postgres').query(`${productionScope}
+      SELECT lot.id, pond.can_manage AS "canRevokeLegacy"
+      FROM public.harvest_lots lot JOIN public.batches batch ON batch.id = lot.batch_id
+      JOIN pond_scope pond ON pond.id = batch.pond_id
+      WHERE pond.farm_id = $2 AND pond.id = $3 AND batch.id = $4 AND lot.id = $5 AND 'READ' = ANY(pond.permissions)`,
+    [profile.id, scope.farmId, scope.pondId, scope.id, scope.lotId])
+    return rows[0] ?? null
   }
   function findQrByLot(lotId, { legacyOnly = false } = {}) {
     let query = db.from('lot_trace_codes').select(QR_FIELDS).eq('lot_id', lotId)
@@ -48,7 +49,7 @@ function createTraceRepository(db) {
     const byEvent = new Map(records.map(record => [record.event_id, record]))
     return rows.map(row => ({ snapshot: row.snapshot, eventId: row.event_id, record: byEvent.get(row.event_id) }))
   }
-  return { ownedLot,findQrByLot,logs,transports,packaging,
+  return { visibleLot,findQrByLot,logs,transports,packaging,
     findQr: code => result(db.from('lot_trace_codes').select('lot_id,status,issuance_transport_id').eq('trace_code',code).maybeSingle()),
     findLot: id => result(db.from('harvest_lots').select('id,batch_id,lot_code,quantity,provenance,blockchain_event_id').eq('id',id).maybeSingle()),
     proof: eventId => result(db.from('blockchain_records').select('status,data_hash,transaction_hash,contract_address,chain_id').eq('event_id',eventId).maybeSingle()),

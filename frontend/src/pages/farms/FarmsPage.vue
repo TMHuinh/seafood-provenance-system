@@ -14,9 +14,11 @@ import {
 import { useRouter } from 'vue-router'
 
 import { useAuthStore } from '../../stores/auth.store'
+import { useOrganizationsStore } from '../../stores/organizations.store'
 import { useFarmsStore } from '../../stores/farms.store'
 import type { Farm, FarmInput } from '../../types'
 
+const organizations = useOrganizationsStore()
 const authStore = useAuthStore()
 const farmsStore = useFarmsStore()
 const router = useRouter()
@@ -36,15 +38,19 @@ const filteredItems = computed(() => {
     return matchesStatus && `${farm.farm_name} ${farm.address ?? ''}`.toLocaleLowerCase('vi').includes(term)
   })
 })
+const pondCounts = computed(() => {
+  const counts = new Map<string, number>()
+  for (const pond of organizations.current?.ponds ?? []) {
+    counts.set(pond.farmId, (counts.get(pond.farmId) ?? 0) + 1)
+  }
+  return counts
+})
 const visibleItems = computed(() => filteredItems.value.slice((listPage.value - 1) * listPageSize, listPage.value * listPageSize))
 watch([query, filterStatus], () => { listPage.value = 1 })
 watch(() => filteredItems.value.length, (length) => { listPage.value = Math.min(listPage.value, Math.max(1, Math.ceil(length / listPageSize))) })
 
-const defaultHousehold = computed(() => authStore.user?.organization?.type === 'FARMER_HOUSEHOLD'
-  ? authStore.user.organization : null)
 const form = reactive({
   farmName: '',
-  ownerScope: 'household',
   address: '',
   area: '',
   certification: '',
@@ -56,7 +62,6 @@ const formTitle = computed(() => (editingId.value ? 'Cập nhật cơ sở nuôi
 function resetForm() {
   editingId.value = null
   form.farmName = ''
-  form.ownerScope = 'household'
   form.address = ''
   form.area = ''
   form.certification = ''
@@ -114,12 +119,13 @@ async function submit() {
       await farmsStore.update(editingId.value, payload)
       successMessage.value = 'Đã cập nhật cơ sở nuôi thành công.'
     } else {
-      await farmsStore.create(defaultHousehold.value
-        ? { ...payload, organizationId: form.ownerScope === 'independent' ? null : defaultHousehold.value.id }
+      await farmsStore.create(organizations.activeId
+        ? { ...payload, organizationId: organizations.activeId }
         : payload)
       successMessage.value = 'Đã tạo cơ sở nuôi mới thành công.'
     }
     closeForm()
+    if (organizations.activeId) void organizations.load()
   } catch {
     formError.value = error.value
   }
@@ -131,6 +137,7 @@ async function removeFarm(farm: Farm) {
   try {
     await farmsStore.remove(farm.id)
     successMessage.value = 'Đã xóa cơ sở nuôi thành công.'
+    if (organizations.activeId) void organizations.load()
   } catch {
     // Store sẽ xử lý hiển thị lỗi
   }
@@ -140,15 +147,12 @@ function formatArea(value: number | null): string {
   return value === null ? 'Chưa cập nhật' : `${new Intl.NumberFormat('vi-VN').format(value)} ha`
 }
 
-onMounted(async () => {
-  if (!authStore.user) await authStore.fetchMe()
-  await farmsStore.load()
-})
+onMounted(() => farmsStore.load())
 </script>
 
 <template>
   <main class="farms-page" :class="{ 'farmer-farms': authStore.user?.role === 'FARMER' }" :aria-busy="loading">
-    <PageHeader title="Cơ sở nuôi của tôi" :context="authStore.organizationName || 'Hộ nuôi độc lập'" description="Quản lý cơ sở và truy cập các ao nuôi.">
+    <PageHeader title="Cơ sở nuôi" :context="organizations.current?.organizationName">
       <template #actions>
         <va-button v-if="canCreate" icon="add" @click="openCreate">Thêm cơ sở mới</va-button>
       </template>
@@ -200,8 +204,8 @@ onMounted(async () => {
                     <span class="stat-value">{{ formatArea(farm.area) }}</span>
                   </div>
                   <div class="stat-item">
-                    <span class="stat-label">Chứng nhận</span>
-                    <span class="stat-value highlight">{{ farm.certification || 'Chưa có' }}</span>
+                    <span class="stat-label">{{ organizations.activeId ? 'Ao nuôi' : 'Chứng nhận' }}</span>
+                    <span class="stat-value highlight">{{ organizations.activeId ? (pondCounts.get(farm.id) ?? 0) : (farm.certification || 'Chưa có') }}</span>
                   </div>
                 </div>
               </div>
@@ -213,12 +217,14 @@ onMounted(async () => {
                 preset="primary" 
                 icon="water" 
                 class="flex-1"
-                @click="router.push({ name: 'ponds', params: { farmId: farm.id } })"
+                @click="router.push({ name: 'farm-detail', params: { farmId: farm.id } })"
               >
-                Xem ao nuôi
+                Chi tiết cơ sở
               </va-button>
               <va-button v-if="farm.can_manage" preset="secondary" icon="edit" color="info" aria-label="Chỉnh sửa" @click="openEdit(farm)" />
-              <va-button v-if="farm.can_manage" preset="secondary" icon="delete" color="danger" aria-label="Xóa" @click="removeFarm(farm)" />
+              <VaButton v-if="farm.can_manage && farm.organization_id && organizations.abilities.staff" preset="secondary" icon="groups"
+                aria-label="Nhân viên tại cơ sở" :to="{ name: 'org-staff', params: { orgId: farm.organization_id }, query: { farm: farm.id } }" />
+              <va-button v-if="farm.can_manage" preset="secondary" icon="delete"  color="danger" aria-label="Xóa" @click="removeFarm(farm)" />
             </div>
           </va-card>
         </div>
@@ -233,13 +239,6 @@ onMounted(async () => {
       
       <form @submit.prevent="submit" class="modern-form">
         <h3 class="form-section-heading">Thông tin cơ sở</h3>
-        <label v-if="!editingId && defaultHousehold" class="farm-owner-scope col-span-2">
-          Cơ sở thuộc
-          <select v-model="form.ownerScope" :disabled="saving">
-            <option value="household">{{ defaultHousehold.name }}</option>
-            <option value="independent">Cơ sở độc lập của tôi</option>
-          </select>
-        </label>
         <va-input 
           v-model="form.farmName" 
           label="Tên cơ sở nuôi *" 
@@ -295,17 +294,7 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.farm-owner-scope { display: grid; gap: .35rem; }
-.farm-owner-scope select {
-  min-height: 44px;
-  width: 100%;
-  font: inherit;
-  padding: .5rem .75rem;
-  color: var(--app-ink);
-  background: var(--app-surface);
-  border: 1px solid var(--app-control-line);
-  border-radius: var(--app-control-radius);
-}
+
 
 .workspace-content .farmer-farms .farm-grid { gap: 14px; }
 .workspace-content .farmer-farms .farm-card > .va-card__content { padding: 18px; }

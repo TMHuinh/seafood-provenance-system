@@ -1,53 +1,59 @@
 const { readFileSync } = require('node:fs')
-const path = require('node:path')
 const { Pool } = require('pg')
 const env = require('./env')
 
 let pool
 
-function databasePool() {
-  if (!env.databaseUrl) {
-    throw Object.assign(new Error('Thiếu kết nối PostgreSQL cho yêu cầu gia nhập'), { status: 503 })
-  }
+function getPool() {
   if (!pool) {
-    const url = new URL(env.databaseUrl)
-    const officialSupabase = url.hostname.endsWith('.supabase.com') || url.hostname.endsWith('.supabase.co')
-    const ca = env.databaseCaFile || (officialSupabase ? path.join(__dirname, 'supabase-root-2021.pem') : null)
-    const sslMode = url.searchParams.get('sslmode')
-    if (officialSupabase || ca || (sslMode && sslMode !== 'disable')) {
-      url.searchParams.delete('sslmode')
-      url.searchParams.delete('sslrootcert')
+    if (!env.databaseUrl) {
+      throw Object.assign(new Error('Chưa cấu hình kết nối PostgreSQL'), { status: 503 })
     }
+    const url = new URL(env.databaseUrl)
+    const local = ['localhost', '127.0.0.1', '[::1]', 'db'].includes(url.hostname)
+    const useTls = !local || url.searchParams.get('sslmode') !== 'disable'
+    // Prevent the connection string from overriding explicit certificate verification.
+    for (const option of ['ssl', 'sslmode', 'sslrootcert', 'sslcert', 'sslkey']) url.searchParams.delete(option)
     pool = new Pool({
       connectionString: url.toString(),
-      ssl: officialSupabase || ca || (sslMode && sslMode !== 'disable')
-        ? { rejectUnauthorized: true, ...(ca ? { ca: readFileSync(ca, 'utf8') } : {}) }
-        : false,
-      max: 5, connectionTimeoutMillis: 5000,
+      ssl: useTls ? { rejectUnauthorized: true, ...(env.databaseCaFile
+        ? { ca: readFileSync(env.databaseCaFile, 'utf8') } : {}) } : false,
+      max: 5,
+      connectionTimeoutMillis: 5000,
+      query_timeout: 15000,
     })
     pool.on('error', error => console.error('PostgreSQL idle connection error', { code: error.code }))
   }
   return pool
 }
 
-async function transaction(run) {
-  const client = await databasePool().connect()
-  let discard = false
-  try {
-    await client.query('BEGIN')
-    await client.query("SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='10s'")
-    const result = await run(client)
-    await client.query('COMMIT')
-    return result
-  } catch (error) {
-    try { await client.query('ROLLBACK') } catch { discard = true }
-    if (['23P01', '55P03', '40P01'].includes(error.code)) {
-      throw Object.assign(new Error('Dữ liệu đã thay đổi. Vui lòng thử lại'), { status: 409 })
+function query(text, values) {
+  return getPool().query(text, values)
+}
+
+function createTransaction(pool) {
+  return async work => {
+    const client = await pool.connect()
+    let releaseError
+    try {
+      await client.query('BEGIN')
+      const result = await work(client)
+      await client.query('COMMIT')
+      return result
+    } catch (error) {
+      try { await client.query('ROLLBACK') } catch (rollbackError) { releaseError = rollbackError }
+      throw error
+    } finally {
+      client.release(releaseError)
     }
-    throw error
-  } finally {
-    client.release(discard)
   }
 }
 
-module.exports = { transaction }
+function withTransaction(work) {
+  return createTransaction(getPool())(async client => {
+    await client.query("SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='12s'")
+    return work(client)
+  })
+}
+
+module.exports = { query, withTransaction, createTransaction }

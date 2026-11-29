@@ -26,6 +26,7 @@ services:
     image: supabase/gotrue:v2.177.0
     depends_on:
       db: { condition: service_healthy }
+      mail: { condition: service_started }
     environment:
       GOTRUE_API_HOST: 0.0.0.0
       GOTRUE_API_PORT: 9999
@@ -33,6 +34,7 @@ services:
       GOTRUE_DB_DRIVER: postgres
       GOTRUE_DB_DATABASE_URL: postgres://postgres:local-test-password@db:5432/seafood_test?search_path=auth
       GOTRUE_SITE_URL: http://127.0.0.1:6545
+      GOTRUE_URI_ALLOW_LIST: http://127.0.0.1:6545/xac-nhan-noi-lam-viec**
       GOTRUE_JWT_SECRET: seafood-test-only-jwt-secret-at-least-32-characters
       GOTRUE_JWT_EXP: 3600
       GOTRUE_JWT_AUD: authenticated
@@ -40,9 +42,21 @@ services:
       GOTRUE_JWT_ADMIN_ROLES: service_role
       GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
       GOTRUE_MAILER_AUTOCONFIRM: "true"
+      GOTRUE_MAILER_URLPATHS_CONFIRMATION: /auth/v1/verify
+      GOTRUE_MAILER_URLPATHS_RECOVERY: /auth/v1/verify
       GOTRUE_RATE_LIMIT_EMAIL_SENT: 1000
+      GOTRUE_SMTP_HOST: mail
+      GOTRUE_SMTP_PORT: 1025
+      GOTRUE_SMTP_ADMIN_EMAIL: no-reply@seafood.test
+      GOTRUE_SMTP_SENDER_NAME: Seafood test
+      GOTRUE_SMTP_MAX_FREQUENCY: 1s
     ports: ["127.0.0.1:6543:9999"]
   chain:
     build: { context: .., dockerfile: Dockerfile }
     command: ["node", "node_modules/hardhat/internal/cli/cli.js", "node", "--hostname", "0.0.0.0"]
     ports: ["127.0.0.1:6546:8545"]
+  mail:
+    image: axllent/mailpit:v1.27
+    ports:
+      - "127.0.0.1:6548:1025"
+      - "127.0.0.1:6549:8025"

@@ -1,39 +1,38 @@
--- Run against a disposable migrated database as its owner.
 BEGIN;
+
 DO $$
 DECLARE
-  house uuid := gen_random_uuid(); coop uuid := gen_random_uuid();
-  rep uuid := gen_random_uuid(); boss uuid := gen_random_uuid(); staff uuid := gen_random_uuid();
-  farm uuid := gen_random_uuid(); assigned_pond uuid := gen_random_uuid(); transferred_pond uuid := gen_random_uuid();
-  expired_at timestamptz;
+  org uuid := gen_random_uuid();
+  owner_id uuid := gen_random_uuid();
+  worker uuid := gen_random_uuid();
+  manager uuid := gen_random_uuid();
+  farm uuid := gen_random_uuid();
+  pond uuid := gen_random_uuid();
+  expires timestamptz;
 BEGIN
-  INSERT INTO organizations(id,name,type) VALUES (house,'Permission clock household','FARMER_HOUSEHOLD'),
-    (coop,'Permission clock cooperative','COOPERATIVE');
-  INSERT INTO auth.users(id) VALUES (rep),(boss),(staff);
-  INSERT INTO user_profiles(id,full_name,role) VALUES (rep,'Clock representative','FARMER'),
-    (boss,'Clock manager','FARMER'),(staff,'Clock staff','FARMER');
-  INSERT INTO organization_memberships(organization_id,user_id,role) VALUES (house,rep,'REPRESENTATIVE'),
-    (coop,boss,'MANAGER'),(house,staff,'STAFF');
-  INSERT INTO farms(id,owner_id,organization_id,farm_name) VALUES (farm,rep,house,'Permission clock farm');
-  INSERT INTO ponds(id,farm_id,pond_code,pond_name) VALUES (assigned_pond,farm,'CLOCK-A','Assigned pond'),
-    (transferred_pond,farm,'CLOCK-B','Transferred pond');
-  INSERT INTO pond_assignments(pond_id,organization_id,user_id,permissions,granted_by)
-    VALUES (assigned_pond,house,staff,ARRAY['READ','LOG_CREATE'],rep);
-  INSERT INTO pond_operating_periods(pond_id,organization_id,granted_by) VALUES (transferred_pond,coop,boss);
+  INSERT INTO organizations(id,name,type) VALUES (org,'Permission clock','HOUSEHOLD');
+  INSERT INTO auth.users(id) VALUES (owner_id),(worker),(manager);
+  INSERT INTO user_profiles(id,full_name,role) VALUES
+    (owner_id,'Owner','FARMER'),(worker,'Employee','FARMER'),(manager,'Manager','FARMER');
+  INSERT INTO organization_memberships(organization_id,user_id,role) VALUES
+    (org,owner_id,'OWNER'),(org,worker,'EMPLOYEE'),(org,manager,'FACILITY_MANAGER');
+  INSERT INTO farms(id,owner_id,organization_id,farm_name) VALUES (farm,owner_id,org,'Clock farm');
+  INSERT INTO ponds(id,farm_id,pond_code,pond_name) VALUES (pond,farm,'CLOCK-A','Assigned pond');
+  PERFORM org_set_assignment(owner_id,org,'POND',ARRAY[pond],worker,ARRAY[]::text[],NULL,NULL,NULL,NULL);
+  PERFORM org_set_assignment(owner_id,org,'FACILITY',ARRAY[farm],manager,ARRAY[]::text[],NULL,NULL,NULL,NULL);
 
-  PERFORM id FROM ponds WHERE id IN (assigned_pond,transferred_pond) ORDER BY id FOR UPDATE;
-  IF NOT org_is_manager(rep,house) OR NOT pond_can(staff,assigned_pond,'LOG_CREATE')
-    OR NOT pond_can(boss,transferred_pond,'MANAGE') THEN
-    RAISE EXCEPTION 'Fixture rights must be active before their expiry';
+  PERFORM id FROM ponds WHERE id=pond FOR UPDATE;
+  IF NOT pond_can(worker,pond,'LOG_CREATE') OR NOT pond_can(manager,pond,'MANAGE') THEN
+    RAISE EXCEPTION 'Fixture rights must be active before expiry';
   END IF;
   PERFORM pg_sleep(0.02);
-  expired_at := clock_timestamp();
-  UPDATE organization_memberships SET ends_at=expired_at WHERE organization_id=house AND user_id=rep;
-  UPDATE pond_assignments SET ends_at=expired_at WHERE pond_id=assigned_pond;
-  UPDATE pond_operating_periods SET ends_at=expired_at WHERE pond_id=transferred_pond;
-  IF org_is_manager(rep,house) OR pond_can(staff,assigned_pond,'LOG_CREATE')
-    OR pond_can(boss,transferred_pond,'MANAGE') OR NOT pond_can(rep,transferred_pond,'MANAGE') THEN
-    RAISE EXCEPTION 'Permission checked after taking the pond lock must use current time, including expiry and operator return';
+  expires := clock_timestamp();
+  UPDATE pond_assignments SET ends_at=expires WHERE pond_id=pond;
+  UPDATE facility_assignments SET ends_at=expires WHERE farm_id=farm;
+  IF pond_can(worker,pond,'LOG_CREATE') OR pond_can(manager,pond,'MANAGE')
+    OR NOT pond_can(owner_id,pond,'MANAGE') THEN
+    RAISE EXCEPTION 'Access must reflect expiry inside an already-open transaction and preserve owner rights';
   END IF;
 END $$;
+
 ROLLBACK;

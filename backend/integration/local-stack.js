@@ -120,8 +120,9 @@ async function migrate() {
   const directory = path.join(root, 'supabase/migrations')
   const sources = []
   for (const file of readdirSync(directory)
-    .filter((file) => file.endsWith('.sql'))
+    .filter((file) => file.endsWith('.sql') && file !== '202611290001_batch_harvest_integrity.sql')
     .sort()) {
+    // The forward 006 migration includes the superseded historical 001 repair.
     let source = readFileSync(path.join(directory, file), 'utf8')
     // The initial schema includes an uncommented DOWN section. Apply UP only.
     const down = source.search(/--\s*(?:migrate:down|DOWN\b)/i)
@@ -129,6 +130,7 @@ async function migrate() {
     sources.push(source)
   }
   sql(sources.join('\n') + "\nNOTIFY pgrst, 'reload schema';")
+  sql("ALTER ROLE seafood_api LOGIN PASSWORD 'local-test-api-password';")
   await new Promise((resolve) => setTimeout(resolve, 1000))
 }
 module.exports = { root, docker, sql, ready, gateway, rpcGateway, migrate, jwt }

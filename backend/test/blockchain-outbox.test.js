@@ -17,29 +17,24 @@ function fixture() {
     due = true,
     status = 'PENDING'
   const finishes = []
-  const db = {
-    rpc(name, args) {
-      return {
-        abortSignal: async () => {
-          if (name === 'claim_blockchain_outbox') {
-            if (leased || !due || status === 'SUCCESS') return { data: [] }
-            leased = true
-            return { data: [{ ...job }] }
-          }
-          assert.equal(name, 'finish_blockchain_outbox')
-          assert.equal(args.p_token, job.lease_token)
-          finishes.push(args)
-          status = args.p_status
-          job.attempt_count++
-          due = false
-          leased = false
-          return { data: true }
-        },
-      }
+  const repository = {
+    async claimBlockchainJob() {
+      if (leased || !due || status === 'SUCCESS') return null
+      leased = true
+      return { ...job }
+    },
+    async finishBlockchainJob(details) {
+      assert.equal(details.leaseToken, job.lease_token)
+      finishes.push(details)
+      status = details.status
+      job.attempt_count++
+      due = false
+      leased = false
+      return true
     },
   }
   return {
-    db,
+    repository,
     job,
     finishes,
     retry() {
@@ -52,7 +47,7 @@ function fixture() {
 test('worker retries the stored snapshot after failure and stops submitting after success', async () => {
   const f = fixture(),
     calls = []
-  const worker = createBlockchainOutbox(f.db, {
+  const worker = createBlockchainOutbox(f.repository, {
     createRecord: async (input) => {
       calls.push(input)
       if (calls.length === 1) throw new Error('RPC unavailable')
@@ -61,15 +56,15 @@ test('worker retries the stored snapshot after failure and stops submitting afte
   })
   await worker.processBatch()
   assert.equal(f.status(), 'FAILED')
-  assert.equal(f.finishes[0].p_delay, 120)
-  assert.equal(f.finishes[0].p_error, 'RPC unavailable')
+  assert.equal(f.finishes[0].retrySeconds, 120)
+  assert.equal(f.finishes[0].error, 'RPC unavailable')
   await worker.processBatch()
   assert.equal(calls.length, 1)
   f.retry()
   await worker.processBatch()
   assert.equal(f.status(), 'SUCCESS')
   assert.deepEqual(calls[0], calls[1])
-  assert.equal(f.finishes[1].p_error, null)
+  assert.equal(f.finishes[1].error, null)
   f.retry()
   await worker.processBatch()
   assert.equal(calls.length, 2)
@@ -88,8 +83,8 @@ test('separate workers cannot process a claimed event concurrently', async () =>
       return { record: { status: 'SUCCESS' } }
     },
   }
-  const one = createBlockchainOutbox(f.db, blockchain),
-    two = createBlockchainOutbox(f.db, blockchain)
+  const one = createBlockchainOutbox(f.repository, blockchain),
+    two = createBlockchainOutbox(f.repository, blockchain)
   const active = one.deliver(f.job.event_id)
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(await two.deliver(f.job.event_id), null)
@@ -100,7 +95,7 @@ test('separate workers cannot process a claimed event concurrently', async () =>
 
 test('a stale lease cannot finalize an event and backoff is bounded', async () => {
   const worker = createBlockchainOutbox(
-    { rpc: () => ({ abortSignal: async () => ({ data: false }) }) },
+    { finishBlockchainJob: async () => false },
     { createRecord: async () => ({ record: { status: 'SUCCESS' } }) },
   )
   await assert.rejects(worker.processJob(fixture().job), /Lease/)
@@ -110,7 +105,7 @@ test('a stale lease cannot finalize an event and backoff is bounded', async () =
 
 test('worker builds the same batch proofs from stored snapshots and legacy payloads', async () => {
   const f = fixture()
-  const worker = createBlockchainOutbox(f.db, { createRecord: async ({ payload }) => ({ record: { status: 'SUCCESS' }, payload }) })
+  const worker = createBlockchainOutbox(f.repository, { createRecord: async ({ payload }) => ({ record: { status: 'SUCCESS' }, payload }) })
   const snapshot = {
     pond_id: 'pond', batch_code: 'VU-1', species: 'SHRIMP', seed_source: null, seed_quantity: 100,
     stocking_date: '2026-01-01T00:00:00.123456+07:00', expected_harvest_date: null, status: 'GROWING', note: null,

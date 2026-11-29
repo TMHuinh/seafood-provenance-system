@@ -1,3 +1,4 @@
+const { requirePondAction } = require('../ponds/pond-access')
 const { blockchainPayload, payloadHashes } = require('./farming-log-proof')
 const farmingLogsRepository = require('./farming-logs.repository')
 const { normalizeFarmingLogInput, validateFarmingLog, farmingLogIssue, UUID_PATTERN } = require('./farming-logs.validation')
@@ -17,47 +18,41 @@ function validateId(id, fieldName = 'ID') {
   }
 }
 
-async function requireAccessibleBatch(profile, batchId) {
+const LOG_NOT_FOUND = 'Không tìm thấy nhật ký nuôi'
+
+async function requireAccessibleBatch(profile, batchId, action, notFound = 'Không tìm thấy lô nuôi') {
   validateId(batchId, 'Mã lô nuôi (batchId)')
 
   const batch = await batchesRepository.findById(batchId)
   if (!batch) {
-    throw createHttpError('Không tìm thấy lô nuôi', 404)
+    throw createHttpError(notFound, 404)
   }
 
-  if (profile.role === 'ADMIN') {
-    return batch
-  }
-
-  const farmOwnerId = batch.pond?.farm?.owner_id
-  if (!farmOwnerId || farmOwnerId !== profile.id) {
-    throw createHttpError('Bạn không có quyền thao tác trên lô nuôi này', 403)
-  }
-
+  await requirePondAction(profile, batch.pond_id, action, { notFound })
   return batch
+}
+
+async function requireAccessibleLog(profile, id, action) {
+  validateId(id, 'Mã nhật ký')
+  const log = await farmingLogsRepository.findById(id)
+  if (!log) throw createHttpError(LOG_NOT_FOUND, 404)
+  const batch = await requireAccessibleBatch(profile, log.batch_id, action, LOG_NOT_FOUND)
+  return { log, batch }
 }
 
 async function create(profile, input) {
   const logData = normalizeFarmingLogInput(input)
-  const batch = await requireAccessibleBatch(profile, logData.batch_id)
-  const log = await farmingLogsRepository.create(profile.id, { ...logData, lifecycle_status: 'DRAFT' })
-  await farmingLogsRepository.createAudit(profile.id, log.id, 'CREATE', null, log)
+  const batch = await requireAccessibleBatch(profile, logData.batch_id, 'LOG_CREATE')
+  const log = await farmingLogsRepository.create(profile.id, logData)
   return { ...log, validation_issue: farmingLogIssue(log, batch) }
 }
 
 async function authorizeImageUpload(profile, batchId) {
-  await requireAccessibleBatch(profile, batchId)
+  await requireAccessibleBatch(profile, batchId, 'LOG_CREATE')
 }
 
 async function update(profile, id, input) {
-  validateId(id, 'Mã nhật ký')
-
-  const existing = await farmingLogsRepository.findById(id)
-  if (!existing) {
-    throw createHttpError('Không tìm thấy nhật ký nuôi', 404)
-  }
-
-  const batch = await requireAccessibleBatch(profile, existing.batch_id)
+  const { log: existing, batch } = await requireAccessibleLog(profile, id, 'LOG_EDIT')
   if (existing.lifecycle_status !== 'DRAFT') throw createHttpError('Nhật ký đã xác nhận; hãy dùng chức năng Đính chính', 409)
 
   const changes = normalizeFarmingLogInput({
@@ -65,8 +60,7 @@ async function update(profile, id, input) {
     batchId: existing.batch_id,
   })
 
-  const log = await farmingLogsRepository.update(id, changes, existing)
-  await farmingLogsRepository.createAudit(profile.id, id, 'UPDATE', existing, log)
+  const log = await farmingLogsRepository.applyChange(profile.id, existing, 'EDIT', { changes })
   return { ...log, validation_issue: farmingLogIssue(log, batch) }
 }
 
@@ -78,10 +72,7 @@ async function deliverCommitted(log, eventId) {
 }
 
 async function confirm(profile, id) {
-  validateId(id, 'Mã nhật ký')
-  const existing = await farmingLogsRepository.findById(id)
-  if (!existing) throw createHttpError('Không tìm thấy nhật ký nuôi', 404)
-  const batch = await requireAccessibleBatch(profile, existing.batch_id)
+  const { log: existing, batch } = await requireAccessibleLog(profile, id, 'LOG_CONFIRM')
   if (existing.lifecycle_status !== 'DRAFT') throw createHttpError('Chỉ bản nháp mới có thể xác nhận', 409)
   validateFarmingLog(existing, batch)
   const eventId = blockchainService.buildEventId('FARMING_LOG_RECORDED', id)
@@ -91,10 +82,8 @@ async function confirm(profile, id) {
 }
 
 async function correct(profile, id, input) {
-  validateId(id, 'Mã nhật ký')
-  const existing = await farmingLogsRepository.findById(id)
-  if (!existing) throw createHttpError('Không tìm thấy nhật ký nuôi', 404)
-  const batch = await requireAccessibleBatch(profile, existing.batch_id)
+  const { log: existing, batch } = await requireAccessibleLog(profile, id, 'LOG_EDIT')
+  await requirePondAction(profile, batch.pond_id, 'LOG_CONFIRM', { notFound: LOG_NOT_FOUND })
   if (existing.lifecycle_status !== 'CONFIRMED') throw createHttpError('Chỉ nhật ký đã xác nhận mới có thể đính chính', 409)
   if (Number(input?.expectedVersion) !== existing.current_version) throw createHttpError('Nhật ký đã có phiên bản mới hơn', 409)
   const reason = String(input?.correctionReason ?? '').trim()
@@ -110,10 +99,7 @@ async function correct(profile, id, input) {
 }
 
 async function revoke(profile, id, input) {
-  validateId(id, 'Mã nhật ký')
-  const existing = await farmingLogsRepository.findById(id)
-  if (!existing) throw createHttpError('Không tìm thấy nhật ký nuôi', 404)
-  await requireAccessibleBatch(profile, existing.batch_id)
+  const { log: existing } = await requireAccessibleLog(profile, id, 'LOG_CONFIRM')
   if (existing.lifecycle_status !== 'CONFIRMED') throw createHttpError('Nhật ký không ở trạng thái có thể thu hồi', 409)
   const reason = String(input?.reason ?? '').trim()
   if (reason.length < 3 || reason.length > 1000) throw createHttpError('Lý do thu hồi phải có từ 3 đến 1000 ký tự', 400)
@@ -124,15 +110,15 @@ async function revoke(profile, id, input) {
 }
 
 async function history(profile, id) {
-  validateId(id, 'Mã nhật ký')
-  const log = await farmingLogsRepository.findById(id)
-  if (!log) throw createHttpError('Không tìm thấy nhật ký nuôi', 404)
-  await requireAccessibleBatch(profile, log.batch_id)
-  return { currentVersion: log.current_version, items: await farmingLogsRepository.findVersions(id) }
+  const { log } = await requireAccessibleLog(profile, id, 'READ')
+  return {
+    currentVersion: log.current_version,
+    items: log.lifecycle_status === 'DRAFT' ? [] : await farmingLogsRepository.findVersions(id, log.current_version),
+  }
 }
 
 async function listByBatch(profile, batchId) {
-  const batch = await requireAccessibleBatch(profile, batchId)
+  const batch = await requireAccessibleBatch(profile, batchId, 'READ')
   const items = await farmingLogsRepository.findAllByBatch(batchId)
   return { count: items.length, items: items.map(log => ({
     ...log, validation_issue: log.lifecycle_status === 'REVOKED' ? null : farmingLogIssue(log, batch),
@@ -140,7 +126,7 @@ async function listByBatch(profile, batchId) {
 }
 
 async function verify(profile, batchId) {
-  await requireAccessibleBatch(profile, batchId)
+  await requireAccessibleBatch(profile, batchId, 'READ')
 
   const logs = await farmingLogsRepository.findAllByBatch(batchId)
   const records = await blockchainService.getRecordsByBatch(batchId)

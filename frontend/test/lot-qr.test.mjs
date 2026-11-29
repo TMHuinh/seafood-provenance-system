@@ -24,13 +24,19 @@ const stubs = {
     export const VaButton=component('button'), VaAlert=component('aside'), VaTextarea=component('textarea'),
       VaBadge=component('span'), VaIcon=component('i'), VaCard=component('article'), VaCardContent=component('div'), VaInnerLoading=component('section');`),
 }
-async function loadSfc(path, extraStubs = {}) {
+async function compileSfc(path, extraStubs = {}) {
   const source = await readFile(new URL(path, import.meta.url), 'utf8')
-  const compiled = compileScript(parse(source).descriptor, { id: path, inlineTemplate: true })
+  const compiled = compileScript(parse(source).descriptor, { id: String(path), inlineTemplate: true })
   const js = ts.transpileModule(compiled.content, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
   const imports = { ...stubs, ...extraStubs }
+  for (const [, specifier] of js.matchAll(/from ['"](\.\.?\/[^'"]+\.vue)['"]/g)) {
+    if (!imports[specifier]) imports[specifier] = await compileSfc(new URL(specifier, new URL(path, import.meta.url)), extraStubs)
+  }
   const resolved = js.replace(/(from\s+)(['"])([^'"]+)\2/g, (_, prefix, quote, specifier) => `${prefix}${quote}${imports[specifier] ?? import.meta.resolve(specifier)}${quote}`)
-  return (await import(dataModule(resolved))).default
+  return dataModule(resolved)
+}
+async function loadSfc(path, extraStubs = {}) {
+  return (await import(await compileSfc(path, extraStubs))).default
 }
 const Panel = await loadSfc('../src/components/LotQrPanel.vue')
 const node = (type, text = '') => ({ type, text, props: {}, children: [], parent: null, get options() { return this.children }, addEventListener() {}, getRootNode() { return this.parent?.getRootNode() ?? this }, open: false, showModal() { this.open = true }, close() { this.open = false } })
@@ -151,7 +157,6 @@ test('receipt page enables QR issuance only after receipt and packaging confirma
   const Receipts = await loadSfc('../src/pages/transports/DistributorReceipts.vue', {
     '../../stores/auth.store': dataModule('export const useAuthStore = () => ({ organizationName: "Phân phối A" })'),
     'vue-router': dataModule('export const useRoute = () => ({ get query() { return globalThis.qrTestReceiptQuery.value } }); export const useRouter = () => ({ replace: async ({query}) => { globalThis.qrTestReceiptQuery.value = query } })'),
-    '../../types': typesModule,
     './ReceiptForm.vue': dataModule('export default globalThis.qrTestReceiptForm'),
     './ReceiptSummary.vue': dataModule('export default globalThis.qrTestReceiptSummary'),
     './PackagingForm.vue': dataModule('export default globalThis.qrTestPackaging'),

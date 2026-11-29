@@ -68,6 +68,58 @@ const router = createRouter({
       meta: { guestOnly: true },
     },
     {
+      path: '/to-chuc',
+      component: () => import('../pages/organizations/OrganizationWorkspace.vue'),
+      meta: { requiresAuth: true, role: 'FARMER' },
+      children: [
+        {
+          path: '',
+          name: 'organizations',
+          component: () => import('../pages/organizations/OrganizationOverview.vue'),
+        },
+        {
+          path: 'ho-nuoi',
+          name: 'org-household-setup',
+          component: () => import('../pages/organizations/HouseholdSetup.vue'),
+        },
+        {
+          path: 'loi-moi',
+          name: 'org-invitations',
+          component: () => import('../pages/organizations/OrganizationInvitations.vue'),
+        },
+        {
+          path: 'loi-moi/:invitationId',
+          name: 'org-invitation',
+          component: () => import('../pages/organizations/OrganizationInvitationReview.vue'),
+          props: true,
+        },
+        {
+          path: ':orgId/thanh-vien',
+          name: 'org-households',
+          component: () => import('../pages/organizations/OrganizationHouseholds.vue'),
+          props: true,
+        },
+        {
+          path: ':orgId/thanh-vien/:relationId',
+          name: 'org-household-detail',
+          component: () => import('../pages/organizations/OrganizationHouseholdDetail.vue'),
+          props: true,
+        },
+        {
+          path: ':orgId/nhan-su',
+          name: 'org-staff',
+          component: () => import('../pages/organizations/OrganizationStaff.vue'),
+          props: true,
+        },
+        {
+          path: ':orgId/van-hanh-ao',
+          name: 'org-pond-operations',
+          component: () => import('../pages/organizations/OrganizationPondOperations.vue'),
+          props: true,
+        },
+      ],
+    },
+    {
       path: '/farms',
       name: 'farms',
       component: () => import('../pages/farms/FarmsPage.vue'),

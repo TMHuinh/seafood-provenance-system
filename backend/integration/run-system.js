@@ -176,7 +176,7 @@ async function main() {
   }
   const draft = (await api('POST', '/farming-logs', farmer.token, logInput, 201)).log
   assert.equal((await rows('blockchain_outbox', { entity_id: draft.id })).length, 0)
-  await api('POST', `/farming-logs/${draft.id}/confirm`, stranger.token, {}, 403)
+  await api('POST', `/farming-logs/${draft.id}/confirm`, stranger.token, {}, 404)
   await api('POST', `/farming-logs/${draft.id}/confirm`, farmer.token, {})
   await api('POST', `/farming-logs/${draft.id}/confirm`, farmer.token, {}, 409)
   await retry()

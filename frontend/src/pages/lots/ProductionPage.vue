@@ -3,8 +3,9 @@ import { useOrganizationsStore } from '../../stores/organizations.store'
 import { organizationQuery } from '../organizations/access'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { VaAlert, VaButton } from 'vuestic-ui'
+import { VaAlert, VaButton, VaIcon } from 'vuestic-ui'
 import { api } from '../../api/client'
+import { useAuthStore } from '../../stores/auth.store'
 import PageHeader from '../../components/PageHeader.vue'
 import LoadingState from '../../components/LoadingState.vue'
 import EmptyState from '../../components/EmptyState.vue'
@@ -14,6 +15,7 @@ import { date, downloadCsv, quantity, queryString, speciesLabel } from './lot-ut
 
 const route = useRoute(); const router = useRouter()
 const organizations = useOrganizationsStore()
+const farmer = computed(() => useAuthStore().user?.role === 'FARMER')
 const scoped = (path: string) => organizationQuery(path, organizations.activeId)
 const emptyFilters = (): Filters => ({ farmId: '', pondId: '', species: '', from: '', to: '' })
 const filters = ref<Filters>(emptyFilters())
@@ -23,10 +25,10 @@ const loading = ref(false); const optionsLoading = ref(false); const error = ref
 let version = 0; let active = true
 const maximum = computed(() => Math.max(1, ...(result.value?.byMonth.map(row => row.quantity) ?? [])))
 const cards = computed(() => result.value ? [
-  { label: 'Tổng sản lượng', value: `${quantity(result.value.summary.quantity)} kg` },
-  { label: 'Lần thu hoạch', value: quantity(result.value.summary.harvestCount) },
-  { label: 'Vụ có thu hoạch', value: quantity(result.value.summary.batchCount) },
-  { label: 'Cơ sở có thu hoạch', value: quantity(result.value.summary.farmCount) },
+  { label: 'Tổng sản lượng', value: `${quantity(result.value.summary.quantity)} kg`, icon: 'scale' },
+  { label: 'Lần thu hoạch', value: quantity(result.value.summary.harvestCount), icon: 'agriculture' },
+  { label: 'Vụ có thu hoạch', value: quantity(result.value.summary.batchCount), icon: 'calendar_month' },
+  { label: 'Cơ sở có thu hoạch', value: quantity(result.value.summary.farmCount), icon: 'domain' },
 ] : [])
 const period = computed(() => result.value ? `${result.value.filters.from ? date(result.value.filters.from + 'T00:00:00+07:00') : 'Từ đầu'} — ${result.value.filters.to ? date(result.value.filters.to + 'T00:00:00+07:00') : 'đến nay'}` : '')
 
@@ -75,7 +77,7 @@ onUnmounted(() => { active = false; version++ })
 </script>
 
 <template>
-  <main class="page-container production-page" :aria-busy="loading">
+  <main class="page-container production-page" :class="{ 'farmer-production': farmer }" :aria-busy="loading">
     <PageHeader title="Thống kê sản lượng" description="Tổng hợp khối lượng thực tế từ các lần thu hoạch, bao gồm thu hoạch một phần.">
       <template #actions><va-button preset="secondary" icon="download" :disabled="!result || loading" @click="exportCsv">Xuất CSV</va-button></template>
     </PageHeader>
@@ -84,11 +86,13 @@ onUnmounted(() => { active = false; version++ })
       <va-alert v-if="optionsError" color="danger" role="alert">{{ optionsError }} <va-button type="button" preset="secondary" @click="loadOptions">Thử lại</va-button></va-alert>
       <div class="actions"><va-button type="submit" :loading="loading">Xem thống kê</va-button><va-button type="button" preset="secondary" :disabled="loading" @click="reset">Xóa bộ lọc</va-button></div>
     </form>
-    <va-alert v-if="error" color="danger" role="alert">{{ error }} <va-button preset="secondary" @click="load">Thử lại</va-button></va-alert>
+    <va-alert v-if="error" color="danger" role="alert">{{ error }} <span v-if="farmer">Nếu phạm vi quá lớn, hãy thu hẹp khoảng ngày hoặc chọn cơ sở.</span> <va-button preset="secondary" @click="load">Thử lại</va-button></va-alert>
     <LoadingState v-if="loading" />
     <template v-else-if="result">
       <p class="period">{{ period }} · Cập nhật {{ date(result.generatedAt, true) }} (giờ Việt Nam)</p>
-      <div class="summary-cards"><article v-for="card in cards" :key="card.label"><p>{{ card.label }}</p><strong>{{ card.value }}</strong></article></div>
+      <div class="summary-cards"><article v-for="card in cards" :key="card.label">
+        <VaIcon v-if="farmer" :name="card.icon" aria-hidden="true" /><p>{{ card.label }}</p><strong>{{ card.value }}</strong>
+      </article></div>
       <EmptyState v-if="!result.summary.harvestCount" title="Chưa có thu hoạch trong phạm vi này" description="Thử mở rộng khoảng ngày hoặc chọn cơ sở khác." />
       <template v-else>
         <section class="panel"><h2>Sản lượng theo tháng</h2><p class="muted">Hiển thị các tháng có ghi nhận thu hoạch; đơn vị kg.</p>
@@ -110,6 +114,11 @@ onUnmounted(() => { active = false; version++ })
 
 <style scoped>
 .filter-card, .panel { padding: 20px; background: var(--app-surface); border: 1px solid var(--app-line); border-radius: var(--app-radius); margin-bottom: 20px; min-width: 0; }
+.farmer-production .summary-cards article { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; align-content: center; column-gap: 10px; padding: clamp(10px, 2vw, 20px); }
+.farmer-production .summary-cards .va-icon { display: grid; grid-row: span 2; place-items: center; width: 36px; height: 36px; border-radius: var(--app-control-radius); color: var(--app-primary-dark); background: var(--app-primary-soft); }
+.farmer-production .summary-cards p, .farmer-production .summary-cards strong { margin: 0; }
+.farmer-production .panel thead { background: var(--app-primary-soft); }
+.farmer-production .panel th { color: var(--app-primary-dark); }
 .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 16px; }
 .summary-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin: 20px 0; }
 .summary-cards article { padding: 20px; border: 1px solid var(--app-line); border-radius: var(--app-radius); background: var(--app-surface); overflow-wrap: anywhere; }

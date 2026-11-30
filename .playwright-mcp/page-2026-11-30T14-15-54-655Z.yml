@@ -1,0 +1,43 @@
+- generic [ref=e3]:
+  - link "Đến nội dung chính" [ref=e4] [cursor=pointer]:
+    - /url: "#main-content"
+  - banner [ref=e5]:
+    - generic [ref=e6]:
+      - button "Thủy sản Xanh — Trang chủ" [ref=e7] [cursor=pointer]:
+        - generic [ref=e12]:
+          - strong [ref=e13]: Thủy sản Xanh
+          - generic [ref=e14]: Truy xuất nguồn gốc
+      - generic [ref=e15]:
+        - button "Đăng nhập" [ref=e16] [cursor=pointer]
+        - button "Đăng ký" [ref=e18] [cursor=pointer]
+  - main [ref=e21]:
+    - generic [ref=e23]:
+      - heading "Theo dõi nguồn gốc thủy sản" [level=1] [ref=e24]
+      - paragraph [ref=e25]: Theo dõi thông tin thủy sản từ vùng nuôi đến khâu vận chuyển. Mỗi hồ sơ giúp các bên nắm rõ nguồn gốc, lịch sử chăm sóc và quá trình bàn giao sản phẩm.
+      - generic [ref=e26]:
+        - link "Đăng nhập" [ref=e27] [cursor=pointer]:
+          - /url: /login
+          - text: Đăng nhập
+          - generic [aria-hidden] [ref=e28]: arrow_forward
+        - link "Tạo tài khoản đối tác" [ref=e29] [cursor=pointer]:
+          - /url: /register
+    - generic [ref=e31]:
+      - heading "Các công đoạn được ghi nhận" [level=2] [ref=e33]
+      - generic [ref=e34]:
+        - generic [ref=e35]:
+          - generic [aria-hidden] [ref=e38]: water
+          - heading "Ao nuôi" [level=3] [ref=e39]
+          - paragraph [ref=e40]: Lưu thông tin cơ sở, ao nuôi, giống và nhật ký chăm sóc theo từng vụ.
+        - generic [ref=e41]:
+          - generic [aria-hidden] [ref=e44]: inventory_2
+          - heading "Thu hoạch" [level=3] [ref=e45]
+          - paragraph [ref=e46]: Ghi ngày thu hoạch, khối lượng và tạo mã riêng cho từng lô.
+        - generic [ref=e47]:
+          - generic [aria-hidden] [ref=e50]: local_shipping
+          - heading "Vận chuyển" [level=3] [ref=e51]
+          - paragraph [ref=e52]: Ghi nhận điểm đi, điểm đến, phương tiện, nhiệt độ và trạng thái bàn giao.
+        - generic [ref=e53]:
+          - generic [aria-hidden] [ref=e56]: fact_check
+          - heading "Phân phối" [level=3] [ref=e57]
+          - paragraph [ref=e58]: Đối chiếu thông tin nguồn gốc và các sự kiện đã được ghi nhận trên hệ thống.
+    - paragraph [ref=e60]: © 2026 Nền tảng Truy xuất nguồn gốc Thủy sản Blockchain.

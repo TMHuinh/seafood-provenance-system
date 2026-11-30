@@ -2,17 +2,21 @@
 import { draftDismiss } from '../../components/overlay-dismiss'
 import DecimalField from '../../components/DecimalField.vue'
 import EmptyState from '../../components/EmptyState.vue'
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, nextTick } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { VaModal, VaButton, VaInput, VaTextarea, VaSelect, VaAlert, VaInnerLoading, VaCard, VaCardContent, VaBadge } from 'vuestic-ui'
-import { api } from '../../api/client'
-import ReceiptSummary from '../transports/ReceiptSummary.vue'
-import LotQrPanel from '../../components/LotQrPanel.vue'
+import { api, ApiError } from '../../api/client'
 import { useAuthStore } from '../../stores/auth.store'
-import { SPECIES_LABELS, type BatchItem, type HarvestDraft, type HarvestLot, type HarvestCreateResponse, type LotTransport, type TransportEvent, type TransportRecipient } from '../../types'
+import LotTransportPanel from './LotTransportPanel.vue'
+import LotQrPanel from '../../components/LotQrPanel.vue'
+import { SPECIES_LABELS, type BatchItem, type HarvestDraft, type HarvestLot, type HarvestCreateResponse,  } from '../../types'
 
 const props = defineProps<{ batch: BatchItem; farmId: string; pondId: string; permissions: string[]; initialSection?: 'harvest' | 'lots' }>()
 const emit = defineEmits<{ close: []; updated: [batch: BatchItem] }>()
 const auth = useAuthStore()
+const farmer = computed(() => auth.user?.role === 'FARMER')
+const route = useRoute(); const router = useRouter()
+const selectedDraftId = ref('')
 const lots = ref<HarvestLot[]>([])
 const drafts = ref<HarvestDraft[]>([])
 const canCreate = computed(() => props.permissions.includes('HARVEST_CREATE'))
@@ -20,84 +24,46 @@ const canEdit = computed(() => props.permissions.includes('HARVEST_EDIT'))
 const canConfirm = computed(() => props.permissions.includes('HARVEST_CONFIRM'))
 const canCreateTransport = ref(false)
 const harvestable = computed(() => ['GROWING', 'READY_FOR_HARVEST'].includes(props.batch.status))
-const canAssignRecipient = (trip: LotTransport) => {
-  const actor = auth.user
-  return actor?.role === 'ADMIN' || (actor?.role === 'FARMER' && actor.id === trip.created_by && props.permissions.includes('TRANSPORT_CREATE'))
-}
 const section = ref<'harvest' | 'lots'>(props.initialSection ?? 'harvest')
-const tripFilter = ref('')
-const transportStatuses = { PLANNING: 'Chờ nhận chuyến', IN_TRANSIT: 'Đang vận chuyển', PENDING: 'Chờ xác nhận', DELIVERED: 'Đã nhận hàng', REJECTED: 'Đã từ chối nhận', CANCELLED: 'Đã hủy' }
-function tripStatus(trip: LotTransport) {
-  return trip.status === 'IN_TRANSIT' && trip.delivery_reported_at ? 'PENDING' : trip.status
-}
 const loading = ref(false); const saving = ref(false); const error = ref('')
 const notice = ref('')
 const savedLot = ref<HarvestLot | null>(null)
 const editingDraft = ref<HarvestDraft | null>(null)
+const confirmTarget = ref<HarvestDraft | null>(null)
+const conflict = ref(false); const currentDraft = ref<HarvestDraft | null>(null)
 const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
 const form = reactive({ harvestDate: today, quantity: '' as string | number, isFinal: false, note: '' })
 const requestId = ref(crypto.randomUUID())
 const transportLot = ref<HarvestLot | null>(null)
-const transports = ref<LotTransport[]>([])
-const visibleTransports = computed(() => transports.value.filter((trip) => !tripFilter.value || tripStatus(trip) === tripFilter.value))
-const recipients = ref<TransportRecipient[]>([])
-const recipientAssignments = ref<Record<string, string>>({})
+const selectedLotId = ref('')
 const transportSaving = ref(false)
-const transportDataLoaded = ref(false)
-const transportLoading = ref(false); const transportError = ref(''); const transportNotice = ref('')
-let transportVersion = 0
+const transportPanel = ref<InstanceType<typeof LotTransportPanel> | null>(null)
 let active = true
-onUnmounted(() => { active = false; ++transportVersion })
-function closeTransport() { if (transportSaving.value) return; ++transportVersion; transportLot.value = null; transportLoading.value = false }
-const remainingTransportQuantity = computed(() => {
-  if (!transportLot.value) return 0
-  const lotCents = Math.round(Number(transportLot.value.quantity) * 100)
-  const shippedCents = transports.value
-    .filter((trip) => trip.status !== 'CANCELLED')
-    .reduce((total, trip) => total + Math.round(Number(trip.quantity) * 100), 0)
-  return Math.max(0, lotCents - shippedCents) / 100
-})
-const localDateTime = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16)
-const transportRequestId = ref(crypto.randomUUID())
-const transportForm = reactive({ transportDate: localDateTime(), quantity: '' as string | number, fromLocation: '', toLocation: '', recipientOrganizationId: '', note: '' })
+onUnmounted(() => { active = false })
+async function openTransport(lot: HarvestLot) {
+  selectedLotId.value = lot.id
+  transportLot.value = lot
+  if (farmer.value) {
+    await nextTick()
+    document.getElementById('lot-transport-title')?.focus()
+  }
+}
+async function closeTransport() {
+  transportLot.value = null
+  if (farmer.value) {
+    section.value = 'lots'
+    await nextTick()
+    document.getElementById('lot-transport-trigger-' + selectedLotId.value)?.focus()
+  }
+}
 const harvestDismiss = draftDismiss(() => form, () => saving.value || transportSaving.value)
-const transportDismiss = draftDismiss(() => transportForm, () => transportSaving.value)
 function closeHarvest() { emit('close') }
+function beforeClose(close: () => void) { if (farmer.value && transportLot.value) { transportPanel.value?.requestBack(); return } harvestDismiss.dismiss(close) }
 
 const options = [{ value: false, label: 'Thu hoạch một phần, tiếp tục nuôi' }, { value: true, label: 'Kết thúc thu hoạch vụ này' }]
 const base = `/farms/${props.farmId}/ponds/${props.pondId}/batches/${props.batch.id}/harvests`
 const labels: Record<string, string> = { SUCCESS: 'Đã ghi blockchain', PENDING: 'Chưa gửi blockchain', FAILED: 'Ghi blockchain thất bại', UNKNOWN: 'Chưa xác định kết quả' }
-const transportEventLabels: Record<string, string> = { REQUESTED: 'Tạo yêu cầu', CLAIMED: 'Người vận chuyển nhận chuyến', IN_TRANSIT: 'Bắt đầu vận chuyển', CHECKPOINT: 'Điểm kiểm tra', DELIVERY_REPORTED: 'Người vận chuyển báo giao', RECIPIENT_ASSIGNED: 'Gán nhà phân phối nhận', TRACKING_UPDATE: 'Cập nhật hành trình', DELIVERED: 'Nhà phân phối xác nhận đã nhận', REJECTED: 'Nhà phân phối từ chối nhận', CANCELLED: 'Hủy chuyến' }
-const blockchainStatusLabels: Record<string, string> = { SUCCESS: 'Đã xác nhận trên blockchain', PENDING: 'Đang chờ blockchain', FAILED: 'Sẽ tự động thử lại' }
 const harvestDay = (value: string) => new Intl.DateTimeFormat('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date(value))
-const eventTime = (value: string) => new Intl.DateTimeFormat('vi-VN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
-function transportEventSummary(event: TransportEvent) {
-  const payload = event.payload
-  const value = (key: string) => payload[key] == null ? '' : String(payload[key])
-  if (event.event_type === 'REQUESTED') return `${value('quantity')} kg · ${value('fromLocation')} → ${value('toLocation')}`
-  if (event.event_type === 'IN_TRANSIT') return [value('vehicle'), value('driver'), value('temperature') && `${value('temperature')} °C`].filter(Boolean).join(' · ')
-  if (event.event_type === 'CHECKPOINT') return [value('temperature') && `${value('temperature')} °C`, value('location'), value('note')].filter(Boolean).join(' · ')
-  if (event.event_type === 'TRACKING_UPDATE') {
-    const labels: Record<string, string> = {
-      PICKED_UP: 'Đã lấy hàng', IN_TRANSIT: 'Đang trên đường', AT_SORTING_FACILITY: 'Đã đến điểm trung chuyển',
-      DEPARTED_FACILITY: 'Đã rời điểm trung chuyển', OUT_FOR_DELIVERY: 'Đang giao tới người nhận',
-      DELIVERY_ATTEMPT_FAILED: 'Giao hàng chưa thành công', DELIVERED_REPORTED: 'Giao hàng thành công · chờ nhà phân phối xác nhận', OTHER: 'Cập nhật khác',
-    }
-    return [labels[value('trackingStatus')] ?? value('trackingStatus'), value('location'), value('temperature') && `${value('temperature')} °C`, value('note')].filter(Boolean).join(' · ')
-  }
-  const report = payload.deliveryReport && typeof payload.deliveryReport === 'object' ? payload.deliveryReport as Record<string, unknown> : {}
-  if (event.event_type === 'DELIVERY_REPORTED' || event.event_type === 'DELIVERED') {
-    return [report.recipientName && `Người nhận: ${String(report.recipientName)}`, report.receiptReference && `Phiếu: ${String(report.receiptReference)}`].filter(Boolean).join(' · ')
-  }
-  return ''
-}
-function transportDeliveryProof(event: TransportEvent) {
-  const report = event.payload.deliveryReport
-  return report && typeof report === 'object' && typeof (report as Record<string, unknown>).proofImageUrl === 'string'
-    ? String((report as Record<string, unknown>).proofImageUrl)
-    : ''
-}
-
 async function load() {
   loading.value = true; error.value = ''; canCreateTransport.value = false
   try {
@@ -106,6 +72,18 @@ async function load() {
       lots.value = result.items
       drafts.value = result.drafts ?? []
       canCreateTransport.value = result.can_create_transport === true
+      const requested = route.query.draftId
+      if (farmer.value && typeof requested === 'string') {
+        const draft = drafts.value.find(item => item.id === requested)
+        if (draft) {
+          section.value = 'harvest'
+          selectedDraftId.value = draft.id
+          await nextTick()
+          document.getElementById('selected-harvest-draft')?.scrollIntoView({ block: 'nearest' })
+        } else notice.value = 'Không tìm thấy bản nháp trong vụ nuôi này.'
+        const { draftId: _requested, ...query } = route.query
+        void router.replace({ query })
+      }
     }
   }
   catch (e) { error.value = e instanceof Error ? e.message : 'Không tải được các lô thu hoạch' }
@@ -113,6 +91,7 @@ async function load() {
 }
 function resetHarvestForm() {
   editingDraft.value = null
+  conflict.value = false; currentDraft.value = null
   Object.assign(form, { harvestDate: today, quantity: '', isFinal: false, note: '' })
   harvestDismiss.markClean()
 }
@@ -120,6 +99,8 @@ function editHarvestDraft(draft: HarvestDraft) {
   if (!canEdit.value || !harvestable.value || saving.value || loading.value) return
   harvestDismiss.dismiss(() => {
     editingDraft.value = draft
+    conflict.value = false
+    currentDraft.value = null
     error.value = ''
     notice.value = ''
     Object.assign(form, { harvestDate: draft.harvest_date, quantity: draft.quantity, isFinal: draft.is_final, note: draft.note ?? '' })
@@ -137,7 +118,7 @@ function confirmed(result: HarvestCreateResponse) {
 }
 async function submit(immediate: boolean) {
   const editing = editingDraft.value
-  if (saving.value || loading.value || !harvestable.value || (editing ? !canEdit.value || immediate : !canCreate.value)) return
+  if (saving.value || loading.value || conflict.value || !harvestable.value || (editing ? !canEdit.value || immediate : !canCreate.value)) return
   if (immediate && !canConfirm.value) return
   error.value = ''; notice.value = ''; savedLot.value = null
   if (!form.harvestDate || !Number.isFinite(Number(form.quantity)) || Number(form.quantity) <= 0) {
@@ -162,12 +143,23 @@ async function submit(immediate: boolean) {
     }
     if (!editing) requestId.value = crypto.randomUUID()
     resetHarvestForm()
-  } catch (e) { error.value = e instanceof Error ? e.message : 'Không lưu được thu hoạch' }
+  } catch (e) { error.value = e instanceof Error ? e.message : 'Không lưu được thu hoạch'; if (farmer.value && e instanceof ApiError && e.status === 409) conflict.value = true }
   finally { saving.value = false }
+}
+async function requestHarvestConfirmation(draft: HarvestDraft) {
+  if (!farmer.value) {
+    if (window.confirm('Xác nhận thu hoạch và tạo lô truy xuất? Dữ liệu thu hoạch sau khi xác nhận sẽ được đưa vào hồ sơ lô.')) {
+      await confirmHarvest(draft)
+    }
+    return
+  }
+  confirmTarget.value = draft
+  await nextTick()
+  document.getElementById('cancel-harvest-confirmation')?.focus()
 }
 async function confirmHarvest(draft: HarvestDraft) {
   if (!canConfirm.value || !harvestable.value || saving.value || loading.value || editingDraft.value) return
-  if (!window.confirm('Xác nhận thu hoạch và tạo lô truy xuất? Dữ liệu thu hoạch sau khi xác nhận sẽ được đưa vào hồ sơ lô.')) return
+  confirmTarget.value = null
   saving.value = true
   error.value = ''; notice.value = ''; savedLot.value = null
   try {
@@ -176,96 +168,34 @@ async function confirmHarvest(draft: HarvestDraft) {
     drafts.value = drafts.value.filter(item => item.id !== draft.id)
     confirmed(result)
     await load()
-  } catch (e) { error.value = e instanceof Error ? e.message : 'Không xác nhận được thu hoạch' }
+  } catch (e) { error.value = e instanceof Error ? e.message : 'Không xác nhận được thu hoạch'; if (e instanceof ApiError && e.status === 409) error.value += ' Vui lòng tải lại danh sách trước khi xác nhận.' }
   finally { saving.value = false }
 }
-async function openTransport(lot: HarvestLot) {
-  if (transportSaving.value) return
-  const version = ++transportVersion
-  const sameLot = transportLot.value?.id === lot.id
-  transportLoading.value = true; transportError.value = ''; transportNotice.value = ''
-  if (!sameLot) {
-    tripFilter.value = ''
-    transportRequestId.value = crypto.randomUUID()
-    Object.assign(transportForm, { transportDate: localDateTime(), quantity: '', fromLocation: '', toLocation: '', recipientOrganizationId: '', note: '' })
+async function reloadConflict() {
+  const id = editingDraft.value?.id
+  await load()
+  if (!active || error.value) return
+  if (id) {
+    const latest = drafts.value.find(draft => draft.id === id)
+    if (!latest) { error.value = 'Bản nháp không còn trong vụ này. Bản nhập vẫn được giữ để bạn sao chép.'; return }
+    editingDraft.value = latest; currentDraft.value = latest
   }
-  if (!sameLot) transportDismiss.markClean()
-  transportLot.value = lot; transports.value = []; recipients.value = []; recipientAssignments.value = {}; transportDataLoaded.value = false
-  try {
-    const [transportResult, recipientResult] = await Promise.all([
-      api.get<{ items: LotTransport[] }>(`${base.replace('/harvests', `/lots/${lot.id}/transports`)}`),
-      api.get<{ items: TransportRecipient[] }>('/transports/recipients'),
-    ])
-    if (!active || version !== transportVersion) return
-    transports.value = transportResult.items
-    recipients.value = recipientResult.items
-    recipientAssignments.value = Object.fromEntries(transportResult.items.map((trip) => [trip.id, '']))
-    transportDataLoaded.value = true
-  } catch (e) { if (active && version === transportVersion) transportError.value = e instanceof Error ? e.message : 'Không tải được chuyến vận chuyển' }
-  finally { if (active && version === transportVersion) transportLoading.value = false }
-}
-function chooseRecipient(id: string) {
-  transportForm.recipientOrganizationId = id
-  const recipient = recipients.value.find((item) => item.id === id)
-  if (recipient?.address) transportForm.toLocation = recipient.address
-}
-function recipientName(trip: LotTransport) {
-  return recipients.value.find((recipient) => recipient.id === trip.recipient_organization_id)?.name ?? 'Đã gán nhà phân phối'
-}
-async function assignTripRecipient(trip: LotTransport) {
-  const recipientOrganizationId = recipientAssignments.value[trip.id]
-  if (!canAssignRecipient(trip) || !recipientOrganizationId || transportSaving.value || !transportLot.value) return
-  transportSaving.value = true; transportError.value = ''; transportNotice.value = ''
-  try {
-    const path = base.replace('/harvests', `/lots/${transportLot.value.id}/transports`)
-    await api.patch(`/transports/${trip.id}/recipient`, { recipientOrganizationId })
-    const result = await api.get<{ items: LotTransport[] }>(path)
-    if (!active) return
-    transports.value = result.items
-    recipientAssignments.value = Object.fromEntries(transports.value.map((item) => [item.id, '']))
-    transportNotice.value = `Đã gán nhà phân phối nhận chuyến ${trip.transport_code}.`
-  } catch (e) { transportError.value = e instanceof Error ? e.message : 'Không gán được nhà phân phối cho chuyến' }
-  finally { transportSaving.value = false }
-}
-async function saveTransport() {
-  if (!canCreateTransport.value || !transportLot.value || transportSaving.value || !transportDataLoaded.value || transportLoading.value) return
-  transportError.value = ''
-  const qty = Number(transportForm.quantity)
-  if (!transportForm.transportDate || Number.isNaN(new Date(transportForm.transportDate).getTime())) { transportError.value = 'Thời gian vận chuyển không hợp lệ.'; return }
-  if (!transportForm.fromLocation.trim() || transportForm.fromLocation.trim().length > 500) { transportError.value = 'Điểm đi là bắt buộc và tối đa 500 ký tự.'; return }
-  if (!transportForm.toLocation.trim() || transportForm.toLocation.trim().length > 500) { transportError.value = 'Điểm đến là bắt buộc và tối đa 500 ký tự.'; return }
-  if (transportForm.fromLocation.trim().toLocaleLowerCase('vi') === transportForm.toLocation.trim().toLocaleLowerCase('vi')) { transportError.value = 'Điểm đi và điểm đến phải khác nhau.'; return }
-  if (!transportForm.recipientOrganizationId) { transportError.value = 'Chọn nhà phân phối nhận hàng.'; return }
-  if (!Number.isFinite(qty) || qty <= 0 || qty > remainingTransportQuantity.value || Math.abs(qty * 100 - Math.round(qty * 100)) > 0.001) { transportError.value = 'Khối lượng phải lớn hơn 0, không vượt khối lượng còn lại và tối đa 2 chữ số thập phân.'; return }
-  if (transportForm.note.trim().length > 5000) { transportError.value = 'Ghi chú không được vượt quá 5000 ký tự.'; return }
-  transportSaving.value = true
-  try {
-    const path = base.replace('/harvests', `/lots/${transportLot.value.id}/transports`)
-    const result = await api.post<{ transport: LotTransport; replayed: boolean }>(path, {
-      transportDate: new Date(transportForm.transportDate).toISOString(),
-      quantity: qty, fromLocation: transportForm.fromLocation.trim(), toLocation: transportForm.toLocation.trim(),
-      recipientOrganizationId: transportForm.recipientOrganizationId, note: transportForm.note.trim(), requestId: transportRequestId.value,
-    })
-    if (!active) return
-    transports.value = [result.transport, ...transports.value]
-    transportNotice.value = `Đã tạo chuyến ${result.transport.transport_code}.`
-    transportRequestId.value = crypto.randomUUID()
-    Object.assign(transportForm, { transportDate: localDateTime(), quantity: '', fromLocation: '', toLocation: '', recipientOrganizationId: '', note: '' })
-    transportDismiss.markClean()
-  } catch (e) { transportError.value = e instanceof Error ? e.message : 'Không lưu được chuyến vận chuyển' }
-  finally { transportSaving.value = false }
+  conflict.value = false
+  notice.value = 'Đã tải dữ liệu hiện hành. Hãy so sánh trước khi lưu bản nhập của bạn.'
 }
 onMounted(load)
 </script>
 
 <template>
-  <va-modal title="harvest-dialog-title" :mobile-fullscreen="false" :before-close="harvestDismiss.dismiss" :model-value="true" hide-default-actions size="large" :no-dismiss="saving || transportSaving"
+  <va-modal title="harvest-dialog-title" :mobile-fullscreen="farmer" :before-close="beforeClose" :model-value="true" hide-default-actions size="large" :no-dismiss="saving || transportSaving"
     @update:model-value="(value: boolean) => { if (!value && !saving && !transportSaving) emit('close') }">
     <template #header><h2 id="harvest-dialog-title">Thu hoạch và lô hàng — {{ batch.batch_code }}</h2></template>
+    <template v-if="!transportLot || !farmer">
     <p>Mỗi lần thu hoạch được xác nhận tạo một lô riêng. Tổng sản lượng: {{ batch.yield_quantity ?? 0 }} kg.</p>
     <va-alert v-if="error" color="danger" class="message" role="alert">{{ error }}</va-alert>
     <va-alert v-if="notice" color="success" class="message" role="status">{{ notice }}</va-alert>
-    <va-button v-if="error && !saving" preset="secondary" size="small" @click="load">Tải lại danh sách</va-button>
+    <va-button v-if="error && !saving" preset="secondary" size="small" :loading="loading" @click="conflict ? reloadConflict() : load()">{{ conflict ? 'Tải phiên bản hiện hành' : 'Tải lại danh sách' }}</va-button>
+    <p v-if="currentDraft">Bản hiện hành: {{ harvestDay(currentDraft.harvest_date) }} · {{ Number(currentDraft.quantity).toLocaleString('vi-VN') }} kg · {{ currentDraft.is_final ? 'Kết thúc thu hoạch' : 'Thu một phần' }} · {{ currentDraft.note || 'Không có ghi chú' }}</p>
     <div class="harvest-tabs" role="group" aria-label="Thu hoạch và lô hàng">
       <va-button preset="secondary" :aria-pressed="section === 'harvest'" :disabled="saving" @click="section = 'harvest'">Thu hoạch</va-button>
       <va-button preset="secondary" :aria-pressed="section === 'lots'" :disabled="saving" @click="section = 'lots'">Lô hàng</va-button>
@@ -284,16 +214,16 @@ onMounted(load)
       <va-select v-model="form.isFinal" :options="options" value-by="value" text-by="label" label="Loại thu hoạch" :disabled="saving" />
       <va-textarea v-model="form.note" label="Ghi chú" maxlength="5000" class="wide" :disabled="saving" />
       <div class="form-actions">
-        <va-button type="submit" :loading="saving" :disabled="saving || loading">{{ editingDraft ? 'Lưu thay đổi' : 'Lưu bản nháp' }}</va-button>
+        <va-button type="submit" :loading="saving" :disabled="saving || loading || conflict">{{ editingDraft ? 'Lưu thay đổi' : 'Lưu bản nháp' }}</va-button>
         <va-button v-if="editingDraft" type="button" preset="secondary" :disabled="saving" @click="harvestDismiss.dismiss(resetHarvestForm)">Hủy chỉnh sửa</va-button>
-        <va-button v-else-if="canConfirm" type="button" preset="secondary" :disabled="saving || loading" @click="submit(true)">Lưu thu hoạch và tạo lô</va-button>
+        <va-button v-else-if="canConfirm" type="button" preset="secondary" :disabled="saving || loading || conflict" @click="submit(true)">Lưu thu hoạch và tạo lô</va-button>
       </div>
     </form>
     <p v-else-if="!harvestable">Vụ hiện không thể ghi thêm thu hoạch.</p>
     <template v-if="drafts.length">
       <h3 class="harvest-section-title">Thu hoạch chờ xác nhận</h3>
       <ul class="harvest-history">
-        <li v-for="draft in drafts" :key="draft.id">
+        <li v-for="draft in drafts" :id="draft.id === selectedDraftId ? 'selected-harvest-draft' : undefined" :key="draft.id" :class="{ 'selected-draft': draft.id === selectedDraftId }">
           <div>
             <strong>{{ harvestDay(draft.harvest_date) }} · {{ Number(draft.quantity).toLocaleString('vi-VN') }} kg</strong>
             <span>{{ draft.is_final ? 'Kết thúc thu hoạch' : 'Thu một phần' }}</span>
@@ -302,11 +232,16 @@ onMounted(load)
           </div>
           <div v-if="harvestable" class="draft-actions">
             <va-button v-if="canEdit" size="small" preset="secondary" :disabled="saving || loading" @click="editHarvestDraft(draft)">Chỉnh sửa</va-button>
-            <va-button v-if="canConfirm" size="small" :disabled="saving || loading || Boolean(editingDraft)" @click="confirmHarvest(draft)">Xác nhận và tạo lô</va-button>
+            <va-button v-if="canConfirm" size="small" :disabled="saving || loading || Boolean(editingDraft)" @click="requestHarvestConfirmation(draft)">Xác nhận và tạo lô</va-button>
           </div>
         </li>
       </ul>
     </template>
+    <section v-if="confirmTarget" class="confirmation-panel" aria-labelledby="confirm-harvest-title">
+      <h3 id="confirm-harvest-title">Xác nhận thu hoạch và tạo lô?</h3>
+      <p id="confirm-harvest-description">{{ harvestDay(confirmTarget.harvest_date) }} · {{ Number(confirmTarget.quantity).toLocaleString('vi-VN') }} kg. Dữ liệu sẽ được đưa vào hồ sơ lô.</p>
+      <div class="draft-actions"><va-button id="cancel-harvest-confirmation" preset="secondary" :disabled="saving" @click="confirmTarget = null">Hủy</va-button><va-button :loading="saving" :disabled="saving || loading" @click="confirmHarvest(confirmTarget)">Xác nhận và tạo lô</va-button></div>
+    </section>
     <h3 class="harvest-section-title">Lịch sử thu hoạch</h3>
     <va-inner-loading :loading="loading">
       <ul v-if="lots.length" class="harvest-history">
@@ -325,7 +260,7 @@ onMounted(load)
     <h3 class="harvest-section-title">Các lô đã tạo</h3>
     <va-inner-loading :loading="loading">
       <div class="lot-list">
-        <va-card v-for="lot in lots" :key="lot.id">
+        <va-card v-for="lot in lots" :key="lot.id" :class="{ 'selected-lot': farmer && lot.id === selectedLotId }">
           <va-card-content>
             <div class="lot-heading"><div><span class="lot-label">Lô thu hoạch</span><strong class="hash">{{ lot.lot_code }}</strong></div><strong class="lot-weight">{{ lot.quantity.toLocaleString('vi-VN') }} <small>kg</small></strong></div>
             <p>{{ harvestDay(lot.harvest.harvest_date) }} · {{ lot.harvest.is_final ? 'Kết thúc thu hoạch' : 'Thu một phần' }}</p>
@@ -347,7 +282,7 @@ onMounted(load)
             <p v-if="lot.blockchain" class="hash">Hash dữ liệu: {{ lot.blockchain.data_hash }}</p>
             <p v-if="lot.blockchain?.transaction_hash" class="hash">Giao dịch: {{ lot.blockchain.transaction_hash }}</p>
             </details>
-            <va-button size="small" preset="secondary" icon="local_shipping" @click="openTransport(lot)">{{ canCreateTransport ? 'Vận chuyển lô' : 'Lịch sử vận chuyển' }}</va-button>
+            <va-button :id="'lot-transport-trigger-' + lot.id" size="small" preset="secondary" icon="local_shipping" @click="openTransport(lot)">{{ canCreateTransport ? 'Vận chuyển lô' : 'Lịch sử vận chuyển' }}</va-button>
             <p><RouterLink :to="{ name: 'lot-report', params: { lotId: lot.id } }">Báo cáo kết quả truy xuất →</RouterLink></p>
             <details class="technical-disclosure"><summary>QR truy xuất nguồn gốc</summary>
             <LotQrPanel :api-path="`/farms/${farmId}/ponds/${pondId}/batches/${batch.id}/lots/${lot.id}/qr`" :lot-code="lot.lot_code" />
@@ -358,78 +293,19 @@ onMounted(load)
       </div>
     </va-inner-loading>
     </template>
-    <va-modal title="lot-transport-title" :mobile-fullscreen="false" :before-close="transportDismiss.dismiss" v-if="transportLot" :model-value="true" hide-default-actions overlay-opacity="0.5" :no-dismiss="transportSaving" @update:model-value="(v: boolean) => { if (!v) closeTransport() }">
-      <template #header><h2 id="lot-transport-title">{{ canCreateTransport ? 'Vận chuyển' : 'Lịch sử vận chuyển' }} {{ transportLot.lot_code }}</h2></template>
-      <p>Khối lượng lô: {{ transportLot.quantity }} kg</p>
-      <p v-if="canCreateTransport">Chọn nhà phân phối nhận lô. Người vận chuyển cập nhật tiến độ, nhà phân phối xác nhận đã nhận hàng.</p>
-      <va-alert v-if="canCreateTransport && transportDataLoaded && !recipients.length" color="warning" class="message">Chưa có nhà phân phối liên kết với tài khoản đang hoạt động.</va-alert>
-      <va-alert v-if="transportError" color="danger" class="message" role="alert">{{ transportError }} <va-button v-if="!transportDataLoaded" preset="secondary" size="small" @click="openTransport(transportLot)">Thử lại</va-button></va-alert>
-      <va-alert v-if="transportNotice" color="success" class="message" role="status">{{ transportNotice }}</va-alert>
-      <p v-if="transportLoading" role="status">Đang tải lịch sử để tính khối lượng còn lại…</p>
-      <template v-if="transportDataLoaded && canCreateTransport">
-        <p>Khối lượng còn có thể vận chuyển: <strong>{{ remainingTransportQuantity.toLocaleString('vi-VN') }} kg</strong></p>
-        <va-alert v-if="remainingTransportQuantity === 0" color="success" class="message" role="status">Lô này đã vận chuyển đủ {{ transportLot.quantity.toLocaleString('vi-VN') }} kg. Không thể tạo thêm chuyến.</va-alert>
-        <form v-else class="harvest-form" @submit.prevent="saveTransport">
-          <p class="generated-code-hint wide">Mã chuyến sẽ được tạo tự động khi lưu.</p>
-          <h3 class="form-section-heading">Kế hoạch vận chuyển</h3>
-          <va-input :disabled="transportSaving" v-model="transportForm.transportDate" type="datetime-local" label="Thời gian vận chuyển *" />
-          <DecimalField :disabled="transportSaving" v-model="transportForm.quantity" label="Khối lượng vận chuyển (kg) *" />
-          <h3 class="form-section-heading">Điểm giao nhận</h3>
-          <va-input :disabled="transportSaving" v-model="transportForm.fromLocation" label="Điểm đi *" maxlength="500" />
-          <va-input :disabled="transportSaving" v-model="transportForm.toLocation" label="Điểm đến *" maxlength="500" />
-          <va-select :disabled="transportSaving" :model-value="transportForm.recipientOrganizationId" :options="recipients" value-by="id" text-by="name" label="Nhà phân phối nhận hàng *" @update:model-value="chooseRecipient(String($event ?? ''))" />
-          <va-textarea :disabled="transportSaving" v-model="transportForm.note" label="Ghi chú" maxlength="5000" class="wide" />
-          <div class="form-actions">
-            <va-button type="button" preset="secondary" color="secondary" :disabled="transportSaving" @click="transportDismiss.dismiss(closeTransport)">Hủy</va-button>
-            <va-button type="submit" :loading="transportSaving" :disabled="!recipients.length || transportSaving || !transportDataLoaded">Tạo chuyến</va-button>
-          </div>
-        </form>
-      </template>
-      <h3>Lịch sử vận chuyển</h3>
-      <label v-if="transports.length" class="transport-filter">Trạng thái chuyến
-        <select v-model="tripFilter" aria-label="Trạng thái chuyến">
-          <option value="">Tất cả trạng thái</option>
-          <option v-for="(label, status) in transportStatuses" :key="status" :value="status">{{ label }}</option>
-        </select>
-      </label>
-      <va-card v-for="trip in visibleTransports" :key="trip.id" class="trip-card"><va-card-content>
-        <div class="trip-heading"><strong>{{ trip.transport_code }}</strong><span>{{ trip.quantity }} kg</span></div>
-        <p>{{ trip.from_location }} → {{ trip.to_location }} · {{ trip.vehicle || 'Chưa có phương tiện' }} · {{ trip.temperature ?? '—' }} °C</p>
-        <p v-if="trip.recipient_organization_id">Nhà phân phối nhận: {{ recipientName(trip) }}</p>
-        <div v-else-if="canAssignRecipient(trip) && !['DELIVERED', 'REJECTED', 'CANCELLED'].includes(trip.status)" class="recipient-assignment">
-          <va-select v-model="recipientAssignments[trip.id]" :options="recipients" value-by="id" text-by="name" label="Gán nhà phân phối nhận chuyến cũ *" />
-          <va-button size="small" preset="secondary" :loading="transportSaving" :disabled="!recipientAssignments[trip.id] || transportSaving" @click="assignTripRecipient(trip)">Gán nhà phân phối</va-button>
-        </div>
-        <div class="trip-actions">
-          <span>{{ transportStatuses[tripStatus(trip)] }}</span>
-          <va-badge v-if="trip.blockchain" :color="trip.blockchain.status === 'SUCCESS' ? 'success' : trip.blockchain.status === 'FAILED' ? 'danger' : 'warning'" :text="blockchainStatusLabels[trip.blockchain.status] || trip.blockchain.status" />
-        </div>
-        <ReceiptSummary :trip="trip" />
-        <details v-if="trip.events?.length" class="transport-event-history">
-          <summary>Lịch sử xác thực · {{ trip.events.length }} mốc</summary>
-          <ol>
-            <li v-for="event in trip.events" :key="event.id">
-              <strong>{{ transportEventLabels[event.event_type] || event.event_type }}</strong>
-              <small>{{ eventTime(event.occurred_at) }} · {{ blockchainStatusLabels[event.blockchain_status] || event.blockchain_status }}</small>
-              <small v-if="transportEventSummary(event)">{{ transportEventSummary(event) }}</small>
-              <a v-if="transportDeliveryProof(event)" :href="transportDeliveryProof(event)" target="_blank" rel="noopener noreferrer">Xem ảnh bằng chứng giao hàng</a>
-              <code v-if="event.data_hash">Hash dữ liệu: {{ event.data_hash }}</code>
-              <code v-if="event.previous_hash">Hash mốc trước: {{ event.previous_hash }}</code>
-              <code v-if="event.transaction_hash">Giao dịch: {{ event.transaction_hash }}</code>
-              <small v-if="event.last_error && event.blockchain_status === 'FAILED'">{{ event.last_error }}</small>
-            </li>
-          </ol>
-        </details>
-        <p v-else class="legacy-event-note">Chuyến này chưa có timeline sự kiện. Các chuyến được tạo sau khi bật lịch sử blockchain sẽ hiển thị từng mốc tại đây.</p>
-      </va-card-content></va-card>
-      <p v-if="transportDataLoaded && !visibleTransports.length">{{ transports.length ? 'Không có chuyến phù hợp.' : 'Chưa có chuyến vận chuyển cho lô này.' }}</p>
-      <va-button preset="secondary" :disabled="transportSaving" @click="transportDismiss.dismiss(closeTransport)">Đóng</va-button>
+    </template>
+    <LotTransportPanel v-if="transportLot && farmer" ref="transportPanel" :farm-id="farmId" :pond-id="pondId" :batch-id="batch.id" :lot="transportLot" :permissions="permissions" :can-create-transport="canCreateTransport" @back="closeTransport" @busy="transportSaving = $event" />
+    <va-modal v-if="transportLot && !farmer" title="lot-transport-title" :model-value="true" :mobile-fullscreen="false" hide-default-actions
+      overlay-opacity="0.5" :no-dismiss="transportSaving" :before-close="() => transportPanel?.requestBack()">
+      <LotTransportPanel ref="transportPanel" :farm-id="farmId" :pond-id="pondId" :batch-id="batch.id" :lot="transportLot" :permissions="permissions" :can-create-transport="canCreateTransport" @back="closeTransport" @busy="transportSaving = $event" />
     </va-modal>
-    <va-button preset="secondary" :disabled="saving || transportSaving" @click="harvestDismiss.dismiss(closeHarvest)">Đóng</va-button>
+    <va-button v-if="!transportLot || !farmer" preset="secondary" :disabled="saving || transportSaving" @click="harvestDismiss.dismiss(closeHarvest)">Đóng</va-button>
   </va-modal>
 </template>
 
 <style scoped>
+.confirmation-panel { padding: 16px; margin: 16px 0; border: 1px solid var(--app-line); border-radius: var(--app-radius); background: var(--app-surface); }
+.selected-lot, .selected-draft { outline: 2px solid var(--app-primary); outline-offset: 3px; }
 .harvest-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
 .harvest-tabs [aria-pressed="true"] { background: var(--app-primary-soft); color: var(--app-primary-dark); }
 .saved-lot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 16px; border-radius: var(--app-radius); background: var(--app-success-soft); }
@@ -441,9 +317,6 @@ onMounted(load)
 .draft-actions { display: flex; flex-wrap: wrap; align-items: start; gap: var(--app-space-2); }
 .lot-origin { display: grid; gap: 8px; padding-left: 12px; margin: 0 0 10px; border-left: 2px solid var(--app-line); }
 .technical-disclosure a { color: var(--app-primary-dark); text-decoration: underline; }
-.transport-filter { display: grid; max-width: 260px; gap: 6px; }
-.transport-filter select { min-height: 44px; width: 100%; padding: 6px 12px; border: 1px solid var(--app-control-line); border-radius: var(--app-control-radius); background: var(--app-surface); color: var(--app-ink); font: inherit; }
-.trip-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; color: var(--app-primary-dark); }
 
 .lot-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 12px; flex-wrap: wrap; }
 .lot-heading > div { display: grid; gap: 6px; }
@@ -454,17 +327,6 @@ onMounted(load)
 .harvest-form, .lot-list { display: grid; gap: 1rem; margin: 1rem 0; }
 .hash { overflow-wrap: anywhere; }
 .message { margin: 1rem 0; }
-.trip-card { margin: .75rem 0; }
-.recipient-assignment { flex-wrap:wrap; display: flex; align-items: end; gap: .75rem; margin: .6rem 0; }
-.trip-actions { display: flex; gap: .5rem; flex-wrap: wrap; }
-.transport-event-history { margin-top: .8rem; border-top: 1px solid #e8efed; color: #31565a; }
-.transport-event-history summary { padding: .7rem 0 .2rem; color: var(--app-primary); font-size: .8rem; font-weight: 700; cursor: pointer; }
-.transport-event-history ol { display: grid; gap: .6rem; padding-left: 1.2rem; }
-.transport-event-history li { display: grid; gap: .2rem; }
-.transport-event-history small { color: var(--app-muted); font-size: .72rem; }
-.transport-event-history code { overflow-wrap: anywhere; color: var(--app-muted); font-size: .68rem; white-space: normal; }
-.legacy-event-note { color: #7c8d8d; font-size: .75rem; }
-.generated-code-hint { padding: .4rem 0; color: var(--app-muted); font-size: .8rem; }
 .wide { grid-column: 1 / -1; }
 .technical-disclosure { margin: 16px 0; border-top: 1px solid var(--app-line); }
 .technical-disclosure summary { min-height: 44px; padding: 12px 0; cursor: pointer; color: var(--app-primary-dark); font-size: 13px; font-weight: 600; }

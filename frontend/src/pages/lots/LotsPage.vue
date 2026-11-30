@@ -25,6 +25,23 @@ const options = ref<LotOptions>({ farms: [], ponds: [] })
 const loading = ref(false); const optionsLoading = ref(false); const error = ref(''); const optionsError = ref('')
 let version = 0; let active = true
 const pages = computed(() => Math.max(1, result.value?.totalPages ?? 1))
+const farmer = computed(() => auth.user?.role === 'FARMER')
+const returnQuery = computed(() => Object.fromEntries(
+  ['farmId', 'pondId', 'species', 'from', 'to', 'search', 'status', 'page']
+    .flatMap(key => typeof route.query[key] === 'string' && route.query[key] ? [[key, route.query[key]]] : []),
+))
+const appliedFilters = computed(() => {
+  const q = returnQuery.value
+  return [
+    q.search && `Tìm: ${q.search}`,
+    q.status && `Trạng thái: ${lotStatusLabels[q.status] || q.status}`,
+    q.farmId && `Cơ sở: ${options.value.farms.find(f => f.id === q.farmId)?.farm_name || q.farmId}`,
+    q.pondId && `Ao: ${options.value.ponds.find(p => p.id === q.pondId)?.pond_name || q.pondId}`,
+    q.species && `Loài: ${speciesLabel(q.species)}`,
+    q.from && `Từ: ${q.from}`,
+    q.to && `Đến: ${q.to}`,
+  ].filter(Boolean)
+})
 
 async function loadOptions() {
   optionsLoading.value = true; optionsError.value = ''
@@ -57,7 +74,7 @@ onUnmounted(() => { active = false; version++ })
 </script>
 
 <template>
-  <main class="page-container lots-page" :aria-busy="loading">
+  <main class="page-container lots-page" :class="{ 'farmer-lots': farmer }" :aria-busy="loading">
     <PageHeader title="Tìm kiếm lô hàng" description="Tra cứu các lô thu hoạch, nguồn gốc và hồ sơ truy xuất.">
       <template #actions><RouterLink class="text-link" :to="{ name: 'production' }">Thống kê sản lượng →</RouterLink></template>
     </PageHeader>
@@ -66,10 +83,17 @@ onUnmounted(() => { active = false; version++ })
         <label>Từ khóa<input v-model="search" type="search" maxlength="100" placeholder="Mã lô, mã vụ, cơ sở, ao hoặc nguồn giống…" /></label>
         <label>Trạng thái lô<select v-model="status"><option value="">Tất cả trạng thái</option><option v-for="(label, value) in lotStatusLabels" :key="value" :value="value">{{ label }}</option></select></label>
       </div>
-      <ProductionFilters v-model="filters" :options="options" :disabled="optionsLoading" />
+      <details v-if="farmer" class="advanced-filters">
+        <summary>Bộ lọc nâng cao</summary>
+        <ProductionFilters v-model="filters" :options="options" :disabled="optionsLoading" />
+      </details>
+      <ProductionFilters v-else v-model="filters" :options="options" :disabled="optionsLoading" />
       <va-alert v-if="optionsError" color="danger" role="alert">{{ optionsError }} <va-button type="button" preset="secondary" @click="loadOptions">Thử lại</va-button></va-alert>
       <div class="actions"><va-button type="submit" icon="search" :loading="loading">Tìm lô hàng</va-button><va-button type="button" preset="secondary" :disabled="loading" @click="reset">Xóa bộ lọc</va-button></div>
     </form>
+    <div v-if="farmer && appliedFilters.length" class="applied-filters" aria-label="Bộ lọc đang áp dụng">
+      <span>Bộ lọc đang áp dụng:</span><span v-for="chip in appliedFilters" :key="chip" class="filter-chip">{{ chip }}</span>
+    </div>
     <va-alert v-if="error" color="danger" role="alert">{{ error }} <va-button preset="secondary" @click="load">Thử lại</va-button></va-alert>
     <LoadingState v-if="loading" />
     <template v-else-if="result">
@@ -82,10 +106,19 @@ onUnmounted(() => { active = false; version++ })
             <td>{{ lot.farm.name }}<small>{{ lot.pond.name }} · {{ lot.pond.code }}</small></td>
             <td>{{ date(lot.harvestDate) }}</td><td class="numeric">{{ quantity(lot.quantity) }} kg</td>
             <td>{{ lotStatusLabels[lot.status] || lot.status }}<small>{{ !lot.qr ? 'Chưa phát hành QR' : lot.qr.status === 'ACTIVE' ? 'QR công khai' : 'QR đã thu hồi' }}</small></td>
-            <td class="row-actions"><RouterLink :to="{ name: 'lot-report', params: { lotId: lot.id } }">Báo cáo truy xuất</RouterLink><RouterLink v-if="auth.user?.role === 'FARMER'" :to="{ name: 'pond-batches', params: { farmId: lot.farm.id, pondId: lot.pond.id }, query: { harvest: lot.batch.id } }">Mở thu hoạch</RouterLink><RouterLink v-if="lot.qr" :to="{ name: 'trace', params: { traceCode: lot.qr.traceCode } }">Xem QR công khai</RouterLink></td>
+            <td class="row-actions"><RouterLink :to="{ name: 'lot-report', params: { lotId: lot.id }, query: farmer ? returnQuery : {} }">Báo cáo truy xuất</RouterLink><RouterLink v-if="farmer" :to="{ name: 'pond-batches', params: { farmId: lot.farm.id, pondId: lot.pond.id }, query: { harvest: lot.batch.id } }">Mở thu hoạch</RouterLink><RouterLink v-if="lot.qr" :to="{ name: 'trace', params: { traceCode: lot.qr.traceCode } }">Xem QR công khai</RouterLink></td>
           </tr></tbody>
         </table>
       </div>
+      <ul v-if="farmer && result.items.length" class="lot-cards">
+        <li v-for="lot in result.items" :key="lot.id" class="lot-card">
+          <div class="card-heading"><div><strong>{{ lot.lotCode }}</strong><p>{{ lot.batch.code }} · {{ speciesLabel(lot.species) }}</p></div><strong>{{ quantity(lot.quantity) }} kg</strong></div>
+          <p>{{ lot.farm.name }} · {{ lot.pond.name }} ({{ lot.pond.code }})</p>
+          <p>Thu hoạch {{ date(lot.harvestDate) }}</p>
+          <div class="lot-status"><span>{{ lotStatusLabels[lot.status] || lot.status }}</span><span>{{ !lot.qr ? 'Chưa phát hành QR' : lot.qr.status === 'ACTIVE' ? 'QR công khai' : 'QR đã thu hồi' }}</span></div>
+          <div class="card-actions"><RouterLink :to="{ name: 'lot-report', params: { lotId: lot.id }, query: returnQuery }">Báo cáo truy xuất</RouterLink><RouterLink :to="{ name: 'pond-batches', params: { farmId: lot.farm.id, pondId: lot.pond.id }, query: { harvest: lot.batch.id } }">Mở thu hoạch</RouterLink><RouterLink v-if="lot.qr" :to="{ name: 'trace', params: { traceCode: lot.qr.traceCode } }">Xem QR công khai</RouterLink></div>
+        </li>
+      </ul>
       <nav v-if="pages > 1" class="pagination" aria-label="Phân trang lô hàng"><va-button preset="secondary" :disabled="result.page <= 1" @click="changePage(result.page - 1)">← Trước</va-button><span>{{ result.page }} / {{ pages }}</span><va-button preset="secondary" :disabled="result.page >= pages" @click="changePage(result.page + 1)">Sau →</va-button></nav>
     </template>
   </main>
@@ -108,5 +141,24 @@ td:first-child { max-width: 310px; overflow-wrap: anywhere; } td small { display
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .row-actions a { display: block; padding: 5px 0; min-width: 130px; }
 a { color: var(--app-primary-dark); text-decoration: underline; }
+.applied-filters { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; margin: 0 0 1rem; color: var(--app-muted); }
+.filter-chip { padding: .3rem .65rem; border: 1px solid var(--app-line); border-radius: 999px; background: var(--app-surface); overflow-wrap: anywhere; }
+.lot-cards { display: none; padding: 0; margin: 0; list-style: none; }
+.farmer-lots .filter-card, .farmer-lots .table-scroll { background: var(--app-surface); border-color: var(--app-line); border-radius: var(--app-radius); }
+.advanced-filters { border-block: 1px solid var(--app-line); }
+.advanced-filters summary { width: fit-content; min-height: 44px; padding-block: 10px; color: var(--app-primary); cursor: pointer; font-weight: 650; }
+.advanced-filters[open] { padding-bottom: 12px; }
+.lot-status { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.lot-status span { padding: 4px 8px; border-radius: 6px; background: var(--app-primary-soft); color: var(--app-primary); font-size: .8rem; }
+.lot-status span + span { background: var(--app-canvas); color: var(--app-muted); }
+@media (max-width: 700px) {
+  .farmer-lots .table-scroll { display: none; }
+  .lot-cards { display: grid; gap: .75rem; }
+  .lot-card { min-width: 0; overflow-wrap: anywhere; padding: 1rem; border: 1px solid var(--app-line); border-radius: var(--app-radius); background: var(--app-surface); }
+  .lot-card p { margin: .35rem 0; color: var(--app-muted); }
+  .card-heading, .card-actions { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5rem 1rem; }
+  .card-actions { justify-content: flex-start; margin-top: .8rem; }
+  .card-actions a { padding: .5rem 0; }
+}
 @media (max-width: 600px) { .search-row { grid-template-columns: 1fr; } }
 </style>

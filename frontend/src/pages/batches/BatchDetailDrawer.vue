@@ -92,6 +92,11 @@ watch([section, retry], async ([current], _, onCleanup) => {
       <va-button preset="secondary" icon="close" @click="emit('close')">Đóng</va-button>
     </header>
 
+    <div class="drawer-summary" aria-label="Tóm tắt vụ nuôi">
+      <div><span>Ngày thả giống</span><strong>{{ day(batch.stocking_date) }}</strong></div>
+      <div><span>Số lượng giống</span><strong>{{ number.format(batch.seed_quantity) }}</strong></div>
+      <div><span>Dự kiến thu hoạch</span><strong>{{ day(batch.expected_harvest_date) }}</strong></div>
+    </div>
     <div class="drawer-actions">
       <va-button v-if="canCreateLog" :to="{ name: 'farming-logs', params, query: { create: 'log' } }" icon="edit_document">Ghi nhật ký</va-button>
       <va-button preset="secondary" icon="agriculture" @click="emit('harvest')">Thu hoạch &amp; Lô</va-button>
@@ -194,6 +199,11 @@ watch([section, retry], async ([current], _, onCleanup) => {
 </template>
 
 <style scoped>
+.drawer-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 12px 20px; background: var(--app-surface); }
+.drawer-summary > div { display: grid; gap: 4px; min-width: 0; padding: 10px; border: 1px solid var(--app-line); border-radius: 8px; overflow-wrap: anywhere; }
+.drawer-summary span { color: var(--app-muted); font-size: .78rem; }.drawer-summary strong { color: var(--app-ink); font-size: .9rem; }
+@media (max-width: 600px) { .drawer-summary { padding-inline: 14px; }.drawer-summary > div { padding: 8px; } }
+
 .batch-drawer { position: fixed; inset: 0 0 0 auto; margin: 0; padding: 0; width: min(100%, 680px); max-width: none; height: 100dvh; max-height: none; border: 0; color: var(--app-ink); background: var(--app-canvas); }
 .batch-drawer[open] { display: flex; flex-direction: column; }
 .batch-drawer::backdrop { background: rgb(7 28 36 / 45%); }

@@ -66,6 +66,7 @@ function closeHarvest() {
   const query = { ...route.query }
   delete query.harvest
   delete query.view
+  delete query.draftId
   void router.replace({ query })
 }
 
@@ -263,7 +264,12 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
       {{ error }} <va-button preset="secondary" size="small" @click="loadContext()">Thử lại</va-button>
     </va-alert>
 
-    <CollectionToolbar v-model:query="query" v-model:status="filterStatus" v-model:page="listPage"
+    <div v-if="farmer && !loading && !error" class="batch-summary" aria-label="Tóm tắt vụ nuôi đã tải">
+      <div><span>Tất cả vụ nuôi</span><strong>{{ items.length }}</strong></div>
+      <div><span>Đang nuôi</span><strong>{{ items.filter(item => item.status === 'GROWING').length }}</strong></div>
+      <div><span>Sẵn sàng thu hoạch</span><strong>{{ items.filter(item => item.status === 'READY_FOR_HARVEST').length }}</strong></div>
+    </div>
+    <CollectionToolbar :board="farmer" v-model:query="query" v-model:status="filterStatus" v-model:page="listPage"
       class="batch-toolbar" :statuses="statusOptions" :total="filteredItems.length" :page-size="listPageSize"
       :loading="loading" :extra-filters-active="Boolean(filterSpecies)"
       :search-placeholder="farmer ? 'Mã vụ hoặc loại thủy sản…' : undefined"
@@ -276,8 +282,6 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
           </select>
         </label>
       </template>
-    </CollectionToolbar>
-
     <div v-if="loading && farmer" class="batch-rows" role="status">
       <span class="sr-only">Đang tải vụ nuôi</span>
       <div v-for="index in 3" :key="index" class="batch-row batch-skeleton" aria-hidden="true"><span /><span /><span /></div>
@@ -380,6 +384,8 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
       </div>
     </template>
 
+    </CollectionToolbar>
+
     <BatchDetailDrawer v-if="detailBatch" :key="detailBatch.id" :batch="detailBatch"
       :farm-id="farmId" :pond-id="pondId" :pond="pond" :initial-section="detailSection"
       :badge-color="statusColors[detailBatch.status] ?? 'primary'"
@@ -391,7 +397,7 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
       :permissions="permissions" :initial-section="route.query.view === 'lots' ? 'lots' : 'harvest'" @close="closeHarvest" @updated="updateHarvestBatch" />
 
     <!-- Modal Form -->
-    <va-modal title="batch-form-title" :model-value="showForm" @update:model-value="(open: boolean) => { if (!open) close() }" :mobile-fullscreen="false" :before-close="formDismiss" close-button aria-close-label="Đóng biểu mẫu" :no-dismiss="saving" hide-default-actions overlay-opacity="0.5">
+    <va-modal title="batch-form-title" :model-value="showForm" @update:model-value="(open: boolean) => { if (!open) close() }" :mobile-fullscreen="farmer" :before-close="formDismiss" close-button aria-close-label="Đóng biểu mẫu" :no-dismiss="saving" hide-default-actions overlay-opacity="0.5">
       <template #header>
         <h2 id="batch-form-title" class="modal-title">{{ editingId ? 'Đính chính vụ nuôi' : 'Tạo vụ nuôi mới' }}</h2>
       </template>
@@ -469,11 +475,16 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
 </template>
 
 <style scoped>
+.batch-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+.batch-summary > div { display: grid; gap: 6px; min-width: 0; padding: 14px 16px; border: 1px solid var(--app-line); border-radius: var(--app-radius); background: var(--app-surface); }
+.batch-summary span { color: var(--app-muted); font-size: .82rem; }.batch-summary strong { color: var(--app-ink); font-size: 1.25rem; }
+@media (max-width: 600px) { .batch-summary { gap: 8px; }.batch-summary > div { padding: 10px; }.batch-summary span { font-size: .75rem; } }
+
 .farmer-batches .batch-toolbar { margin-bottom: 14px; }
 .farmer-batches .species-filter { flex: 1; display: grid; gap: 8px; min-width: 150px; font-size: 12px; font-weight: 500; }
 .species-filter select { width: 100%; min-height: 44px; border: 1px solid var(--app-control-line); border-radius: var(--app-control-radius); background: var(--app-surface); color: var(--app-ink); padding: 8px 12px; font: inherit; font-size: 1rem; }
-.batch-rows { display: grid; gap: 10px; list-style: none; margin: 0; padding: 0; }
-.batch-row { display: grid; min-height: 104px; box-sizing: border-box; grid-template-columns: minmax(150px, 1fr) minmax(240px, 1.5fr) auto; align-items: center; gap: 16px; padding: 14px 16px; border: 1px solid var(--app-line); border-radius: var(--app-radius); background: var(--app-surface); overflow-wrap: anywhere; }
+.batch-rows { display: grid; list-style: none; margin: 0; padding: 0; }
+.batch-row { display: grid; min-height: 104px; box-sizing: border-box; grid-template-columns: minmax(150px, 1fr) minmax(240px, 1.5fr) auto; align-items: center; gap: 16px; padding: 14px 16px; border-top: 1px solid var(--app-line); overflow-wrap: anywhere; }
 .batch-row:hover, .batch-row:focus-within { border-color: var(--app-control-line); }
 .batch-identity { display: flex; min-width: 0; gap: 10px; align-items: center; }
 .species-icon { display: grid; place-items: center; width: 40px; height: 40px; flex: 0 0 40px; border-radius: var(--app-control-radius); background: var(--app-primary-soft); color: var(--app-primary-dark); }

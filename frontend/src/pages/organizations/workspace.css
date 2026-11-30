@@ -1,26 +1,6 @@
-.workspace-header, .workspace-stat {
-  border: 1px solid var(--app-line);
-  border-radius: var(--app-radius);
-  box-shadow: var(--app-shadow);
-}
-.workspace-header {
-  display: flex; gap: var(--app-space-4); flex-wrap: wrap; align-items: flex-start;
-  padding: clamp(16px, 3vw, 28px);
-  background: var(--app-primary-soft);
-}
+/* The identity style also applies to the existing workspace sidebar. */
 .workspace-identity { flex: 1 1 260px; min-width: 0; }
-.workspace-identity h1 { margin: 0 0 6px; font-size: var(--app-text-title); overflow-wrap: anywhere; }
-.workspace-icon {
-  display: inline-grid; place-items: center; width: 42px; height: 42px; flex: 0 0 auto;
-  border-radius: var(--app-control-radius); background: var(--app-primary-soft); color: var(--app-primary-dark);
-}
-.workspace-header > .workspace-icon { width: 52px; height: 52px; background: var(--app-surface); }
-.workspace-badge {
-  display: inline-flex; padding: 2px 8px; border-radius: var(--app-pill-radius);
-  color: var(--app-warning); background: var(--app-warning-soft); font-size: var(--app-text-sm);
-}
-.workspace-badge-neutral { color: var(--app-muted); background: var(--app-canvas); }
-.workspace-badge-active { color: var(--app-success); background: var(--app-success-soft); }
+
 .workspace-nav {
   display: flex; gap: 14px; overflow-x: auto; border-bottom: 1px solid var(--app-line);
   margin-bottom: var(--app-space-4); scrollbar-width: thin;
@@ -31,20 +11,7 @@
   color: var(--app-muted); text-decoration: none;
 }
 .workspace-nav a[aria-current="page"] { color: var(--app-primary-dark); border-color: var(--app-primary); font-weight: 650; }
-.workspace-stats, .workspace-columns { display: grid; gap: var(--app-space-4); }
-.workspace-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.workspace-columns { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); align-items: stretch; }
-.workspace-stat {
-  display: grid; gap: 7px; padding: clamp(12px, 2vw, 19px);
-  background: var(--app-surface); color: var(--app-ink); text-decoration: none;
-}
-.workspace-stat-value { font-size: clamp(24px, 3vw, 34px); font-weight: 700; line-height: 1.2; }
 .workspace-body > .org-page { padding: 0; width: 100%; max-width: none; }
-@media (max-width: 1040px) {
-  .workspace-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .workspace-columns { grid-template-columns: minmax(0, 1fr); }
-}
 @media (max-width: 520px) {
-  .workspace-header > .workspace-icon { width: 40px; height: 40px; }
   .workspace-identity { flex-basis: calc(100% - 56px); }
 }

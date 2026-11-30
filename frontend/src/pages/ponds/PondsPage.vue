@@ -30,6 +30,12 @@ const farmName = ref('')
 const canManageFarm = ref(false)
 let contextVersion = 0
 
+function chooseRecordAction(event: Event, action?: () => void) {
+  const menu = (event.currentTarget as HTMLElement).closest('details')
+  if (menu) { menu.open = false; menu.querySelector('summary')?.focus() }
+  action?.()
+}
+
 const showForm = ref(false)
 const editingId = ref<string | null>(null)
 const formError = ref('')
@@ -179,7 +185,7 @@ onUnmounted(() => { ++contextVersion })
 <template>
   <main class="ponds-page" :class="{ 'farmer-ponds': farmer }" :aria-busy="loading">
 
-    <PageHeader title="Ao nuôi" :context="farmName">
+    <PageHeader title="Ao nuôi" :context="farmName" description="Theo dõi các ao và mở vụ nuôi tại cơ sở này.">
       <template #actions>
         <VaButton v-if="canManageFarm && organizations.abilities.staff" preset="secondary" icon="groups"
           :to="{ name: 'org-staff', params: { orgId: organizations.activeId }, query: { farm: farmId } }">Nhân viên tại cơ sở</VaButton>
@@ -195,7 +201,7 @@ onUnmounted(() => { ++contextVersion })
       {{ error }} <va-button preset="secondary" size="small" @click="loadContext()">Thử lại</va-button>
     </va-alert>
 
-    <CollectionToolbar v-model:query="query" v-model:status="filterStatus" v-model:page="listPage" :statuses="statuses" search-placeholder="Mã ao hoặc tên ao…"  :total="filteredItems.length" :page-size="listPageSize" :loading="loading" label="ao trong danh sách đã tải" />
+    <CollectionToolbar :board="farmer" v-model:query="query" v-model:status="filterStatus" v-model:page="listPage" :statuses="statuses" search-placeholder="Mã ao hoặc tên ao…"  :total="filteredItems.length" :page-size="listPageSize" :loading="loading" label="ao trong danh sách đã tải">
     <LoadingState v-if="loading" />
     <va-inner-loading v-else :loading="false">
       <!-- Empty State -->
@@ -204,7 +210,29 @@ onUnmounted(() => { ++contextVersion })
       </EmptyState>
       <EmptyState v-else-if="!loading && !error && !filteredItems.length" title="Không có ao phù hợp" description="Thử đổi từ khóa hoặc trạng thái." />
 
-      <!-- Grid Layout -->
+      <ul v-else-if="farmer" class="pond-records" aria-label="Danh sách ao nuôi">
+        <li v-for="pond in visibleItems" :key="pond.id" class="pond-record">
+          <div class="record-name"><span class="record-icon"><va-icon name="water" aria-hidden="true" /></span>
+            <div><h2>{{ pond.pond_name }}</h2><p>{{ pond.pond_code }}</p></div>
+          </div>
+          <dl class="record-facts">
+            <div><dt>Trạng thái</dt><dd><va-badge :color="statusColors[pond.status]" :text="statusLabels[pond.status]" /></dd></div>
+            <div><dt>Diện tích</dt><dd>{{ pond.area === null ? '—' : `${pond.area} ha` }}</dd></div>
+            <div><dt>Điều kiện ao</dt><dd>{{ pond.water_type || 'Chưa cập nhật' }}<span v-if="pond.depth !== null"> · {{ pond.depth }} m</span></dd></div>
+          </dl>
+          <div class="record-actions">
+            <va-button preset="secondary" :to="{ name: 'pond-detail', params: { farmId, pondId: pond.id } }">Chi tiết</va-button>
+            <va-button :to="{ name: 'pond-batches', params: { farmId, pondId: pond.id } }">Xem vụ nuôi</va-button>
+            <details v-if="pond.permissions?.includes('MANAGE')" class="record-menu" @keydown.esc.stop="chooseRecordAction($event)">
+              <summary :aria-label="`Thao tác với ao ${pond.pond_name}`"><va-icon name="more_horiz" aria-hidden="true" /></summary>
+              <div><button type="button" @click="chooseRecordAction($event, () => openEdit(pond))">Chỉnh sửa</button>
+                <RouterLink v-if="organizations.abilities.staff" :to="{ name: 'org-staff', params: { orgId: organizations.activeId }, query: { farm: farmId, pond: pond.id } }">Cấp quyền tại ao</RouterLink>
+                <button v-if="canManageFarm" type="button" @click="chooseRecordAction($event, () => remove(pond))">Xóa ao</button></div>
+            </details>
+          </div>
+        </li>
+      </ul>
+      <!-- Shared role layout -->
       <div v-else class="pond-grid">
         <va-card v-for="pond in visibleItems" :key="pond.id" class="pond-card hover-elevation">
           <va-card-content>
@@ -254,9 +282,10 @@ onUnmounted(() => { ++contextVersion })
         </va-card>
       </div>
     </va-inner-loading>
+    </CollectionToolbar>
 
     <!-- Modal Form -->
-    <va-modal title="pond-form-title" :model-value="showForm" @update:model-value="(open: boolean) => { if (!open) close() }" :mobile-fullscreen="false" :before-close="formDismiss" close-button aria-close-label="Đóng biểu mẫu" :no-dismiss="saving" hide-default-actions overlay-opacity="0.5">
+    <va-modal title="pond-form-title" :model-value="showForm" @update:model-value="(open: boolean) => { if (!open) close() }" :mobile-fullscreen="farmer" :before-close="formDismiss" close-button aria-close-label="Đóng biểu mẫu" :no-dismiss="saving" hide-default-actions overlay-opacity="0.5">
       <template #header>
         <h2 id="pond-form-title" class="modal-title">{{ editingId ? 'Cập nhật ao nuôi' : 'Tạo ao nuôi mới' }}</h2>
       </template>
@@ -295,6 +324,17 @@ onUnmounted(() => { ++contextVersion })
 </template>
 
 <style scoped>
+.pond-records { display: grid; padding: 0; margin: 0; list-style: none; }
+.pond-record { display: grid; grid-template-columns: minmax(160px, 1.2fr) minmax(280px, 1.5fr) auto; align-items: center; gap: 20px; padding: 16px; border-top: 1px solid var(--app-line); overflow-wrap: anywhere; }
+.record-name { display: flex; min-width: 0; gap: 12px; align-items: center; }.record-icon { flex: 0 0 42px; height: 42px; display: grid; place-items: center; border-radius: 10px; background: var(--app-primary-soft); color: var(--app-primary); }
+.record-name h2 { margin: 0; font-size: 1rem; }.record-name p { margin: 4px 0 0; color: var(--app-muted); font-size: .875rem; }
+.record-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0; }.record-facts dt { color: var(--app-muted); font-size: .78rem; }.record-facts dd { margin: 5px 0 0; font-weight: 600; }
+.record-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }.record-actions :deep(.va-button) { min-height: 44px; }
+.record-menu { position: relative; }.record-menu summary { display: grid; place-items: center; width: 44px; height: 44px; border: 1px solid var(--app-line); border-radius: 8px; cursor: pointer; }.record-menu summary::-webkit-details-marker { display: none; }
+.record-menu > div { position: absolute; right: 0; z-index: 3; min-width: 160px; padding: 4px; border: 1px solid var(--app-line); border-radius: 8px; background: var(--app-surface); box-shadow: 0 6px 18px rgb(0 0 0 / 12%); }.record-menu button, .record-menu a { display: block; width: 100%; min-height: 44px; padding: 10px; border: 0; background: transparent; color: var(--app-ink); font: inherit; text-align: left; text-decoration: none; cursor: pointer; }.record-menu button:hover, .record-menu a:hover { background: var(--app-primary-soft); }
+@media (max-width: 1100px) { .pond-record { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); }.record-actions { grid-column: 1 / -1; } }
+@media (max-width: 600px) { .pond-record { grid-template-columns: minmax(0, 1fr); gap: 14px; }.record-actions { grid-column: auto; }.record-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
 .workspace-content .farmer-ponds .pond-grid { gap: 14px; }
 .workspace-content .farmer-ponds .pond-card > .va-card__content { padding: 18px; }
 .workspace-content .farmer-ponds .card-actions { padding: 10px 14px; }

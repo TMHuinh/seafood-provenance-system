@@ -11,6 +11,7 @@ const transpile = code => ts.transpileModule(code, { compilerOptions: {
 } }).outputText
 const typesUrl = moduleUrl(transpile(await readFile(new URL('../src/types/index.ts', import.meta.url), 'utf8')))
 const stub = moduleUrl('export default { render() {} }')
+const collection = moduleUrl('export default { setup(_, { slots }) { return () => slots.default?.() } }')
 const harvestModal = moduleUrl(`import { h } from '${import.meta.resolve('vue')}';
   export default { props: ['batch'], render() { return h('section', { 'data-harvest-batch': this.batch.id }) } }`)
 const wrappers = moduleUrl(`
@@ -39,6 +40,7 @@ const source = await readFile(new URL('../src/pages/batches/PondBatchesPage.vue'
 const compiled = compileScript(parse(source).descriptor, { id: 'batch-correction', inlineTemplate: true })
 const js = transpile(compiled.content).replace(/from (['"])([^'"]+)\1/g, (_, _quote, specifier) => {
   const resolved = specifier === './HarvestModal.vue' ? harvestModal
+    : specifier.endsWith('/CollectionToolbar.vue') ? collection
     : specifier.endsWith('.vue') ? stub
     : specifier === '../../types' ? typesUrl
     : specifier === 'vuestic-ui' ? wrappers

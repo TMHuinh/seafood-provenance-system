@@ -13,6 +13,7 @@ const imports = {
   'vue': vueUrl,
   'vue-router': moduleUrl('export const useRoute = () => globalThis.reportRoute; export const useRouter = () => ({ resolve: ({path}) => ({href:path}) });'),
   '../../api/client': moduleUrl('export const api = { get: (...args) => globalThis.reportApi(...args) };'),
+  '../../stores/auth.store': moduleUrl('export const useAuthStore = () => ({ user: globalThis.reportUser });'),
   './lot-utils': moduleUrl(transpile(utilSource)),
   '../../components/LoadingState.vue': moduleUrl(`import {h} from ${JSON.stringify(vueUrl)}; export default () => h('p', 'Đang tải…');`),
   '../../components/LotPackagingDetails.vue': moduleUrl(`import {h} from ${JSON.stringify(vueUrl)}; export default { props: ['items'], render() { return h('p', this.items.map(item => item.inspectionResult).join(', ')); } };`),
@@ -60,10 +61,10 @@ function mount(api, publicReport = false) {
   globalThis.window = { location: { origin: 'https://example.test' }, print: () => prints++ }
   globalThis.reportApi = api
   const path = publicReport ? '/trace/code/report' : '/lots/lot-a/report'
-  const route = reactive({ name: publicReport ? 'trace-report' : 'lot-report', path, fullPath: path, params: publicReport ? { traceCode: 'code' } : { lotId: 'lot-a' } })
+  const route = reactive({ name: publicReport ? 'trace-report' : 'lot-report', path, fullPath: path, query: {}, params: publicReport ? { traceCode: 'code' } : { lotId: 'lot-a' } })
   globalThis.reportRoute = route
   const root = node('root'), app = renderer.createApp(Report)
-  app.component('RouterLink', { setup(_, {slots}) { return () => h('a', slots.default?.()) } })
+  app.component('RouterLink', { props: ['to'], setup(props, {slots}) { return () => h('a', { to: props.to }, slots.default?.()) } })
   app.mount(root)
   return { root, route, prints: () => prints, close() { app.unmount(); assert.equal(document.title, 'Trang ban đầu'); assert.equal(document.body.dataset.reportPrint, undefined); globalThis.document = previousDocument; globalThis.window = previousWindow } }
 }
@@ -85,6 +86,22 @@ test('private report renders origin, histories and honest unavailable proof; pri
     printButton(view.root).props.onClick()
     assert.equal(view.prints(), 1)
   } finally { view.close() }
+})
+test('farmer report restores allowed filters and section navigation does not reload data', async () => {
+  globalThis.reportUser = { role: 'FARMER' }
+  const calls = [], view = mount(async (...args) => { calls.push(args); return fixture() })
+  try {
+    view.route.query = { search: 'tôm', farmId: 'farm-a', page: '2', status: 'CREATED', extra: 'ignored' }
+    await settle()
+    const back = nodes(view.root).find(item => item.type === 'a' && text(item).includes('Danh sách lô hàng'))
+    assert.deepEqual(back.props.to.query, { farmId: 'farm-a', search: 'tôm', status: 'CREATED', page: '2' })
+    assert.ok(nodes(view.root).some(item => item.type === 'nav' && item.props.class === 'report-sections no-print'))
+    assert.match(text(view.root), /Báo cáo kết quả truy xuất/)
+    assert.match(text(view.root), /Đính chính nguồn giống/)
+    view.route.fullPath += '#report-logs'
+    await settle()
+    assert.equal(calls.length, 1)
+  } finally { view.close(); globalThis.reportUser = undefined }
 })
 test('public report requests without login and never includes private history', async () => {
   const response = fixture()

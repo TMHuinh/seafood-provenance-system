@@ -6,6 +6,7 @@ import LoadingState from '../../components/LoadingState.vue'
 import DecimalField from '../../components/DecimalField.vue'
 import PageHeader from '../../components/PageHeader.vue'
 import EmptyState from '../../components/EmptyState.vue'
+import FarmingDialog from '../../components/farming/FarmingDialog.vue'
 import { computed, reactive, ref, watch, onUnmounted, nextTick } from 'vue'
 import CollectionToolbar from '../../components/CollectionToolbar.vue'
 import { storeToRefs } from 'pinia'
@@ -39,6 +40,9 @@ const canEditLog = (log: FarmingLog) => canEditFarmingLog(log.lifecycle_status, 
 })
 let contextVersion = 0; let historyVersion = 0; let verifyVersion = 0
 const showForm = ref(false); const formError = ref(''); const success = ref('')
+const formConflict = ref(false); const conflictReloading = ref(false); const reloadedLog = ref<FarmingLog | null>(null)
+const confirmTarget = ref<FarmingLog | null>(null)
+const confirmError = ref('')
 const imageUploading = ref(false); const imageError = ref('')
 const editingId = ref<string | null>(null)
 const editingMode = ref<'DRAFT' | 'CORRECTION'>('DRAFT'); const historyResult = ref<FarmingLogHistoryResponse | null>(null)
@@ -158,7 +162,7 @@ function toDatetimeLocal(value: string | Date | null | undefined) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
-function reset() { Object.assign(form, { logType: 'FEEDING', logDate: '', feedType: '', feedAmount: '', temperature: '', salinity: '', ph: '', dissolvedOxygen: '', medicineName: '', dose: '', mortalityCount: '', cause: '', description: '', imageUrl: '', correctionReason: '' }); formError.value = ''; imageError.value = ''; imageUploading.value = false }
+function reset() { formConflict.value = false; reloadedLog.value = null; Object.assign(form, { logType: 'FEEDING', logDate: '', feedType: '', feedAmount: '', temperature: '', salinity: '', ph: '', dissolvedOxygen: '', medicineName: '', dose: '', mortalityCount: '', cause: '', description: '', imageUrl: '', correctionReason: '' }); formError.value = ''; imageError.value = ''; imageUploading.value = false }
 
 async function uploadImage(event: Event) {
   const input = event.target as HTMLInputElement
@@ -215,7 +219,7 @@ function openEdit(log: FarmingLog) {
   })
   showForm.value = true
 }
-const formDismiss = draftDismiss(() => form, () => saving.value || imageUploading.value, showForm).dismiss
+const formDismiss = draftDismiss(() => form, () => saving.value || imageUploading.value || conflictReloading.value, showForm).dismiss
 function close() { showForm.value = false; editingId.value = null; editingMode.value = 'DRAFT'; reset() }
 
 function buildDetails(): Record<string, unknown> {
@@ -237,7 +241,7 @@ function validate(): string {
 }
 
 async function submit() {
-  if (saving.value || loading.value || imageUploading.value) return
+  if (saving.value || loading.value || imageUploading.value || formConflict.value) return
   const editing = items.value.find(item => item.id === editingId.value)
   if (editingId.value ? !editing || !canEditLog(editing) : !canCreateLog.value) return
   const version = contextVersion
@@ -274,20 +278,58 @@ async function submit() {
       success.value = 'Đã lưu bản nháp'
     }
     close()
-  } catch { if (version === contextVersion) formError.value = logStore.error }
+  } catch (cause) { if (version === contextVersion) {
+    formError.value = logStore.error
+    if (farmer.value && editingId.value && cause instanceof ApiError && cause.status === 409) formConflict.value = true
+  } }
+}
+async function reloadLogForConflict() {
+  if (conflictReloading.value || !editingId.value) return
+  const version = contextVersion; const id = editingId.value
+  conflictReloading.value = true
+  await logStore.load(batchId.value)
+  if (version === contextVersion) {
+    const current = items.value.find(item => item.id === id)
+    if (logStore.error) formError.value = logStore.error
+    else if (!current || !canEditLog(current)) formError.value = 'Nhật ký không còn có thể chỉnh sửa trong phạm vi hiện tại. Bản nhập vẫn được giữ để bạn sao chép.'
+    else {
+      reloadedLog.value = current
+      editingMode.value = current.lifecycle_status === 'CONFIRMED' ? 'CORRECTION' : 'DRAFT'
+      formConflict.value = false
+      formError.value = 'Đã tải phiên bản hiện hành. Hãy so sánh trước khi lưu bản nhập của bạn.'
+    }
+    conflictReloading.value = false
+  }
+}
+
+function requestLogConfirmation(log: FarmingLog) {
+  if (!canConfirmLog.value || log.lifecycle_status !== 'DRAFT' || saving.value || loading.value) return
+  if (!farmer.value) {
+    void confirmLog(log)
+    return
+  }
+  confirmError.value = ''
+  confirmTarget.value = log
 }
 
 async function confirmLog(log: FarmingLog) {
   if (!canConfirmLog.value || log.lifecycle_status !== 'DRAFT' || saving.value || loading.value) return
   const version = contextVersion
+  confirmError.value = ''
   try {
     await logStore.confirm(log.id)
     if (version === contextVersion) {
+      confirmTarget.value = null
       verifiedStatus.value = {}
       success.value = 'Đã xác nhận nhật ký. Bằng chứng Blockchain được xử lý riêng và tự thử lại khi cần.'
     }
   }
-  catch { if (version === contextVersion) error.value = logStore.error }
+  catch {
+    if (version === contextVersion) {
+      if (confirmTarget.value) confirmError.value = logStore.error
+      else error.value = logStore.error
+    }
+  }
 }
 const showRevoke = ref(false)
 const revokeTarget = ref('')
@@ -339,6 +381,8 @@ async function loadContext() {
   showForm.value = false; editingId.value = null; editingMode.value = 'DRAFT'; reset()
   closeDetail()
   showRevoke.value = false
+  confirmTarget.value = null
+  conflictReloading.value = false
   query.value = ''; filterStatus.value = ''; filterType.value = ''; fromDate.value = ''; toDate.value = ''; listPage.value = 1
   farmName.value = ''; pondName.value = ''; batchInfo.value = null; historyResult.value = null; verifyResults.value = null; verifiedStatus.value = {}; verifyError.value = ''; error.value = ''; success.value = ''
   permissions.value = []
@@ -376,6 +420,15 @@ watch([() => route.query.create, batchInfo, loading, canCreateLog], ([create, ba
   if (mayCreate) openCreate()
   const { create: requested, ...query } = route.query
   if (requested) void router.replace({ query })
+})
+
+watch([() => route.query.logId, batchInfo, loading], ([requested, batch, pending]) => {
+  if (typeof requested !== 'string' || !batch || pending || error.value) return
+  const log = items.value.find(item => item.id === requested)
+  if (log) void openDetail(log)
+  else success.value = 'Không tìm thấy nhật ký trong vụ nuôi này.'
+  const { logId: _requested, ...query } = route.query
+  void router.replace({ query })
 })
 
 // Helpers màu sắc
@@ -418,13 +471,13 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
       Có {{ invalidLogs.length }} nhật ký cần kiểm tra.
       <ul>
         <li v-for="log in invalidLogs" :key="log.id">
-          <button type="button" @click="selectedId = log.id">{{ FARMING_LOG_TYPE_LABELS[log.log_type] }} · {{ formatDateTime(log.log_date) }}</button>
+          <button type="button" @click="openDetail(log)">{{ FARMING_LOG_TYPE_LABELS[log.log_type] }} · {{ formatDateTime(log.log_date) }}</button>
           {{ log.validation_issue }}
         </li>
       </ul>
     </va-alert>
 
-    <CollectionToolbar v-model:query="query" v-model:status="filterStatus" v-model:page="listPage"
+    <CollectionToolbar :board="farmer" v-model:query="query" v-model:status="filterStatus" v-model:page="listPage"
       :statuses="filterOptions" search-placeholder="Loại nhật ký hoặc nội dung…" :total="filteredLogs.length"
       :page-size="listPageSize" :loading="loading" label="nhật ký"
       :extra-filters-active="Boolean(filterType || fromDate || toDate)"
@@ -445,8 +498,6 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
           </div>
         </fieldset>
       </template>
-    </CollectionToolbar>
-
     <LoadingState v-if="loading" />
     <EmptyState v-else-if="!error && !items.length" title="Chưa có nhật ký nuôi" :description="canCreateLog ? 'Hãy ghi lại hoạt động đầu tiên cho vụ nuôi này.' : undefined" icon="edit_document">
       <va-button v-if="canCreateLog" icon="add" @click="openCreate">Ghi nhật ký</va-button>
@@ -459,7 +510,9 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
           <tr><th scope="col">Ngày ghi nhận</th><th scope="col">Loại nhật ký</th><th scope="col">Nội dung</th><th scope="col">Hình ảnh</th><th scope="col">Trạng thái</th><th scope="col">Thao tác</th></tr>
         </thead>
         <tbody role="rowgroup">
-          <tr v-for="log in visibleLogs" :key="log.id" role="row">
+          <template v-for="(log, index) in visibleLogs" :key="log.id">
+          <tr v-if="farmer && (index === 0 || logDay.format(new Date(log.log_date)) !== logDay.format(new Date(visibleLogs[index - 1]!.log_date)))" class="log-day-row"><th colspan="6" scope="colgroup">{{ new Date(log.log_date).toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', dateStyle: 'full' }) }}</th></tr>
+          <tr role="row">
             <td class="record-time" role="cell"><time :datetime="log.log_date">{{ formatDateTime(log.log_date) }}</time></td>
             <td class="record-type" role="cell"><strong>{{ FARMING_LOG_TYPE_LABELS[log.log_type] }}</strong></td>
             <td class="record-content" role="cell"><span :title="logSummary(log)">{{ logSummary(log) || '—' }}</span></td>
@@ -474,7 +527,7 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
                   <div class="log-menu-panel">
                     <template v-if="log.lifecycle_status === 'DRAFT'">
                       <button v-if="canEditLog(log)" type="button" :disabled="saving" @click="runAction($event, () => openEdit(log))">Chỉnh sửa</button>
-                      <button v-if="canConfirmLog" type="button" :disabled="saving" @click="runAction($event, () => confirmLog(log))">Xác nhận</button>
+                      <button v-if="canConfirmLog" type="button" :disabled="saving" @click="runAction($event, () => requestLogConfirmation(log))">Xác nhận</button>
                     </template>
                     <template v-if="log.lifecycle_status === 'CONFIRMED'">
                       <button v-if="canEditLog(log)" type="button" :disabled="saving" @click="runAction($event, () => openEdit(log))">Đính chính</button>
@@ -486,9 +539,12 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
               </div>
             </td>
           </tr>
+          </template>
         </tbody>
       </table>
     </div>
+
+    </CollectionToolbar>
 
     <dialog ref="detailDialog" class="log-drawer" aria-labelledby="log-detail-title" @cancel.prevent="closeDetail" @click="dismissOnBackdrop($event, closeDetail)">
       <template v-if="selectedLog">
@@ -535,12 +591,25 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
         </div>
         <footer class="log-drawer-actions">
           <va-button v-if="canEditLog(selectedLog)" :disabled="saving" @click="actOnDetail(openEdit)">{{ selectedLog.lifecycle_status === 'DRAFT' ? 'Chỉnh sửa' : 'Đính chính' }}</va-button>
-          <va-button v-if="canConfirmLog && selectedLog.lifecycle_status === 'DRAFT'" preset="secondary" color="success" :disabled="saving" @click="actOnDetail(confirmLog)">Xác nhận</va-button>
+          <va-button v-if="canConfirmLog && selectedLog.lifecycle_status === 'DRAFT'" preset="secondary" color="success" :disabled="saving" @click="actOnDetail(requestLogConfirmation)">Xác nhận</va-button>
           <va-button v-if="selectedLog.current_version_id" preset="secondary" icon="history" @click="actOnDetail(showHistory)">Lịch sử</va-button>
           <va-button v-if="canRevokeLog && selectedLog.lifecycle_status === 'CONFIRMED'" preset="secondary" color="danger" :disabled="saving" @click="actOnDetail(openRevoke)">Thu hồi</va-button>
         </footer>
       </template>
     </dialog>
+
+    <FarmingDialog v-if="farmer" :model-value="Boolean(confirmTarget)" title="Xác nhận nhật ký" :busy="saving"
+      @update:model-value="open => { if (!open) confirmTarget = null }">
+      <VaAlert v-if="confirmError" color="danger" role="alert">{{ confirmError }}</VaAlert>
+      <template v-if="confirmTarget">
+        <p><strong>{{ FARMING_LOG_TYPE_LABELS[confirmTarget.log_type] }}</strong> · {{ formatDateTime(confirmTarget.log_date) }}</p>
+        <p>Nhật ký này sẽ được ghi nhận là đã xác nhận. Bằng chứng Blockchain được xử lý riêng.</p>
+      </template>
+      <template #actions>
+        <VaButton preset="secondary" :disabled="saving" autofocus @click="confirmTarget = null">Quay lại</VaButton>
+        <VaButton :loading="saving" :disabled="saving || !confirmTarget" @click="confirmTarget && confirmLog(confirmTarget)">Xác nhận nhật ký</VaButton>
+      </template>
+    </FarmingDialog>
 
     <va-modal v-model="showRevoke" title="revoke-log-title" no-outside-dismiss no-esc-dismiss size="small" overlay-opacity="0.5" hide-default-actions :no-dismiss="saving">
       <template #header><h2 id="revoke-log-title">Thu hồi nhật ký</h2></template>
@@ -555,7 +624,7 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
     </va-modal>
 
     <!-- Modal: Ghi Nhật Ký -->
-    <va-modal title="log-form-title" :model-value="showForm" @update:model-value="(open: boolean) => { if (!open) close() }" :mobile-fullscreen="false" :before-close="formDismiss" close-button aria-close-label="Đóng biểu mẫu" :no-dismiss="saving || imageUploading" hide-default-actions overlay-opacity="0.5">
+    <va-modal title="log-form-title" :model-value="showForm" @update:model-value="(open: boolean) => { if (!open) close() }" :mobile-fullscreen="farmer" :before-close="formDismiss" close-button aria-close-label="Đóng biểu mẫu" :no-dismiss="saving || imageUploading || conflictReloading" hide-default-actions overlay-opacity="0.5">
       <template #header>
         <h2 id="log-form-title" class="modal-title">{{ editingId ? (editingMode === 'CORRECTION' ? 'Đính chính nhật ký' : 'Chỉnh sửa bản nháp') : 'Ghi nhật ký nuôi' }}</h2>
       </template>
@@ -608,11 +677,17 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
         </div>
         <va-textarea v-if="editingId && editingMode === 'CORRECTION'" v-model="form.correctionReason" label="Lý do đính chính *" placeholder="Ví dụ: Nhập nhầm số lượng thức ăn" class="col-span-2" required />
 
-        <va-alert v-if="formError" color="danger" outline size="small" class="col-span-2 mt-2" role="alert">{{ formError }}</va-alert>
+        <va-alert v-if="formError" color="danger" outline size="small" class="col-span-2 mt-2" role="alert">{{ formError }}
+          <va-button v-if="formConflict" type="button" preset="secondary" :loading="conflictReloading" :disabled="conflictReloading" @click="reloadLogForConflict">Tải phiên bản hiện hành</va-button>
+        </va-alert>
+        <section v-if="reloadedLog" class="col-span-2" aria-label="Phiên bản hiện hành">
+          <h3>Phiên bản hiện hành · {{ formatDateTime(reloadedLog.log_date) }}</h3>
+          <p>{{ FARMING_LOG_TYPE_LABELS[reloadedLog.log_type] }} · {{ logSummary(reloadedLog) || '—' }}</p>
+        </section>
 
         <div class="form-actions col-span-2">
-          <va-button preset="secondary" type="button" color="secondary" :disabled="saving || imageUploading" @click="formDismiss(close)">Hủy</va-button>
-          <va-button type="submit" :loading="saving" :disabled="imageUploading" color="primary">{{ editingId ? 'Lưu thay đổi' : 'Lưu bản nháp' }}</va-button>
+          <va-button preset="secondary" type="button" color="secondary" :disabled="saving || imageUploading || conflictReloading" @click="formDismiss(close)">Hủy</va-button>
+          <va-button type="submit" :loading="saving" :disabled="imageUploading || saving || formConflict || conflictReloading" color="primary">{{ editingId ? 'Lưu thay đổi' : 'Lưu bản nháp' }}</va-button>
         </div>
       </form>
     </va-modal>
@@ -681,6 +756,9 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
 </template>
 
 <style scoped>
+.farmer-logs { color: var(--app-ink); }
+.log-day-row th { padding: 8px 16px; text-align: left; color: var(--app-muted); background: var(--app-canvas); }
+
 .feeding-amount { gap: 0; }
 .feeding-amount :deep(span) {
   font-size: 12px;

@@ -10,6 +10,7 @@ import { useOrganizationsStore } from './stores/organizations.store'
 import AppNavbar from './components/AppNavbar.vue'
 import { useAuthStore } from './stores/auth.store'
 import { STAFF_ACTIVATION_ROUTE } from './pages/organizations/staff-activation'
+import './assets/farming-workspace.css'
 
 const router = useRouter()
 const route = useRoute()
@@ -53,13 +54,24 @@ function retryScope() {
   if (!authStore.user) void loadProfile()
   else void organizations.load()
 }
-const sidebarCollapsed = ref(false)
-try { sidebarCollapsed.value = localStorage.getItem('seafood_sidebar_collapsed') === 'true' } catch { /* Storage may be unavailable in private browsing. */ }
-watch(sidebarCollapsed, (collapsed) => {
-  try { localStorage.setItem('seafood_sidebar_collapsed', String(collapsed)) } catch { /* Keep the toggle usable without persistent storage. */ }
-})
+function sidebarPreference(key: string) {
+  const collapsed = ref(false)
+  try { collapsed.value = localStorage.getItem(key) === 'true' } catch { /* Storage may be unavailable. */ }
+  watch(collapsed, (value) => {
+    try { localStorage.setItem(key, String(value)) } catch { /* Keep the toggle usable without storage. */ }
+  })
+  return collapsed
+}
+const sidebarCollapsed = sidebarPreference('seafood_sidebar_collapsed')
+const farmingSidebarCollapsed = sidebarPreference('seafood_farming_sidebar_collapsed')
 const transportWorkspace = computed(() => authStore.user?.role === 'TRANSPORTER' && ['home', 'transports'].includes(String(route.name)))
 const workspace = computed(() => authStore.isAuthenticated && !publicTrace.value && !activating.value && !['login', 'register'].includes(String(route.name)))
+const farmingWorkspace = computed(() => workspace.value && isFarmer.value)
+const collapsed = computed(() => farmingWorkspace.value ? farmingSidebarCollapsed.value : sidebarCollapsed.value)
+function toggleSidebar() {
+  const preference = farmingWorkspace.value ? farmingSidebarCollapsed : sidebarCollapsed
+  preference.value = !preference.value
+}
 
 function handleUnauthorized() {
   const redirect = route.fullPath
@@ -99,9 +111,13 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="app-shell" :class="{ 'is-workspace': workspace, 'transport-workspace': transportWorkspace }" :style="{ '--sidebar-width': sidebarCollapsed ? 'var(--app-sidebar-collapsed-width)' : 'var(--app-sidebar-width)' }">
+  <div class="app-shell" :class="{
+    'is-workspace': workspace,
+    'transport-workspace': transportWorkspace,
+    'farming-workspace': farmingWorkspace,
+  }" :style="{ '--sidebar-width': collapsed ? 'var(--app-sidebar-collapsed-width)' : 'var(--app-sidebar-width)' }">
     <a class="skip-link" href="#main-content">Đến nội dung chính</a>
-    <AppNavbar v-if="!publicTrace && !activating" :collapsed="sidebarCollapsed" @toggle-sidebar="sidebarCollapsed = !sidebarCollapsed" />
+    <AppNavbar v-if="!publicTrace && !activating" :collapsed="collapsed" @toggle-sidebar="toggleSidebar" />
     <div id="main-content" class="workspace-content" tabindex="-1">
       <LoadingState v-if="waiting" />
       <div v-else-if="!publicTrace && !activating && ((authStore.isAuthenticated && !authStore.user && profileError) || (!personalProfile && isFarmer && organizations.error && !organizations.data))" class="page-container">

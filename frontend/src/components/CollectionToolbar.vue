@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+defineOptions({ inheritAttrs: false })
 const props = withDefaults(
   defineProps<{
     query: string
@@ -12,6 +13,7 @@ const props = withDefaults(
     label?: string
     searchPlaceholder?: string
     extraFiltersActive?: boolean
+    board?: boolean
   }>(),
   {
     status: '',
@@ -35,7 +37,14 @@ function clearFilters() {
 }
 </script>
 <template>
-  <div class="collection-toolbar">
+  <div v-bind="$attrs" class="collection-toolbar" :class="{ 'collection-board': board }">
+    <div v-if="board && statuses.length" class="status-tabs" role="group" aria-label="Lọc theo trạng thái">
+      <button type="button" :aria-pressed="!status" @click="emit('update:status', '')">Tất cả</button>
+      <button v-for="option in statuses" :key="option.value" type="button"
+        :aria-pressed="status === option.value" @click="emit('update:status', option.value)">
+        {{ option.label }}
+      </button>
+    </div>
     <div class="filters">
       <label
         >Tìm kiếm<input
@@ -44,7 +53,7 @@ function clearFilters() {
           :placeholder="searchPlaceholder"
           @input="emit('update:query', ($event.target as HTMLInputElement).value)"
       /></label>
-      <label v-if="statuses.length"
+      <label v-if="!board && statuses.length"
         >Trạng thái<select
           :value="status"
           @change="emit('update:status', ($event.target as HTMLSelectElement).value)"
@@ -56,7 +65,11 @@ function clearFilters() {
         </select></label
       >
       <slot name="filters" />
+      <button v-if="board && (query || status || extraFiltersActive)" type="button" class="clear-filters" @click="clearFilters">
+        Xóa bộ lọc
+      </button>
     </div>
+    <div v-if="board && $slots.default" class="collection-results"><slot /></div>
     <div class="collection-navigation">
       <div class="collection-count">
         <span role="status">
@@ -70,7 +83,7 @@ function clearFilters() {
           <template v-else>{{ total.toLocaleString('vi-VN') }} {{ label }}</template>
         </span>
         <button
-          v-if="query || status || extraFiltersActive"
+          v-if="!board && (query || status || extraFiltersActive)"
           type="button"
           class="clear-filters"
           @click="clearFilters"
@@ -96,6 +109,7 @@ function clearFilters() {
       </nav>
     </div>
   </div>
+  <slot v-if="!board" />
 </template>
 <style scoped>
 .collection-toolbar {
@@ -184,6 +198,37 @@ button:focus-visible {
   outline: 3px solid var(--app-primary);
   outline-offset: 3px;
 }
+.collection-toolbar.collection-board {
+  min-width: 0;
+  gap: 0;
+  border: 1px solid var(--app-line);
+  border-radius: var(--app-radius);
+  background: var(--app-surface);
+}
+.collection-board :is(.status-tabs, .filters, .collection-navigation) {
+  padding: 12px clamp(12px, 2vw, 20px);
+}
+.collection-board .status-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  border-bottom: 1px solid var(--app-line);
+}
+.collection-board .status-tabs button {
+  border-color: transparent;
+  color: var(--app-muted);
+}
+.collection-board .status-tabs button[aria-pressed="true"] {
+  background: var(--app-primary-soft);
+  color: var(--app-primary-dark);
+}
+.collection-board .filters {
+  align-items: flex-end;
+}
+.collection-board .collection-results {
+  min-width: 0;
+  color: var(--app-ink);
+}
 @media (max-width: 600px) {
   .filters {
     align-items: stretch;
@@ -196,6 +241,12 @@ button:focus-visible {
   .filters input,
   .filters select {
     font-size: 16px;
+  }
+  .collection-board .filters {
+    align-items: stretch;
+  }
+  .collection-board .clear-filters {
+    align-self: flex-start;
   }
 }
 </style>

@@ -150,6 +150,7 @@ async function handleSubmit(event: SubmitEvent) {
             {{ errorMessage }}
           </va-alert>
 
+          <h2 v-if="role === 'FARMER'" class="auth-section-title">Thông tin tài khoản</h2>
           <div class="input-group mb-4">
             <span class="form-label" id="reg-name-label">Họ và tên</span>
             <va-input
@@ -354,7 +355,9 @@ async function handleSubmit(event: SubmitEvent) {
             </div>
           </div>
 
+          <h2 v-if="role === 'FARMER'" class="auth-section-title">Đơn vị nuôi trồng</h2>
           <div v-if="role === 'FARMER'" class="input-group mb-4">
+            <p>Nhân viên không cần đăng ký đơn vị: hãy mở liên kết mời trong email để xác nhận nơi làm việc.</p>
             <span class="form-label" id="register-farming-unit-label">Tên đơn vị nuôi trồng</span>
             <va-input
               v-model="farmingUnitName"

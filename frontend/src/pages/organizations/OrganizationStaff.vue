@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { VaAlert, VaButton, VaIcon, VaModal } from 'vuestic-ui'
+import { VaAlert, VaButton, VaIcon } from 'vuestic-ui'
 import { api } from '../../api/client'
 import EmptyState from '../../components/EmptyState.vue'
 import LoadingState from '../../components/LoadingState.vue'
 import PageHeader from '../../components/PageHeader.vue'
+import FarmingDialog from '../../components/farming/FarmingDialog.vue'
 import { useOrganizationsStore } from '../../stores/organizations.store'
 import { date, errorText, initials, organizationsPath, type PondGrant, type StaffActivation, type StaffDirectory, type StaffMembership } from './model'
 import PondPermissionsEditor from './PondPermissionsEditor.vue'
@@ -56,13 +57,14 @@ const visibleRows = computed(() => {
   return rows.value.filter(row =>
     (status.value === 'all' || status.value === row.status)
     && (!farmFilter.value || row.item.farmId === farmFilter.value)
-    && (!query || staffSearch(`${row.item.fullName} ${row.item.email ?? ''}`).includes(query)),
+    && (!query || staffSearch(`${row.item.fullName} ${row.item.email ?? ''} ${farmNames.value.get(row.item.farmId ?? '') ?? ''}`).includes(query)),
   )
 })
 
 const member = computed(() => staff.value.find(item => item.id === props.memberId))
 const pondOptions = computed(() => workspace.value?.ponds.filter(pond => pond.farmId === member.value?.farmId) ?? [])
 const openPond = computed(() => typeof route.query.pond === 'string' ? route.query.pond : '')
+const targetPond = computed(() => workspace.value?.ponds.find(pond => pond.pondId === openPond.value))
 const grants = ref<PondGrant[]>([])
 const dirty = computed(() => JSON.stringify(grants.value) !== JSON.stringify(member.value?.grants ?? []))
 
@@ -181,13 +183,20 @@ function openMember(id: string) {
     <PageHeader :title="memberId ? member?.fullName || 'Chi tiết nhân viên' : 'Nhân viên'"
       :context="workspace?.organizationName"
       :description="memberId ? undefined : 'Theo dõi việc làm và cấp quyền trên từng ao.'">
-      <template v-if="!memberId" #actions>
-        <VaButton icon="person_add" :disabled="!farms.length || busy" @click="beginCreate">Thêm nhân viên</VaButton>
+      <template v-if="!memberId || member?.active" #actions>
+        <VaButton v-if="!memberId" icon="person_add" :disabled="!farms.length || busy" @click="beginCreate">Thêm nhân viên</VaButton>
+        <VaButton v-else-if="member?.active" preset="secondary" color="danger" :disabled="busy"
+          @click="beginChange({ kind: 'end', member })">Kết thúc việc làm</VaButton>
       </template>
     </PageHeader>
 
     <VaAlert v-if="feedback" color="success" role="status">{{ feedback }}</VaAlert>
-    <VaAlert v-if="actionError" color="danger" role="alert">{{ actionError }}</VaAlert>
+    <VaAlert v-if="actionError" color="danger" role="alert">
+      {{ actionError }}
+      <template v-if="memberId && dirty"> Bản nháp vẫn được giữ. Nếu dữ liệu đã thay đổi, tải lại sẽ bỏ bản nháp hiện tại.
+        <VaButton preset="secondary" :disabled="busy" @click="load">Tải lại dữ liệu</VaButton>
+      </template>
+    </VaAlert>
     <LoadingState v-if="loading" />
     <VaAlert v-else-if="error" color="danger" role="alert">
       {{ error }} <VaButton preset="secondary" @click="load">Thử lại</VaButton>
@@ -198,20 +207,18 @@ function openMember(id: string) {
       <template v-else>
         <div class="org-panel staff-detail">
           <span class="staff-avatar" aria-hidden="true">{{ initials(member.fullName) }}</span>
-          <div><strong>{{ member.fullName }}</strong><p class="org-muted">{{ member.email || '—' }}</p></div>
+          <div><span class="org-muted">Email</span><p>{{ member.email || '—' }}</p></div>
           <div class="staff-detail-meta">
             <span class="staff-status" :data-state="member.active ? 'active' : 'ended'">{{ member.active ? statuses.active : statuses.ended }}</span>
             <strong>{{ member.farmId ? farmNames.get(member.farmId) || 'Cơ sở đã lưu trữ' : '—' }}</strong>
             <span class="org-muted">Từ {{ date(member.startsAt) }}<template v-if="member.endsAt"> đến {{ date(member.endsAt) }}</template></span>
           </div>
-          <VaButton v-if="member.active" preset="secondary" color="danger" :disabled="busy"
-            @click="beginChange({ kind: 'end', member })">Kết thúc việc làm</VaButton>
         </div>
-        <section v-if="member.active" class="org-panel org-stack">
+        <section class="org-panel org-stack">
           <h2>Quyền theo ao</h2>
           <p class="org-muted">Mở từng ao và chọn quyền xem trước khi cấp quyền thao tác.</p>
-          <PondPermissionsEditor v-model:grants="grants" :ponds="pondOptions" :disabled="busy" :open-pond="openPond" />
-          <div v-if="pondOptions.length" class="org-actions">
+          <PondPermissionsEditor v-model:grants="grants" :ponds="pondOptions" :disabled="busy || !member.active" :open-pond="openPond" />
+          <div v-if="pondOptions.length && member.active" class="org-actions">
             <VaButton :loading="busy" :disabled="busy || !dirty" @click="saveGrants">Lưu quyền</VaButton>
             <VaButton preset="secondary" :disabled="busy || !dirty" @click="resetGrants">Hoàn tác</VaButton>
           </div>
@@ -229,9 +236,14 @@ function openMember(id: string) {
           <h2 id="staff-directory-title">Danh sách</h2>
           <p class="org-muted">{{ activeCount }} đang làm việc<span v-if="activations.length"> · {{ activations.length }} yêu cầu xác nhận</span></p>
         </header>
+        <div class="staff-status-tabs" role="group" aria-label="Lọc theo trạng thái nhân viên">
+          <VaButton preset="plain" :aria-pressed="status === 'all'" @click="status = 'all'">Tất cả</VaButton>
+          <VaButton v-for="(label, value) in statuses" :key="value" preset="plain"
+            :aria-pressed="status === value" @click="status = value">{{ label }}</VaButton>
+        </div>
         <div class="staff-filters">
           <label class="org-select">Tìm nhân viên
-            <input v-model="search" type="search" placeholder="Tên hoặc email" />
+            <input v-model="search" type="search" placeholder="Tên, email hoặc cơ sở" />
           </label>
           <label class="org-select">Cơ sở
             <select v-model="farmFilter">
@@ -239,13 +251,11 @@ function openMember(id: string) {
               <option v-for="farm in farms" :key="farm.id" :value="farm.id">{{ farm.name }}</option>
             </select>
           </label>
-          <label class="org-select">Trạng thái
-            <select v-model="status">
-              <option value="all">Mọi trạng thái</option>
-              <option v-for="(label, value) in statuses" :key="value" :value="value">{{ label }}</option>
-            </select>
-          </label>
         </div>
+        <p v-if="targetPond" class="staff-pond-filter">
+          Chọn nhân viên để xem hoặc cấp quyền tại {{ targetPond.name }}.
+          <RouterLink :to="{ name: 'org-staff', params: { orgId }, query: { ...route.query, pond: undefined } }">Bỏ chọn ao</RouterLink>
+        </p>
         <EmptyState v-if="!visibleRows.length" :title="rows.length ? 'Không tìm thấy kết quả' : 'Chưa có nhân viên'"
           :description="rows.length ? 'Thử thay đổi từ khóa hoặc bộ lọc.' : undefined" />
         <ul v-else class="org-list staff-rows">
@@ -277,7 +287,7 @@ function openMember(id: string) {
       </section>
     </template>
 
-    <VaModal v-model="creating" title="Thêm nhân viên" :no-dismiss="busy" hide-default-actions :mobile-fullscreen="false">
+    <FarmingDialog v-model="creating" title="Thêm nhân viên" variant="form" :busy="busy">
       <form class="staff-modal" @submit.prevent="create">
         <VaAlert v-if="createError" color="danger" role="alert">{{ createError }}</VaAlert>
         <label class="org-select">Họ và tên
@@ -294,27 +304,27 @@ function openMember(id: string) {
         </label>
         <p class="org-muted">Nhân viên nhận email để xác nhận nơi làm việc. Sau đó bạn có thể cấp quyền theo ao.</p>
         <div class="org-actions">
+          <VaButton type="button" preset="secondary" :disabled="busy" @click="creating = false">Hủy</VaButton>
           <VaButton type="submit" :loading="busy" :disabled="busy">Thêm và gửi email</VaButton>
-          <VaButton preset="secondary" :disabled="busy" @click="creating = false">Hủy</VaButton>
         </div>
       </form>
-    </VaModal>
-    <VaModal :model-value="Boolean(change)" :title="change?.kind === 'end' ? 'Kết thúc việc làm' : 'Hủy yêu cầu xác nhận'"
-      :no-dismiss="busy" :mobile-fullscreen="false" hide-default-actions @update:model-value="value => { if (!value) change = undefined }">
+    </FarmingDialog>
+    <FarmingDialog :model-value="Boolean(change)" :title="change?.kind === 'end' ? 'Kết thúc việc làm' : 'Hủy yêu cầu xác nhận'"
+      :busy="busy" @update:model-value="value => { if (!value) change = undefined }">
       <div class="staff-modal">
         <VaAlert v-if="confirmationError" color="danger" role="alert">{{ confirmationError }}</VaAlert>
         <p v-if="change?.kind === 'end'">
           <strong>{{ change.member.fullName }}</strong> sẽ mất toàn bộ quyền truy cập các ao của đơn vị ngay khi xác nhận.
         </p>
         <p v-else-if="change?.kind === 'cancel'">Liên kết đã gửi tới <strong>{{ change.item.email }}</strong> sẽ hết hiệu lực.</p>
-        <div class="org-actions">
-          <VaButton color="danger" :loading="busy" :disabled="busy" @click="confirmChange">
-            {{ change?.kind === 'end' ? 'Xác nhận kết thúc' : 'Xác nhận hủy' }}
-          </VaButton>
-          <VaButton preset="secondary" :disabled="busy" @click="change = undefined">Quay lại</VaButton>
-        </div>
       </div>
-    </VaModal>
+      <template #actions>
+        <VaButton preset="secondary" :disabled="busy" autofocus @click="change = undefined">Quay lại</VaButton>
+        <VaButton color="danger" :loading="busy" :disabled="busy" @click="confirmChange">
+          {{ change?.kind === 'end' ? 'Xác nhận kết thúc' : 'Xác nhận hủy' }}
+        </VaButton>
+      </template>
+    </FarmingDialog>
   </section>
 </template>
 
@@ -323,6 +333,7 @@ function openMember(id: string) {
 .staff-directory-heading, .staff-filters { padding: clamp(.9rem, 3vw, 1.4rem); }
 .staff-directory-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .25rem 1rem; }
 .staff-directory-heading :is(h2, p) { margin: 0; }
+.staff-pond-filter { padding: 0 clamp(.9rem, 3vw, 1.4rem); }
 .staff-filters {
   display: grid;
   grid-template-columns: minmax(150px, 1.5fr) repeat(2, minmax(124px, 1fr));
@@ -387,4 +398,7 @@ function openMember(id: string) {
   .staff-row-actions { grid-column: 1 / -1; justify-content: start; }
   .staff-detail-meta { flex-basis: 100%; }
 }
+.staff-status-tabs { display: flex; flex-wrap: wrap; gap: 4px 8px; padding-bottom: 10px; border-bottom: 1px solid var(--app-line); }
+.staff-status-tabs :deep(.va-button) { min-height: var(--app-control-height); font-weight: 600; }
+.staff-status-tabs :deep(.va-button[aria-pressed="true"]) { color: var(--app-primary-dark); background: var(--app-primary-soft); border-radius: var(--app-control-radius); }
 </style>

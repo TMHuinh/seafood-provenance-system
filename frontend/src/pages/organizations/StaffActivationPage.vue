@@ -124,6 +124,21 @@ async function close() {
   clearStaffActivation()
   await router.replace({ name: 'home' })
 }
+
+async function switchAccount() {
+  const candidate = credential.value
+  if (!candidate || saving.value) return
+  saving.value = true
+  try {
+    await auth.logout()
+  } catch {
+    // The local session is cleared even if the logout request fails.
+  } finally {
+    saveStaffActivation({ token: candidate.token, authTokenHash: null })
+    saving.value = false
+  }
+  await router.push({ name: 'login', query: { redirect: STAFF_ACTIVATION_PATH } })
+}
 </script>
 
 <template>
@@ -169,6 +184,9 @@ async function close() {
           </dl>
           <VaButton icon="check" :loading="saving" :disabled="saving" @click="confirm">Xác nhận</VaButton>
         </template>
+        <VaButton v-if="auth.isAuthenticated && error && !needsPassword" preset="secondary" :disabled="saving" @click="switchAccount">
+          Đăng nhập bằng tài khoản khác
+        </VaButton>
         <VaButton preset="secondary" :disabled="saving || checkingLink" @click="close">{{ credential ? 'Hủy' : 'Về trang chủ' }}</VaButton>
       </div>
     </section>
@@ -181,33 +199,36 @@ async function close() {
   display: grid;
   place-items: center;
   padding: clamp(16px, 4vw, 48px);
-  background: var(--app-bg, #f3f8f8);
+  background: var(--app-canvas);
 }
 .activation-card {
   width: min(100%, 450px);
   overflow: hidden;
   overflow-wrap: anywhere;
   border: 1px solid var(--app-line);
-  border-radius: 20px;
+  border-radius: var(--app-radius);
   background: var(--app-surface);
-  box-shadow: 0 14px 36px rgb(17 47 54 / 10%);
 }
 .activation-header {
-  padding: clamp(22px, 4vw, 34px);
-  background: var(--app-primary-dark, #0e4b50);
-  color: white;
+  display: flex;
+  align-items: center;
+  gap: var(--app-space-3);
+  padding: clamp(16px, 4vw, 24px);
+  border-bottom: 1px solid var(--app-line);
 }
-.activation-header h1 { margin: .75rem 0 0; color: inherit; font-size: 1.55rem; }
+.activation-header h1 { margin: 0; color: var(--app-ink); font-size: var(--app-text-section); }
 .activation-icon {
   display: inline-grid;
   place-items: center;
   width: 46px;
   height: 46px;
-  border-radius: 12px;
-  background: rgb(255 255 255 / 14%);
+  flex: none;
+  border-radius: var(--app-control-radius);
+  color: var(--app-primary-dark);
+  background: var(--app-primary-soft);
 }
 .activation-content { display: grid; gap: 1rem; }
-.activation-card > .activation-content { padding: clamp(22px, 4vw, 34px); }
+.activation-card > .activation-content { padding: clamp(16px, 4vw, 24px); }
 .activation-content p { margin: 0; color: var(--app-muted); }
 .activation-field { display: grid; gap: .35rem; font-weight: 600; }
 .activation-details {
@@ -215,8 +236,8 @@ async function close() {
   margin: 0;
   gap: .25rem;
   padding: 1rem;
-  border-radius: 12px;
-  background: var(--app-bg, #f3f8f8);
+  border-radius: var(--app-control-radius);
+  background: var(--app-canvas);
 }
 .activation-details dt { margin: 0; color: var(--app-muted); font-size: .9rem; }
 .activation-details dt:not(:first-child) { margin-top: .65rem; }

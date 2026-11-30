@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { VaAlert, VaButton } from 'vuestic-ui'
 import LotPackagingDetails from '../../components/LotPackagingDetails.vue'
 import { api } from '../../api/client'
+import { useAuthStore } from '../../stores/auth.store'
 import LoadingState from '../../components/LoadingState.vue'
 import type { LotReportResponse } from '../../types/lots'
 import type { PublicTraceResponse } from '../../types/trace'
@@ -12,6 +13,21 @@ import './report-print.css'
 
 const route = useRoute(); const router = useRouter()
 const publicReport = computed(() => route.name === 'trace-report')
+const managementView = computed(() => !publicReport.value && useAuthStore().user?.role === 'FARMER')
+const listQuery = computed(() => {
+  if (!managementView.value) return {}
+  const result: Record<string, string> = {}
+  for (const key of ['farmId', 'pondId', 'species', 'from', 'to', 'search', 'status', 'page']) {
+    const value = route.query[key]
+    if (typeof value !== 'string' || !value || value.length > 255) continue
+    if ((key === 'from' || key === 'to') && !/^\d{4}-\d{2}-\d{2}$/.test(value)) continue
+    if (key === 'page' && !/^[1-9]\d{0,5}$/.test(value)) continue
+    if (key === 'species' && !['SHRIMP', 'CRAB'].includes(value)) continue
+    if (key === 'status' && !['CREATED', 'PACKAGED', 'SHIPPED', 'COMPLETED'].includes(value)) continue
+    result[key] = value
+  }
+  return result
+})
 const report = ref<LotReportResponse | null>(null)
 const loading = ref(false); const error = ref(''); const revoked = ref(false)
 const previousTitle = document.title
@@ -58,7 +74,7 @@ async function load() {
   finally { if (current === version) loading.value = false }
 }
 function printReport() { if (report.value && !loading.value) window.print() }
-watch(() => route.fullPath, load, { immediate: true })
+watch(() => route.path, load, { immediate: true })
 onMounted(() => { document.body.dataset.reportPrint = 'true' })
 onUnmounted(() => { version++; document.title = previousTitle; delete document.body.dataset.reportPrint })
 </script>
@@ -67,33 +83,36 @@ onUnmounted(() => { version++; document.title = previousTitle; delete document.b
   <main class="page-container lot-report-page" :aria-busy="loading">
     <div class="report-toolbar no-print">
       <RouterLink v-if="publicReport" :to="{ name: 'trace', params: { traceCode: route.params.traceCode } }">← Hồ sơ công khai</RouterLink>
-      <RouterLink v-else :to="{ name: 'lots' }">← Danh sách lô hàng</RouterLink>
+      <RouterLink v-else :to="{ name: 'lots', query: listQuery }">← Danh sách lô hàng</RouterLink>
       <div><va-button preset="secondary" :disabled="loading" @click="load">Lập lại báo cáo</va-button><va-button icon="print" :disabled="!report || loading" @click="printReport">In / Lưu PDF</va-button></div>
     </div>
     <LoadingState v-if="loading" />
     <va-alert v-else-if="error" color="danger" role="alert">{{ error }} <va-button preset="secondary" @click="load">Thử lại</va-button></va-alert>
     <va-alert v-else-if="revoked" color="warning" role="alert">QR đã được thu hồi. Không thể lập báo cáo công khai cho mã này.</va-alert>
-    <article v-else-if="report && trace" class="report-document">
+    <nav v-if="managementView && report && !loading" class="report-sections no-print" aria-label="Các mục báo cáo">
+      <a href="#report-origin">Nguồn gốc</a><a href="#report-proof">Kiểm tra</a><a href="#report-logs">Nhật ký</a><a href="#report-transport">Vận chuyển</a><a v-if="report.history.length" href="#report-history">Lịch sử</a><a href="#report-packaging">Đóng gói</a>
+    </nav>
+    <article v-if="report && trace" class="report-document">
       <header class="document-header"><p class="brand">THỦY SẢN XANH · TRUY XUẤT NGUỒN GỐC</p><h1>Báo cáo kết quả truy xuất</h1><p class="lot-code">Lô {{ trace.lotCode }}</p><p>Lập lúc {{ date(report.generatedAt, true) }} (giờ Việt Nam) · {{ publicReport ? 'Bản công khai' : 'Bản quản lý' }}</p></header>
       <p v-if="report.qrStatus === 'REVOKED'" class="report-warning" role="alert">QR của lô này đã thu hồi. Báo cáo quản lý chỉ phục vụ tra soát hồ sơ.</p>
-      <section><h2>1. Nguồn gốc và thu hoạch</h2><dl class="origin-grid">
+      <section id="report-origin"><h2>1. Nguồn gốc và thu hoạch</h2><dl class="origin-grid">
         <div><dt>Cơ sở nuôi</dt><dd>{{ trace.farm.name || 'Chưa có thông tin' }}</dd></div><div><dt>Địa chỉ</dt><dd>{{ trace.farm.address || 'Chưa có thông tin' }}</dd></div>
         <div><dt>Ao nuôi</dt><dd>{{ trace.pond.name }} · {{ trace.pond.code }}</dd></div><div><dt>Vụ nuôi</dt><dd>{{ trace.batch.code }}</dd></div>
         <div><dt>Loài nuôi</dt><dd>{{ speciesLabel(trace.species) }}</dd></div><div><dt>Nguồn giống</dt><dd>{{ trace.batch.seedSource || 'Chưa có thông tin' }}</dd></div>
         <div><dt>Ngày thả giống</dt><dd>{{ date(trace.batch.stockingDate) }}</dd></div><div><dt>Ngày thu hoạch</dt><dd>{{ date(trace.harvestDate) }}</dd></div>
         <div><dt>Khối lượng lô</dt><dd>{{ quantity(trace.quantity) }} kg</dd></div><div><dt>Quy mô hồ sơ</dt><dd>{{ trace.logs.length }} nhật ký · {{ trace.transports.length }} chuyến vận chuyển</dd></div>
       </dl></section>
-      <section><h2>2. Kiểm tra thông tin thu hoạch</h2><p class="proof-result" :class="{ mismatch: trace.proof.status === 'MISMATCH' }">{{ publicReport ? publicProofLabels[trace.proof.status] : proofLabels[trace.proof.status] }}</p>
+      <section id="report-proof"><h2>2. Kiểm tra thông tin thu hoạch</h2><p class="proof-result" :class="{ mismatch: trace.proof.status === 'MISMATCH' }">{{ publicReport ? publicProofLabels[trace.proof.status] : proofLabels[trace.proof.status] }}</p>
         <p v-if="!publicReport">Trạng thái ghi nhận thu hoạch: {{ chainLabels[trace.proof.recordedStatus || ''] || 'Chưa xác định' }}.</p>
         <p v-if="trace.proof.checkedAt">Thời điểm kiểm tra: {{ date(trace.proof.checkedAt, true) }}.</p>
         <p v-if="!publicReport && trace.proof.transactionHash" class="hash">Mã giao dịch: {{ trace.proof.transactionHash }}</p>
         <p class="scope-note">{{ publicReport ? 'Kết quả kiểm tra nhật ký hiển thị tại từng mục. Vận chuyển hiển thị trạng thái ghi nhận.' : 'Nhật ký nuôi và vận chuyển hiển thị trạng thái ghi nhận.' }}</p>
       </section>
-      <section><h2>3. Nhật ký nuôi liên quan</h2><p>Nhật ký đã xác nhận, còn hiệu lực đến hết ngày thu hoạch theo giờ Việt Nam. Nội dung là phiên bản hiện còn hiệu lực tại thời điểm lập báo cáo.</p>
+      <section id="report-logs"><h2>3. Nhật ký nuôi liên quan</h2><p>Nhật ký đã xác nhận, còn hiệu lực đến hết ngày thu hoạch theo giờ Việt Nam. Nội dung là phiên bản hiện còn hiệu lực tại thời điểm lập báo cáo.</p>
         <p v-if="!trace.logs.length">Chưa có nhật ký đã xác nhận để tổng hợp.</p>
         <div v-else class="table-scroll"><table><thead><tr><th>Ngày ghi nhận</th><th>Hoạt động</th><th>Nội dung</th><th>{{ publicReport ? 'Kết quả kiểm tra' : 'Blockchain' }}</th></tr></thead><tbody><tr v-for="(log, index) in trace.logs" :key="index"><td>{{ date(log.date, true) }}</td><td>{{ logLabels[log.type] || log.type }}</td><td>{{ details(log.details) }}</td><td :class="{ mismatch: log.verificationStatus === 'MISMATCH' }">{{ publicReport ? logCheckLabels[log.verificationStatus ?? 'UNAVAILABLE'] : chainLabels[log.blockchainStatus || ''] || 'Chưa xác định' }}</td></tr></tbody></table></div>
       </section>
-      <section><h2>4. Vận chuyển và đơn vị nhận</h2><p v-if="!trace.transports.length">Chưa có thông tin vận chuyển gắn với lô này.</p>
+      <section id="report-transport"><h2>4. Vận chuyển và đơn vị nhận</h2><p v-if="!trace.transports.length">Chưa có thông tin vận chuyển gắn với lô này.</p>
         <article v-for="(trip, index) in trace.transports" :key="index" class="trip-report"><h3>{{ trip.code }}</h3><p>{{ date(trip.date, true) }} · {{ tripLabels[trip.status] || trip.status }}</p>
           <p v-if="trip.quantity != null">Khối lượng gửi <strong>{{ quantity(trip.quantity) }} kg</strong></p>
           <p v-if="trip.receivedQuantity != null">
@@ -104,8 +123,8 @@ onUnmounted(() => { version++; document.title = previousTitle; delete document.b
           <div v-if="trip.events.length" class="table-scroll"><table><thead><tr><th>Thời điểm</th><th>Mốc hành trình</th><th>Nhiệt độ</th><th>{{ publicReport ? 'Tr?ng th?i ghi nh?n' : 'Blockchain' }}</th></tr></thead><tbody><tr v-for="(event, idx) in trip.events" :key="idx"><td>{{ date(event.date, true) }}</td><td>{{ eventLabels[event.type] || event.type }}<small v-if="event.trackingStatus">{{ trackingLabels[event.trackingStatus] || event.trackingStatus }}</small></td><td>{{ event.temperature == null ? '—' : `${quantity(event.temperature)} °C` }}</td><td>{{ chainLabels[event.blockchainStatus || ''] || 'Chưa xác định' }}</td></tr></tbody></table></div><p v-else>Chưa có mốc hành trình.</p>
         </article>
       </section>
-      <section v-if="report.history.length"><h2>5. Lịch sử cập nhật vụ nuôi</h2><div class="table-scroll"><table><thead><tr><th>Phiên bản</th><th>Thời điểm</th><th>Nội dung cập nhật</th></tr></thead><tbody><tr v-for="item in report.history" :key="item.version_number"><td>{{ item.version_number }}</td><td>{{ date(item.created_at, true) }}</td><td>{{ item.correction_reason || 'Khởi tạo vụ nuôi' }}</td></tr></tbody></table></div></section>
-      <section><h2>Đóng gói và kiểm định</h2><LotPackagingDetails :items="trace.packaging ?? []" :public-view="publicReport" /></section>
+      <section v-if="report.history.length" id="report-history"><h2>5. Lịch sử cập nhật vụ nuôi</h2><div class="table-scroll"><table><thead><tr><th>Phiên bản</th><th>Thời điểm</th><th>Nội dung cập nhật</th></tr></thead><tbody><tr v-for="item in report.history" :key="item.version_number"><td>{{ item.version_number }}</td><td>{{ date(item.created_at, true) }}</td><td>{{ item.correction_reason || 'Khởi tạo vụ nuôi' }}</td></tr></tbody></table></div></section>
+      <section id="report-packaging"><h2>Đóng gói và kiểm định</h2><LotPackagingDetails :items="trace.packaging ?? []" :public-view="publicReport" /></section>
       <footer class="document-footer"><p>Báo cáo phản ánh dữ liệu tại thời điểm lập; nhật ký có thể được đính chính hoặc thu hồi sau đó. Nội dung này không thay thế chứng nhận chất lượng sản phẩm.</p><p class="hash">Nguồn tra cứu: {{ sourceUrl }}</p><p class="no-print">Chọn “In / Lưu PDF”, sau đó chọn máy in hoặc “Lưu dưới dạng PDF” trong hộp thoại của trình duyệt.</p></footer>
     </article>
   </main>
@@ -115,6 +134,8 @@ onUnmounted(() => { version++; document.title = previousTitle; delete document.b
 .lot-report-page { max-width: 1120px; margin: 0 auto; }
 .report-toolbar, .report-toolbar > div { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; } .report-toolbar { justify-content: space-between; margin-bottom: 24px; }
 .report-toolbar a { color: var(--app-primary-dark); text-decoration: underline; }
+.report-sections { display: flex; flex-wrap: wrap; gap: .5rem 1rem; padding: .75rem 1rem; margin-bottom: 1rem; border: 1px solid var(--app-line); border-radius: var(--app-radius); background: var(--app-surface); }
+.report-sections a { color: var(--app-primary); padding: .35rem 0; }
 .report-document { background: var(--app-surface, white); padding: clamp(20px, 4vw, 48px); border: 1px solid var(--app-line); border-radius: var(--app-radius); color: var(--app-ink); overflow-wrap: anywhere; }
 .document-header { border-bottom: 2px solid var(--app-primary); padding-bottom: 22px; margin-bottom: 24px; } .brand { font-weight: 650; font-size: .8rem; letter-spacing: .05em; color: var(--app-primary-dark); } h1 { font-size: clamp(1.5rem, 3vw, 2rem); margin: 12px 0; } .lot-code { font-weight: 600; }
 section { margin: 28px 0; } h2 { font-size: 1.1rem; margin-bottom: 12px; } h3 { font-size: 1rem; } p { margin: 10px 0; line-height: 1.6; }

@@ -3,8 +3,9 @@ import { computed, nextTick, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { VaAlert, VaButton, VaInput } from 'vuestic-ui'
 
-import { ApiError } from '../../api/client'
+import { ApiError, StaleRequestError } from '../../api/client'
 import { useAuthStore } from '../../stores/auth.store'
+import { readStaffActivation, saveStaffActivation, STAFF_ACTIVATION_PATH } from '../organizations/staff-activation'
 
 const authStore = useAuthStore()
 const router = useRouter()
@@ -39,6 +40,7 @@ function validate(): boolean {
 }
 
 async function handleSubmit(event: SubmitEvent) {
+  if (isSubmitting.value) return
   errorMessage.value = ''
   if (!validate()) {
     const form = event.currentTarget as HTMLFormElement
@@ -47,11 +49,16 @@ async function handleSubmit(event: SubmitEvent) {
     return
   }
 
+  const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/'
+  const staffToken = redirect === STAFF_ACTIVATION_PATH ? readStaffActivation()?.token : undefined
   try {
     await authStore.login(email.value.trim(), password.value)
-    const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/'
+    if (staffToken) saveStaffActivation({ token: staffToken, authTokenHash: null })
     await router.push(redirect)
   } catch (error) {
+    if (staffToken && !(error instanceof StaleRequestError)) {
+      saveStaffActivation({ token: staffToken, authTokenHash: null })
+    }
     errorMessage.value =
       error instanceof ApiError ? error.message : 'Đăng nhập thất bại. Vui lòng thử lại'
   }
@@ -79,7 +86,8 @@ async function handleSubmit(event: SubmitEvent) {
         <router-link to="/" class="auth-back">← Thủy sản Xanh</router-link>
         <div class="auth-header">
           <h1>Đăng nhập</h1>
-          <p>Chào mừng bạn trở lại, vui lòng nhập thông tin tài khoản</p>
+          <p v-if="route.query.redirect === STAFF_ACTIVATION_PATH">Đăng nhập bằng tài khoản nhận email mời. Sau đó bạn sẽ trở lại trang xác nhận nơi làm việc.</p>
+          <p v-else>Chào mừng bạn trở lại, vui lòng nhập thông tin tài khoản</p>
         </div>
 
         <form novalidate @submit.prevent="handleSubmit">

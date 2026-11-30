@@ -24,6 +24,12 @@ const farmsStore = useFarmsStore()
 const router = useRouter()
 const { items, canCreate, loading, saving, error } = storeToRefs(farmsStore)
 
+function chooseRecordAction(event: Event, action?: () => void) {
+  const menu = (event.currentTarget as HTMLElement).closest('details')
+  if (menu) { menu.open = false; menu.querySelector('summary')?.focus() }
+  action?.()
+}
+
 const showForm = ref(false)
 const editingId = ref<string | null>(null)
 const formError = ref('')
@@ -152,7 +158,7 @@ onMounted(() => farmsStore.load())
 
 <template>
   <main class="farms-page" :class="{ 'farmer-farms': authStore.user?.role === 'FARMER' }" :aria-busy="loading">
-    <PageHeader title="Cơ sở nuôi" :context="organizations.current?.organizationName">
+    <PageHeader title="Cơ sở nuôi" :context="organizations.current?.organizationName" description="Theo dõi địa điểm, ao nuôi và thông tin của từng cơ sở.">
       <template #actions>
         <va-button v-if="canCreate" icon="add" @click="openCreate">Thêm cơ sở mới</va-button>
       </template>
@@ -167,7 +173,7 @@ onMounted(() => farmsStore.load())
     </va-alert>
 
     <section class="farms-panel" aria-label="Danh sách cơ sở nuôi">
-      <CollectionToolbar v-model:query="query" v-model:status="filterStatus" v-model:page="listPage" :statuses="statuses" search-placeholder="Tên cơ sở hoặc địa chỉ…" :total="filteredItems.length" :page-size="listPageSize" :loading="loading" label="cơ sở trong danh sách đã tải" />
+      <CollectionToolbar :board="authStore.user?.role === 'FARMER'" v-model:query="query" v-model:status="filterStatus" v-model:page="listPage" :statuses="statuses" search-placeholder="Tên cơ sở hoặc địa chỉ…" :total="filteredItems.length" :page-size="listPageSize" :loading="loading" label="cơ sở trong danh sách đã tải">
     <LoadingState v-if="loading" />
     <va-inner-loading v-else :loading="false">
         <!-- Empty State -->
@@ -176,7 +182,30 @@ onMounted(() => farmsStore.load())
         </EmptyState>
         <EmptyState v-else-if="!loading && !error && !filteredItems.length" title="Không có cơ sở phù hợp" description="Thử đổi từ khóa hoặc trạng thái." />
 
-        <!-- Farm Grid -->
+        <ul v-else-if="authStore.user?.role === 'FARMER'" class="farm-records" aria-label="Danh sách cơ sở nuôi">
+          <li v-for="farm in visibleItems" :key="farm.id" class="farm-record">
+            <div class="record-name">
+              <span class="record-icon"><va-icon name="domain" aria-hidden="true" /></span>
+              <div><h2>{{ farm.farm_name }}</h2><p>{{ farm.address || 'Chưa cập nhật địa chỉ' }}</p></div>
+            </div>
+            <dl class="record-facts">
+              <div><dt>Trạng thái</dt><dd><va-badge :color="farm.status ? 'success' : 'secondary'" :text="farm.status ? 'Hoạt động' : 'Tạm ngưng'" /></dd></div>
+              <div><dt>Diện tích</dt><dd>{{ formatArea(farm.area) }}</dd></div>
+              <div><dt>{{ organizations.activeId ? 'Ao nuôi' : 'Chứng nhận' }}</dt><dd>{{ organizations.activeId ? (pondCounts.get(farm.id) ?? 0) : (farm.certification || 'Chưa có') }}</dd></div>
+            </dl>
+            <div class="record-actions">
+              <va-button preset="secondary" :to="{ name: 'farm-detail', params: { farmId: farm.id } }">Chi tiết</va-button>
+              <va-button :to="{ name: 'ponds', params: { farmId: farm.id } }">Xem ao</va-button>
+              <details v-if="farm.can_manage" class="record-menu" @keydown.esc.stop="chooseRecordAction($event)">
+                <summary :aria-label="`Thao tác với cơ sở ${farm.farm_name}`"><va-icon name="more_horiz" aria-hidden="true" /></summary>
+                <div><button type="button" @click="chooseRecordAction($event, () => openEdit(farm))">Chỉnh sửa</button>
+                  <RouterLink v-if="farm.organization_id && organizations.abilities.staff" :to="{ name: 'org-staff', params: { orgId: farm.organization_id }, query: { farm: farm.id } }">Nhân viên</RouterLink>
+                  <button type="button" @click="chooseRecordAction($event, () => removeFarm(farm))">Xóa cơ sở</button></div>
+              </details>
+            </div>
+          </li>
+        </ul>
+        <!-- Shared role layout -->
         <div v-else class="farm-grid">
           <va-card v-for="farm in visibleItems" :key="farm.id" class="farm-card hover-elevation">
             <va-card-content>
@@ -229,10 +258,11 @@ onMounted(() => farmsStore.load())
           </va-card>
         </div>
       </va-inner-loading>
+      </CollectionToolbar>
     </section>
 
     <!-- Vuestic Modal Form -->
-    <va-modal title="farm-form-title" :model-value="showForm" @update:model-value="(open: boolean) => { if (!open) closeForm() }" :mobile-fullscreen="false" :before-close="formDismiss" close-button aria-close-label="Đóng biểu mẫu" :no-dismiss="saving" hide-default-actions overlay-opacity="0.5">
+    <va-modal title="farm-form-title" :model-value="showForm" @update:model-value="(open: boolean) => { if (!open) closeForm() }" :mobile-fullscreen="authStore.user?.role === 'FARMER'" :before-close="formDismiss" close-button aria-close-label="Đóng biểu mẫu" :no-dismiss="saving" hide-default-actions overlay-opacity="0.5">
       <template #header>
         <h2 id="farm-form-title" class="modal-title">{{ formTitle }}</h2>
       </template>
@@ -294,6 +324,18 @@ onMounted(() => farmsStore.load())
 </template>
 
 <style scoped>
+.farm-records { display: grid; padding: 0; margin: 0; list-style: none; }
+.farm-record { display: grid; grid-template-columns: minmax(180px, 1.3fr) minmax(280px, 1.5fr) auto; align-items: center; gap: 20px; padding: 16px; border-top: 1px solid var(--app-line); overflow-wrap: anywhere; }
+.record-name { display: flex; min-width: 0; gap: 12px; align-items: center; }
+.record-icon { flex: 0 0 42px; height: 42px; display: grid; place-items: center; border-radius: 10px; background: var(--app-primary-soft); color: var(--app-primary); }
+.record-name h2 { margin: 0; font-size: 1rem; }.record-name p { margin: 4px 0 0; color: var(--app-muted); font-size: .875rem; }
+.record-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0; }.record-facts dt { color: var(--app-muted); font-size: .78rem; }.record-facts dd { margin: 5px 0 0; font-weight: 600; }
+.record-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }.record-actions :deep(.va-button) { min-height: 44px; }
+.record-menu { position: relative; }.record-menu summary { display: grid; place-items: center; width: 44px; height: 44px; border: 1px solid var(--app-line); border-radius: 8px; cursor: pointer; }.record-menu summary::-webkit-details-marker { display: none; }
+.record-menu > div { position: absolute; right: 0; z-index: 3; min-width: 150px; padding: 4px; border: 1px solid var(--app-line); border-radius: 8px; background: var(--app-surface); box-shadow: 0 6px 18px rgb(0 0 0 / 12%); }.record-menu button, .record-menu a { display: block; width: 100%; min-height: 44px; padding: 10px; border: 0; background: transparent; color: var(--app-ink); font: inherit; text-align: left; text-decoration: none; cursor: pointer; }.record-menu button:hover, .record-menu a:hover { background: var(--app-primary-soft); }
+@media (max-width: 1100px) { .farm-record { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); }.record-actions { grid-column: 1 / -1; } }
+@media (max-width: 600px) { .farm-record { grid-template-columns: minmax(0, 1fr); gap: 14px; }.record-actions { grid-column: auto; }.record-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
 
 
 .workspace-content .farmer-farms .farm-grid { gap: 14px; }
@@ -316,7 +358,7 @@ onMounted(() => farmsStore.load())
 .farms-panel { min-height: 300px; } 
 .farm-grid { 
   display: grid; 
-  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); 
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
   gap: 1.5rem; 
 }
 

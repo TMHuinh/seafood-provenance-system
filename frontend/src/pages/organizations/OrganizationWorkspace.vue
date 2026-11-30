@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
-import { VaIcon } from 'vuestic-ui'
+import { VaButton } from 'vuestic-ui'
 import EmptyState from '../../components/EmptyState.vue'
+import PageHeader from '../../components/PageHeader.vue'
 import { useOrganizationsStore } from '../../stores/organizations.store'
 import { roleLabels } from './model'
 import './organizations.css'
@@ -20,17 +21,20 @@ const permitted = computed(() => {
 
 <template>
   <main class="page-container org-page">
-    <header v-if="current && route.name === 'organizations'" class="workspace-header">
-      <span class="workspace-icon"><VaIcon name="domain" aria-hidden="true" /></span>
-      <div class="workspace-identity">
-        <p class="org-muted">Đơn vị nuôi trồng</p>
-        <h1>{{ current.organizationName }}</h1>
-        <span class="workspace-badge workspace-badge-active">{{ roleLabels[current.role] }}</span>
-      </div>
-    </header>
+    <PageHeader v-if="current && route.name === 'organizations'" :title="current.organizationName"
+      :context="current.role === 'OWNER' ? 'Thông tin đơn vị nuôi trồng' : 'Nơi làm việc'"
+      :description="roleLabels[current.role]">
+      <template v-if="current.role === 'OWNER'" #actions>
+        <VaButton icon="edit" :to="{ name: 'org-profile', params: { orgId: organizations.activeId } }">Chỉnh sửa hồ sơ</VaButton>
+      </template>
+    </PageHeader>
     <div v-if="permitted" class="workspace-body"><RouterView /></div>
     <EmptyState v-else title="Bạn không có quyền mở trang này">
       <RouterLink :to="{ name: 'organizations' }">Về thông tin đơn vị</RouterLink>
     </EmptyState>
   </main>
 </template>
+
+<style scoped>
+.workspace-body { min-width: 0; }
+</style>

@@ -55,6 +55,7 @@ async function save() {
     <EmptyState v-if="member?.role !== 'OWNER'" title="Chỉ chủ đơn vị được chỉnh sửa hồ sơ" />
     <form v-else class="org-panel org-stack" @submit.prevent="save">
       <VaAlert v-if="error" color="danger" role="alert">{{ error }}</VaAlert>
+      <h2>Thông tin đơn vị</h2>
       <div class="org-form-grid">
         <label class="org-select">Tên đơn vị
           <input v-model="form.name" maxlength="255" required :disabled="saving" autocomplete="organization" />
@@ -62,6 +63,12 @@ async function save() {
         <label class="org-select">Người đại diện
           <input v-model="form.representative" maxlength="255" :disabled="saving" />
         </label>
+        <label class="org-select">Mã số thuế hoặc đăng ký kinh doanh
+          <input v-model="form.taxCode" maxlength="50" :disabled="saving" />
+        </label>
+      </div>
+      <h2>Địa chỉ và liên hệ</h2>
+      <div class="org-form-grid">
         <label class="org-select">Địa chỉ
           <input v-model="form.address" maxlength="1000" :disabled="saving" autocomplete="street-address" />
         </label>
@@ -70,9 +77,6 @@ async function save() {
         </label>
         <label class="org-select">Email
           <input v-model="form.email" type="email" maxlength="255" :disabled="saving" autocomplete="email" />
-        </label>
-        <label class="org-select">Mã số thuế hoặc đăng ký kinh doanh
-          <input v-model="form.taxCode" maxlength="50" :disabled="saving" />
         </label>
       </div>
       <div class="org-actions">

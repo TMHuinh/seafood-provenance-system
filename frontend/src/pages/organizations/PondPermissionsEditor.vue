@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { VaIcon } from 'vuestic-ui'
+import { computed, ref } from 'vue'
+import { VaButton, VaIcon } from 'vuestic-ui'
+import FarmingDialog from '../../components/farming/FarmingDialog.vue'
 import { permissionLabels, type PondAction, type PondGrant, type WorkspacePond } from './model'
 import { updatePondGrants } from './staff-permissions'
 
@@ -12,6 +13,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ 'update:grants': [value: PondGrant[]] }>()
 const grantedPonds = computed(() => new Map(props.grants.map(grant => [grant.pondId, grant.actions])))
+const removingRead = ref<WorkspacePond>()
 const groups: { label: string; actions: PondAction[] }[] = [
   { label: 'Vụ nuôi', actions: ['BATCH_CREATE', 'BATCH_EDIT'] },
   { label: 'Nhật ký', actions: ['LOG_CREATE', 'LOG_EDIT', 'LOG_CONFIRM'] },
@@ -21,7 +23,18 @@ const groups: { label: string; actions: PondAction[] }[] = [
 
 function toggle(pondId: string, action: PondAction, event: Event) {
   const checked = (event.target as HTMLInputElement).checked
+  if (action === 'READ' && !checked) {
+    ;(event.target as HTMLInputElement).checked = true
+    removingRead.value = props.ponds.find(pond => pond.pondId === pondId)
+    return
+  }
   emit('update:grants', updatePondGrants(props.grants, pondId, action, checked))
+}
+
+function confirmRemoveRead() {
+  if (!removingRead.value) return
+  emit('update:grants', updatePondGrants(props.grants, removingRead.value.pondId, 'READ', false))
+  removingRead.value = undefined
 }
 </script>
 
@@ -56,6 +69,14 @@ function toggle(pondId: string, action: PondAction, event: Event) {
     </details>
   </div>
   <p v-else class="org-muted">Cơ sở của nhân viên chưa có ao để phân quyền.</p>
+  <FarmingDialog :model-value="Boolean(removingRead)" title="Bỏ quyền xem ao"
+    @update:model-value="value => { if (!value) removingRead = undefined }">
+    <p>Bỏ quyền xem tại <strong>{{ removingRead?.name }}</strong> cũng bỏ mọi quyền thao tác tại ao này trong bản nháp. Thay đổi chỉ áp dụng sau khi lưu.</p>
+    <template #actions>
+      <VaButton preset="secondary" autofocus @click="removingRead = undefined">Quay lại</VaButton>
+      <VaButton color="danger" @click="confirmRemoveRead">Bỏ quyền xem</VaButton>
+    </template>
+  </FarmingDialog>
 </template>
 
 <style scoped>

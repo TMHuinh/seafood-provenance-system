@@ -5,8 +5,11 @@ import QRCode from 'qrcode'
 import { VaAlert, VaButton, VaTextarea } from 'vuestic-ui'
 import { api } from '../api/client'
 import type { LotQr, LotQrResponse } from '../types/trace'
+import PublicationFields from '../pages/distributor/PublicationFields.vue'
 
-const props = defineProps<{ apiPath: string; lotCode: string }>()
+const props = defineProps<{ apiPath: string; lotCode: string; publication?: boolean }>()
+const emit = defineEmits<{ issued: [] }>()
+const policy = ref<{ mode: string; vietnamTime?: string }>({ mode: 'UNLIMITED' })
 const router = useRouter()
 const qr = ref<LotQr | null>(null)
 const loading = ref(false)
@@ -97,7 +100,7 @@ async function update(action: 'issue' | 'revoke' | 'reissue' = 'issue') {
   const body = action === 'reissue' ? { traceCode }
     : action === 'revoke'
       ? { reason: note, ...(canReissue.value !== undefined ? { traceCode } : {}) }
-      : undefined
+      : props.publication ? { policy: policy.value } : undefined
   try {
     const result = await api.post<LotQrResponse>(
       action === 'issue' ? path.value : `${path.value}/${action}`,
@@ -106,6 +109,7 @@ async function update(action: 'issue' | 'revoke' | 'reissue' = 'issue') {
     if (version === requestVersion) {
       applyResult(result)
       reason.value = ''
+      if (action === 'issue') emit('issued')
     }
   } catch (e) {
     if (version === requestVersion)
@@ -131,7 +135,8 @@ onBeforeUnmount(() => {
 <template>
   <section class="qr-panel" aria-label="QR công khai của lô" :aria-busy="loading || saving">
     <h4>QR truy xuất công khai</h4>
-    <p>
+    <p v-if="publication">Tất cả nhãn của chuyến dùng chung QR truy xuất.</p>
+    <p v-else>
       Một QR dùng chung cho các sản phẩm thuộc lô thu hoạch. QR giúp tra cứu nguồn gốc, không phải
       chứng nhận chất lượng hoặc mã chống sao chép.
     </p>
@@ -147,14 +152,11 @@ onBeforeUnmount(() => {
           Lô chưa được công khai. Phát hành QR sẽ cho phép bất kỳ ai có đường dẫn xem hồ sơ truy
           xuất của lô.
         </p>
-        <va-button
-          v-if="canIssue"
-          size="small"
-          :loading="saving"
-          :disabled="saving"
-          @click="update()"
-          >Phát hành QR công khai</va-button
-        >
+        <form v-if="canIssue" class="issue-form" @submit.prevent="update()">
+          <PublicationFields v-if="publication" v-model="policy" />
+          <va-button :type="publication ? 'submit' : 'button'" size="small" :loading="saving" :disabled="saving"
+            @click="!publication && update()">Phát hành QR công khai</va-button>
+        </form>
         <p v-else>
           Nhà phân phối phát hành QR sau khi xác nhận nhận hàng, đóng gói và kiểm định. Chủ cơ sở có thể xem và tải mã đã
           phát hành tại đây.
@@ -171,7 +173,9 @@ onBeforeUnmount(() => {
         </template>
       </template>
       <template v-else>
-        <p>QR đang công khai. Đường dẫn giữ nguyên khi hành trình được cập nhật.</p>
+        <p v-if="qr.public_closed_at">QR đã được đóng.</p>
+        <p v-else-if="qr.public_expires_at && Date.parse(qr.public_expires_at) <= Date.now()">QR đã hết hạn công khai.</p>
+        <p v-else>QR đang công khai. Đường dẫn giữ nguyên khi hành trình được cập nhật.</p>
         <p v-if="qr.issuer">Tổ chức phát hành: {{ qr.issuer.name }}</p>
         <p v-else>QR cũ do cơ sở nuôi phát hành.</p>
         <va-alert v-if="localHost" color="warning"
@@ -233,6 +237,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.issue-form { display: grid; justify-items: start; gap: 12px; }
 .qr-panel {
   display: grid;
   gap: 16px;

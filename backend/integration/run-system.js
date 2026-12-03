@@ -532,9 +532,62 @@ async function main() {
   assert.equal(packagingJob.status, 'SUCCESS')
   assert.equal(await contract.getDataHash(packagingJob.event_id),
     require('../src/modules/blockchain/blockchain.service').hashData(packaged.packaging))
-  const issued = await api('POST', qrPath, distributor.token, {})
+  const issued = await api('POST', qrPath, distributor.token, { policy: { mode: '30' } })
   const code = issued.qr.trace_code
+  assert.ok(Date.parse(issued.qr.public_expires_at) > Date.now() + 29 * 86400000)
   assert.equal((await api('POST', `/transports/${trip.id}/qr`, distributor.token, {})).qr.trace_code, code)
+  const distributorReceipts = await api('GET', '/distributor/receipts', distributor.token)
+  assert.ok(distributorReceipts.items.some(item => item.id === trip.id))
+  assert.equal((await api('GET', `/distributor/receipts/${trip.id}`, distributor.token)).trip.id, trip.id)
+  const distributorPackaging = await api('GET', '/distributor/packaging', distributor.token)
+  assert.ok(distributorPackaging.items.some(item => item.id === trip.id && item.packaging))
+  const distributorQr = await api('GET', `/distributor/qr/${code}`, distributor.token)
+  let publicationVersion = distributorQr.qr.publication_version
+  const publicationPath = `/distributor/qr/${code}/publication`
+  const publication = action => api('POST', publicationPath, distributor.token, {
+    action, version: publicationVersion, transportId: trip.id,
+    ...(action === 'CLOSE' ? {} : { policy: { mode: '15' } }),
+  })
+  let updatedPublication = await publication('SET')
+  publicationVersion = updatedPublication.qr.publication_version
+  assert.ok(Date.parse(updatedPublication.qr.public_expires_at) > Date.now() + 14 * 86400000)
+  updatedPublication = await publication('CLOSE')
+  publicationVersion = updatedPublication.qr.publication_version
+  assert.equal(updatedPublication.qr.display_status, 'CLOSED')
+  assert.equal((await api('GET', `/public/trace/${code}`, null)).status, 'CLOSED')
+  updatedPublication = await publication('EXTEND')
+  publicationVersion = updatedPublication.qr.publication_version
+  assert.equal(updatedPublication.qr.display_status, 'CLOSED', 'extending a closed QR does not reopen it')
+  updatedPublication = await publication('REOPEN')
+  publicationVersion = updatedPublication.qr.publication_version
+  assert.equal(updatedPublication.qr.display_status, 'ACTIVE')
+  assert.equal((await api('GET', `/public/trace/${code}`, null)).status, 'ACTIVE')
+  assert.ok((await api('GET', '/distributor/qr?search=' + encodeURIComponent(code), distributor.token)).items.some(item => item.trace_code === code))
+  pass('distributor receipt/packaging/QR workspaces; QR expiry SET → CLOSE → EXTEND → REOPEN and public status')
+
+  const labelConfiguration = {
+    commercialName: 'Tôm sú tươi sống', netKg: 0.5, expiry: '', storage: 'Bảo quản lạnh từ 0–4 °C',
+    template: 'classic', width: 60, height: 80, showHarvest: true, showPackaging: true,
+  }
+  const saveRequestId = randomUUID()
+  const savedLabel = await api('POST', `/distributor/labels/${code}/versions`, distributor.token,
+    { requestId: saveRequestId, configuration: labelConfiguration })
+  assert.equal(savedLabel.version.snapshot.groups[0].name, 'STANDARD')
+  assert.equal((await api('POST', `/distributor/labels/${code}/versions`, distributor.token,
+    { requestId: saveRequestId, configuration: labelConfiguration })).version.id, savedLabel.version.id)
+  assert.equal((await api('GET', `/distributor/labels/${code}`, distributor.token)).versions[0].id, savedLabel.version.id)
+  const printItems = [{ versionId: savedLabel.version.id, group: 'STANDARD', copies: 2 }]
+  const pdfRequestId = randomUUID()
+  const pdfRequest = await api('POST', '/distributor/labels/print-requests', distributor.token,
+    { requestId: pdfRequestId, operation: 'PDF', items: printItems })
+  assert.equal((await api('POST', '/distributor/labels/print-requests', distributor.token,
+    { requestId: pdfRequestId, operation: 'PDF', items: printItems })).id, pdfRequest.id)
+  const printRequest = await api('POST', '/distributor/labels/print-requests', distributor.token,
+    { requestId: randomUUID(), operation: 'PRINT', items: printItems })
+  const printHistory = await api('GET', '/distributor/labels/print-requests?page=1', distributor.token)
+  assert.ok(printHistory.items.some(item => item.id === pdfRequest.id && item.items[0].versionId === savedLabel.version.id))
+  assert.ok(printHistory.items.some(item => item.id === printRequest.id && item.operation === 'PRINT'))
+  pass('save label version → idempotent PDF request → browser print request → print history/reprint data')
   const trace = await api('GET', `/public/trace/${code}`, null)
   assert.equal(trace.status, 'ACTIVE')
   assert.equal(trace.trace.proof.status, 'MATCH')
@@ -643,11 +696,14 @@ async function main() {
   }
   watchBrowser(page)
   await page.goto(`${webUrl}/login`)
+  assert.ok(await page.locator('.auth-brand img').evaluate(image => image.naturalWidth > 0))
+  assert.equal(await page.locator('link[rel="icon"]').getAttribute('href'), '/logo.png')
   await page.locator('input[type=email]').fill(farmer.email)
   await page.locator('input[type=password]').fill(farmer.password)
   await page.locator('button[type="submit"]').click()
   await page.waitForURL(`${webUrl}/`)
   await page.getByRole('heading', { name: 'Tổng quan nuôi trồng' }).waitFor()
+  assert.ok(await page.locator('.brand-badge img').evaluate(image => image.naturalWidth > 0))
   await page.goto(`${webUrl}/quan-ly/ao-nuoi?from=bookmark`)
   await page.waitForURL(`${webUrl}/management/ponds?from=bookmark`)
   await page.getByRole('heading', { name: 'Ao nuôi', exact: true }).waitFor()
@@ -802,6 +858,7 @@ async function main() {
   const pdf = await page.pdf({ format: 'A4', printBackground: true })
   assert.ok(pdf.length > 1000)
   assert.equal(pdf.subarray(0, 5).toString(), '%PDF-')
+  assert.ok(pdf.toString('latin1').includes('/Subtype /Image'), 'report PDF embeds the official logo image')
   await page.goto(`${webUrl}/statistics/production`)
   await page.getByText('20 kg', { exact: true }).first().waitFor()
   const downloading = page.waitForEvent('download')
@@ -814,12 +871,48 @@ async function main() {
   await page.setViewportSize({ width: 390, height: 844 })
   const publicPage = await browser.newPage({ viewport: { width: 390, height: 844 } })
   watchBrowser(publicPage)
+  await publicPage.goto(`${webUrl}/trace/${code}`)
+  assert.ok(await publicPage.locator('.trace-brand img').evaluate(image => image.naturalWidth > 0))
   await publicPage.goto(`${webUrl}/trace/${code}/report`)
   await publicPage.getByRole('heading', { name: 'Báo cáo kết quả truy xuất' }).waitFor()
+  assert.ok(await publicPage.locator('.document-brand img').evaluate(image => image.naturalWidth > 0))
   await publicPage.getByText(packagingInput.inspectionResult, { exact: true }).waitFor()
   await publicPage.getByText('Khối lượng gửi', { exact: false }).waitFor()
   await publicPage.getByText('Khối lượng thực nhận', { exact: false }).waitFor()
   pass('browser login → lot search → private report/PDF → production; mobile public report without login')
+
+  const distributorPage = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+  watchBrowser(distributorPage)
+  await distributorPage.goto(`${webUrl}/login`)
+  await distributorPage.locator('input[type=email]').fill(distributor.email)
+  await distributorPage.locator('input[type=password]').fill(distributor.password)
+  await distributorPage.locator('button[type="submit"]').click()
+  await distributorPage.waitForURL(`${webUrl}/distributor`)
+  await distributorPage.goto(`${webUrl}/distributor/labels?qr=${code}`)
+  await distributorPage.getByRole('heading', { name: 'In nhãn sản phẩm' }).waitFor()
+  await distributorPage.getByLabel('Tên thương mại (tùy chọn)').waitFor()
+  assert.ok(await distributorPage.locator('.label-preview svg image').count())
+  await distributorPage.getByLabel('Khổ nhãn').selectOption('100x150')
+  await distributorPage.getByLabel('Tên thương mại (tùy chọn)').fill('Tôm sú E2E qua trình duyệt')
+  await distributorPage.getByRole('button', { name: 'Lưu cấu hình' }).click()
+  await distributorPage.getByText('Đã lưu phiên bản 2.', { exact: true }).waitFor()
+  await distributorPage.getByRole('button', { name: /Thêm vào danh sách in/ }).click()
+  const pdfDownloadPromise = distributorPage.waitForEvent('download', { timeout: 60000 }).catch(() => null)
+  await distributorPage.getByRole('button', { name: 'Xuất PDF', exact: true }).click()
+  const labelDownload = await pdfDownloadPromise
+  assert.ok(labelDownload, 'PDF export should download; visible UI errors: ' +
+    (await distributorPage.locator('[role="alert"]').allTextContents()).join(' | '))
+  assert.equal(labelDownload.suggestedFilename(), 'nhan-thuy-san-xanh.pdf')
+  const labelPdfPath = await labelDownload.path()
+  assert.ok(labelPdfPath && readFileSync(labelPdfPath).length > 1000)
+  await distributorPage.getByText('Đã ghi nhận yêu cầu xuất PDF.', { exact: true }).waitFor()
+  await distributorPage.getByRole('button', { name: 'Mở lại yêu cầu' }).first().click()
+  await distributorPage.getByText('Đã mở lại các phiên bản và số lượng của yêu cầu in.', { exact: true }).waitFor()
+  await distributorPage.getByRole('button', { name: /In .* nhãn/ }).click()
+  await distributorPage.getByText('Đã ghi nhận yêu cầu in.', { exact: true }).waitFor()
+  assert.deepEqual(errors, [])
+  pass('distributor browser UI saves label version, exports PDF, restores print history and reprints')
+
   await api(
     'POST',
     `/transports/${trip.id}/qr/revoke`,
@@ -831,7 +924,7 @@ async function main() {
   assert.equal((await api('GET', `/public/trace/${secondCode}`, null)).status, 'ACTIVE')
   assert.equal((await api('GET', `/public/trace/${code}/report`, null)).trace, undefined)
   await publicPage.reload()
-  await publicPage.getByText('QR đã được thu hồi.', { exact: false }).waitFor()
+  await publicPage.getByRole('alert').filter({ hasText: 'QR đã thu hồi' }).waitFor()
   assert.equal(await publicPage.getByRole('button', { name: /In \/ Lưu PDF/ }).isDisabled(), true)
   assert.deepEqual(errors, [])
   pass('QR revoke authorization; same public URL stops returning dossier and disables PDF')

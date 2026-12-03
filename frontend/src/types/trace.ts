@@ -6,6 +6,9 @@ export interface LotQr {
   revocation_reason: string | null
   issuer_organization_id: string | null
   issuer: { name: string } | null
+  public_expires_at?: string | null
+  public_closed_at?: string | null
+  publication_version?: number
 }
 
 export interface LotQrResponse { success: boolean; qr: LotQr | null; canIssue: boolean; canRevoke: boolean; canReissue?: boolean }
@@ -50,6 +53,9 @@ export interface PublicTrace {
   }
 }
 
+export const unavailableQrLabels = { REVOKED: 'QR đã được thu hồi', CLOSED: 'QR đã được đóng', EXPIRED: 'QR đã hết hạn công khai' }
+
 export type PublicTraceResponse = { success: boolean } & (
-  { status: 'ACTIVE'; trace: PublicTrace } | { status: 'REVOKED'; trace?: never }
+  { status: 'ACTIVE'; trace: PublicTrace; expiresAt?: string }
+  | { status: keyof typeof unavailableQrLabels; trace?: never }
 )

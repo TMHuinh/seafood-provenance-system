@@ -81,7 +81,7 @@ const navigation = computed(() => {
     }))
   }
   return [
-    { name: 'home', label: 'Tổng quan', icon: 'dashboard', group: 'Không gian làm việc', active: route.name === 'home' },
+    { name: authStore.user?.role === 'DISTRIBUTOR' ? 'distributor-overview' : 'home', label: 'Tổng quan', icon: 'dashboard', group: 'Không gian làm việc', active: ['home', 'distributor-overview'].includes(String(route.name)) },
     ...(authStore.user?.role === 'TRANSPORTER'
       ? [
           {
@@ -100,8 +100,13 @@ const navigation = computed(() => {
             label: 'Hàng nhận',
             group: 'Quản lý nghiệp vụ',
             icon: 'inventory_2',
-            active: route.name === 'receipts',
+            active: ['receipts', 'receipt-detail'].includes(String(route.name)) && route.query.source !== 'packaging',
           },
+          { name: 'distributor-packaging', label: 'Đóng gói & kiểm định', icon: 'fact_check',
+            active: route.name === 'distributor-packaging' || (route.name === 'receipt-detail' && route.query.source === 'packaging') },
+          { name: 'distributor-qr', label: 'Danh sách mã QR', icon: 'qr_code_2', group: 'Quản lý mã QR',
+            active: ['distributor-qr', 'distributor-qr-detail'].includes(String(route.name)) },
+          { name: 'distributor-labels', label: 'In nhãn sản phẩm', icon: 'print', active: route.name === 'distributor-labels' },
         ]
       : []),
     ...(authStore.user?.role === 'ADMIN'
@@ -143,6 +148,12 @@ const pageTitles: Record<string, string> = {
   'farming-logs': 'Nhật ký nuôi',
   transports: 'Vận chuyển',
   receipts: 'Hàng nhận',
+  'receipt-detail': 'Chi tiết chuyến hàng',
+  'distributor-overview': 'Tổng quan',
+  'distributor-packaging': 'Đóng gói & kiểm định',
+  'distributor-qr': 'Danh sách mã QR',
+  'distributor-qr-detail': 'Chi tiết mã QR',
+  'distributor-labels': 'In nhãn sản phẩm',
   lots: 'Tìm kiếm lô hàng',
   production: 'Thống kê sản lượng',
   'lot-report': 'Báo cáo truy xuất',
@@ -224,19 +235,7 @@ async function handleHome() {
         @click="handleHome"
       >
         <span class="brand-badge" aria-hidden="true">
-          <svg
-            viewBox="0 0 24 24"
-            width="22"
-            height="22"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.8"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <path d="M3 17c3-6 7-9 10-10-3 2-4 5-4 7 2-2 5-3 8-2" />
-            <path d="M15 12c-2-4-1-8 2-9-1 4 0 7 4 8" />
-          </svg>
+          <img src="/logo.png" alt="" width="40" height="40" />
         </span>
         <span class="brand-text">
           <strong>Thủy sản Xanh</strong>
@@ -402,6 +401,7 @@ async function handleHome() {
   background: var(--app-primary);
   color: white;
 }
+.brand-badge img { display: block; width: 100%; height: 100%; object-fit: contain; border-radius: inherit; }
 .brand-text {
   display: grid;
   line-height: 1.3;

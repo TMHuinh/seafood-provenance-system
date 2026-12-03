@@ -29,9 +29,10 @@ const listQuery = computed(() => {
   return result
 })
 const report = ref<LotReportResponse | null>(null)
-const loading = ref(false); const error = ref(''); const revoked = ref(false)
+const loading = ref(false); const error = ref(''); const unavailable = ref('')
 const previousTitle = document.title
 let version = 0
+let expiryTimer: ReturnType<typeof setTimeout> | undefined
 const trace = computed(() => report.value?.trace)
 const sourceUrl = computed(() => new URL(router.resolve({ path: route.path }).href, window.location.origin).href)
 const proofLabels: Record<string, string> = { MATCH: 'Hash hồ sơ thu hoạch khớp Blockchain', MISMATCH: 'Hash hồ sơ thu hoạch không khớp Blockchain', PENDING: 'Chưa có bằng chứng thu hoạch được xác nhận để đối soát', UNAVAILABLE: 'Không thể đối soát Blockchain tại thời điểm lập báo cáo' }
@@ -57,14 +58,19 @@ function details(values: Record<string, string | number | null>) {
   return Object.entries(values).filter(([, value]) => value !== null).map(([key, value]) => `${detailLabels[key] || key}: ${value}`).join('; ') || 'Chưa có chi tiết công khai'
 }
 async function load() {
+  clearTimeout(expiryTimer)
   const current = ++version
-  loading.value = true; error.value = ''; revoked.value = false; report.value = null
+  loading.value = true; error.value = ''; unavailable.value = ''; report.value = null
   try {
     let response: LotReportResponse
     if (publicReport.value) {
       const data = await api.get<PublicTraceResponse & { generatedAt: string }>(`/public/trace/${encodeURIComponent(String(route.params.traceCode))}/report`, false)
       if (current !== version) return
-      if (data.status === 'REVOKED') { revoked.value = true; return }
+      if (data.status !== 'ACTIVE') {
+        unavailable.value = { REVOKED: 'thu hồi', CLOSED: 'đóng', EXPIRED: 'hết hạn công khai' }[data.status]
+        return
+      }
+      if (data.expiresAt) expiryTimer = setTimeout(load, Math.max(250, Math.min(Date.parse(data.expiresAt) - Date.now(), 2147483647)))
       response = { trace: data.trace, generatedAt: data.generatedAt, qrStatus: 'ACTIVE', history: [] }
     } else {
       response = await api.get<LotReportResponse>(`/lots/${encodeURIComponent(String(route.params.lotId))}/report`)
@@ -73,10 +79,26 @@ async function load() {
   } catch (cause) { if (current === version) error.value = cause instanceof Error ? cause.message : 'Không lập được báo cáo truy xuất' }
   finally { if (current === version) loading.value = false }
 }
-function printReport() { if (report.value && !loading.value) window.print() }
+async function printReport() {
+  if (!report.value || loading.value) return
+  if (publicReport.value) await load()
+  if (report.value && !loading.value) window.print()
+}
+function checkVisibility() { if (publicReport.value && !document.hidden && !loading.value) void load() }
+function restore(event: PageTransitionEvent) { if (event.persisted && publicReport.value) void load() }
 watch(() => route.path, load, { immediate: true })
-onMounted(() => { document.body.dataset.reportPrint = 'true' })
-onUnmounted(() => { version++; document.title = previousTitle; delete document.body.dataset.reportPrint })
+onMounted(() => {
+  document.body.dataset.reportPrint = 'true'
+  document.addEventListener?.('visibilitychange', checkVisibility)
+  window.addEventListener?.('pageshow', restore)
+})
+onUnmounted(() => {
+  version++; clearTimeout(expiryTimer)
+  document.removeEventListener?.('visibilitychange', checkVisibility)
+  window.removeEventListener?.('pageshow', restore)
+  document.title = previousTitle
+  delete document.body.dataset.reportPrint
+})
 </script>
 
 <template>
@@ -88,12 +110,12 @@ onUnmounted(() => { version++; document.title = previousTitle; delete document.b
     </div>
     <LoadingState v-if="loading" />
     <va-alert v-else-if="error" color="danger" role="alert">{{ error }} <va-button preset="secondary" @click="load">Thử lại</va-button></va-alert>
-    <va-alert v-else-if="revoked" color="warning" role="alert">QR đã được thu hồi. Không thể lập báo cáo công khai cho mã này.</va-alert>
+    <va-alert v-else-if="unavailable" color="warning" role="alert">QR đã {{ unavailable }}. Không thể lập báo cáo công khai cho mã này.</va-alert>
     <nav v-if="managementView && report && !loading" class="report-sections no-print" aria-label="Các mục báo cáo">
       <a href="#report-origin">Nguồn gốc</a><a href="#report-proof">Kiểm tra</a><a href="#report-logs">Nhật ký</a><a href="#report-transport">Vận chuyển</a><a v-if="report.history.length" href="#report-history">Lịch sử</a><a href="#report-packaging">Đóng gói</a>
     </nav>
     <article v-if="report && trace" class="report-document">
-      <header class="document-header"><p class="brand">THỦY SẢN XANH · TRUY XUẤT NGUỒN GỐC</p><h1>Báo cáo kết quả truy xuất</h1><p class="lot-code">Lô {{ trace.lotCode }}</p><p>Lập lúc {{ date(report.generatedAt, true) }} (giờ Việt Nam) · {{ publicReport ? 'Bản công khai' : 'Bản quản lý' }}</p></header>
+      <header class="document-header"><div class="document-brand"><img src="/logo.png" alt="" width="44" height="44" /><span>THỦY SẢN XANH · TRUY XUẤT NGUỒN GỐC</span></div><h1>Báo cáo kết quả truy xuất</h1><p class="lot-code">Lô {{ trace.lotCode }}</p><p>Lập lúc {{ date(report.generatedAt, true) }} (giờ Việt Nam) · {{ publicReport ? 'Bản công khai' : 'Bản quản lý' }}</p></header>
       <p v-if="report.qrStatus === 'REVOKED'" class="report-warning" role="alert">QR của lô này đã thu hồi. Báo cáo quản lý chỉ phục vụ tra soát hồ sơ.</p>
       <section id="report-origin"><h2>1. Nguồn gốc và thu hoạch</h2><dl class="origin-grid">
         <div><dt>Cơ sở nuôi</dt><dd>{{ trace.farm.name || 'Chưa có thông tin' }}</dd></div><div><dt>Địa chỉ</dt><dd>{{ trace.farm.address || 'Chưa có thông tin' }}</dd></div>
@@ -137,7 +159,7 @@ onUnmounted(() => { version++; document.title = previousTitle; delete document.b
 .report-sections { display: flex; flex-wrap: wrap; gap: .5rem 1rem; padding: .75rem 1rem; margin-bottom: 1rem; border: 1px solid var(--app-line); border-radius: var(--app-radius); background: var(--app-surface); }
 .report-sections a { color: var(--app-primary); padding: .35rem 0; }
 .report-document { background: var(--app-surface, white); padding: clamp(20px, 4vw, 48px); border: 1px solid var(--app-line); border-radius: var(--app-radius); color: var(--app-ink); overflow-wrap: anywhere; }
-.document-header { border-bottom: 2px solid var(--app-primary); padding-bottom: 22px; margin-bottom: 24px; } .brand { font-weight: 650; font-size: .8rem; letter-spacing: .05em; color: var(--app-primary-dark); } h1 { font-size: clamp(1.5rem, 3vw, 2rem); margin: 12px 0; } .lot-code { font-weight: 600; }
+.document-header { border-bottom: 2px solid var(--app-primary); padding-bottom: 22px; margin-bottom: 24px; } .document-brand { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: .8rem; letter-spacing: .05em; color: var(--app-primary-dark); } .document-brand img { width: 38px; height: 38px; object-fit: contain; border-radius: 9px; } h1 { font-size: clamp(1.5rem, 3vw, 2rem); margin: 12px 0; } .lot-code { font-weight: 600; }
 section { margin: 28px 0; } h2 { font-size: 1.1rem; margin-bottom: 12px; } h3 { font-size: 1rem; } p { margin: 10px 0; line-height: 1.6; }
 .origin-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 24px; } dt { font-size: .8rem; color: var(--app-muted); margin-bottom: 4px; } dd { margin: 0; font-weight: 550; }
 .proof-result { padding: 12px; background: var(--app-primary-soft); font-weight: 600; border-left: 3px solid var(--app-primary); } .proof-result.mismatch, .report-warning { border-left: 3px solid var(--app-danger, #b64242); background: #fff2f0; color: #8b2525; padding: 12px; }

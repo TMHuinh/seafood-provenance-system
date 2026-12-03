@@ -1,4 +1,5 @@
 const { lockPondAction } = require('../ponds/pond-access')
+const { publicationExpiry, nextPublication } = require('../trace/qr-publication')
 
 const vietnamDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' })
 const fail = (message, status) => { throw Object.assign(new Error(message), { status }) }
@@ -81,6 +82,13 @@ async function revokeQr(db, qr, reason) {
   return updated.qr
 }
 
+async function auditPublication(tx, actor, code, operation, before, after, policy) {
+  await tx.query(`
+    INSERT INTO public.audit_logs(user_id, entity_type, entity_id, action, old_data, new_data)
+    VALUES ($1, 'QR_PUBLICATION', $2, 'UPDATE', $3, $4)
+  `, [actor, code, before, { ...after, operation, policy: policy ?? null }])
+}
+
 function createReceivingService({
   db = require('../../config/postgres'), now = () => new Date(), lockAction = lockPondAction,
 } = {}) {
@@ -113,7 +121,7 @@ function createReceivingService({
     return write ? db.withTransaction(work) : work(db)
   }
 
-  async function receivingQr(actor, transport, action, reason, traceCode) {
+  async function receivingQr(actor, transport, action, reason, traceCode, policy) {
     const write = action !== 'GET'
     const work = async tx => {
       const { trip, org } = await receivedTrip(tx, actor, transport, write)
@@ -134,11 +142,14 @@ function createReceivingService({
       }
       if (action === 'REISSUE' && qr.status !== 'REVOKED') fail('Mã QR hiện vẫn đang hoạt động', 409)
       if (action === 'REISSUE' || (action === 'ISSUE' && !qr)) {
+        const issuedAt = now()
+        const expiresAt = policy === undefined ? null : publicationExpiry(policy, issuedAt)
         const inserted = await one(tx, `
-          INSERT INTO public.lot_trace_codes AS qr(lot_id,issued_by,issuer_organization_id,issuance_transport_id,created_at)
-          VALUES($1,$2,$3,$4,clock_timestamp()) RETURNING to_jsonb(qr) AS qr
-        `, [trip.harvest_lot_id, actor, trip.recipient_organization_id, trip.id])
+          INSERT INTO public.lot_trace_codes AS qr(lot_id,issued_by,issuer_organization_id,issuance_transport_id,created_at,public_expires_at)
+          VALUES($1,$2,$3,$4,$5,$6) RETURNING to_jsonb(qr) AS qr
+        `, [trip.harvest_lot_id, actor, trip.recipient_organization_id, trip.id, issuedAt, expiresAt])
         qr = inserted.qr
+        if (policy !== undefined) await auditPublication(tx, actor, qr.trace_code, 'ISSUE', null, { expiresAt }, policy)
       } else if (action === 'REVOKE') {
         qr = await revokeQr(tx, qr, reason)
       }
@@ -149,6 +160,26 @@ function createReceivingService({
         canRevoke: publisher && qr.status === 'ACTIVE', canReissue: Boolean(packaged) && publisher && qr.status === 'REVOKED' }
     }
     return write ? db.withTransaction(work) : work(db)
+  }
+
+  async function updatePublication(actor, transport, code, action, input) {
+    return db.withTransaction(async tx => {
+      const { trip } = await receivedTrip(tx, actor, transport, true)
+      const qr = await currentQr(tx, trip.id, { lock: true })
+      if (qr?.trace_code !== code || qr.issuer_organization_id !== trip.recipient_organization_id) {
+        fail('Không tìm thấy mã QR trong phạm vi quản lý', 404)
+      }
+      const next = nextPublication(action, qr, input, now())
+      const updated = await one(tx, `
+        UPDATE public.lot_trace_codes AS qr
+        SET public_expires_at = $2, public_closed_at = $3, publication_version = publication_version + 1
+        WHERE trace_code = $1 RETURNING to_jsonb(qr) AS qr
+      `, [code, next.expiresAt, next.closedAt])
+      await auditPublication(tx, actor, code, action, {
+        expiresAt: qr.public_expires_at, closedAt: qr.public_closed_at,
+      }, next, input.policy)
+      return projectQr(updated.qr, null)
+    })
   }
 
   async function revokeLegacy(actor, lot, reason) {
@@ -174,7 +205,7 @@ function createReceivingService({
     })
   }
 
-  return { packaging, receivingQr, revokeLegacy }
+  return { packaging, receivingQr, revokeLegacy, updatePublication }
 }
 
 module.exports = { ...createReceivingService(), createReceivingService }

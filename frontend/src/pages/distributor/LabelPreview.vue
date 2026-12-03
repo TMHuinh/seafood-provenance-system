@@ -1,0 +1,41 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { brandLogoUrl, labelArt, labelColors, type LabelConfig, type LabelGroup, type LabelSnapshot } from './labels'
+
+const props = defineProps<{ configuration: LabelConfig; snapshot: LabelSnapshot; group: LabelGroup }>()
+const emit = defineEmits<{ overflow: [boolean] }>()
+const canvas = typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d')
+const fontsReady = ref(false)
+onMounted(async () => { await document.fonts.ready; fontsReady.value = true })
+const art = computed(() => {
+  const font = fontsReady.value ? '"Be Vietnam Pro"' : 'sans-serif'
+  const output = labelArt(props.configuration, props.snapshot, props.group, (value, size, bold) => {
+    if (!canvas) return value.length * size * .55
+    canvas.font = `${bold ? 700 : 400} ${size * 10}px ${font}`
+    return canvas.measureText(value).width / 10
+  })
+  return output
+})
+</script>
+
+<template>
+  <div class="label-preview">
+    <svg :viewBox="`0 0 ${art.width} ${art.height}`" role="img" aria-label="Bản xem trước nhãn có mã QR" @vue:updated="emit('overflow', art.overflow)" @vue:mounted="emit('overflow', art.overflow)">
+      <rect width="100%" height="100%" fill="#fff" />
+      <rect v-if="art.classic" y="0" width="100%" height="1.3" fill="#08766b" />
+      <rect v-for="(shape, index) in art.shapes" :key="'shape-' + index" :x="shape.x" :y="shape.y"
+        :width="shape.width" :height="shape.height" :fill="shape.fill" />
+      <image :href="brandLogoUrl" :x="art.logo.x" :y="art.logo.y" :width="art.logo.size" :height="art.logo.size" preserveAspectRatio="xMidYMid meet" />
+      <text v-for="(line, index) in art.texts" :key="'text-' + index" :x="line.x" :y="line.y"
+        :font-size="line.size" :font-weight="line.bold ? 700 : 400" :fill="labelColors[line.ink]">{{ line.value }}</text>
+      <rect :x="art.qr.x" :y="art.qr.y" :width="art.qr.size" :height="art.qr.size" fill="#fff" />
+      <path :d="art.qr.cells.map(cell => `M${cell.x} ${cell.y}h${art.qr.module}v${art.qr.module}h-${art.qr.module}z`).join('')" fill="#111" shape-rendering="crispEdges" />
+    </svg>
+    <p v-if="art.overflow" class="dist-error" role="alert">Nội dung vượt vùng in. Hãy rút gọn hoặc chọn khổ lớn hơn.</p>
+  </div>
+</template>
+
+<style scoped>
+.label-preview { display: grid; gap: 14px; justify-items: center; grid-template-columns: minmax(0, 1fr); }
+svg { display: block; width: min(100%, 290px); max-height: 460px; background: white; overflow: hidden; box-shadow: 0 12px 38px rgb(16 47 59 / 18%); font-family: 'Be Vietnam Pro', sans-serif; }
+</style>

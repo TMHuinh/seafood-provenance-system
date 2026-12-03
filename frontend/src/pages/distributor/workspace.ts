@@ -40,6 +40,9 @@ export function shortCode(code: string) { return code.length > 18 ? code.slice(0
 export function errorMessage(cause: unknown) { return cause instanceof Error ? cause.message : 'Không tải được dữ liệu. Vui lòng thử lại.' }
 
 export const publicQrStates = ['ACTIVE', 'EXPIRING']
+export function isQrPublic(qr: DistributorQr, now: number) {
+  return publicQrStates.includes(qr.display_status) && (!qr.public_expires_at || Date.parse(qr.public_expires_at) > now)
+}
 export function qrTimeLeft(qr: DistributorQr, now: number) {
   if (!publicQrStates.includes(qr.display_status)) return labels[qr.display_status]
   if (!qr.public_expires_at) return 'Không giới hạn'

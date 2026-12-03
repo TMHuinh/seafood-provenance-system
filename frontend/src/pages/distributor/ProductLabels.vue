@@ -12,12 +12,13 @@ import {
   browserPrintPlan, defaults, fromSpecification, groupName, groups, sizes,
   type LabelConfig, type LabelDocument, type LabelGroup, type LabelSnapshot, type LabelSource, type LabelVersion,
 } from './labels'
-import { date, errorMessage, kg, labels, shortCode, type DistributorQr } from './workspace'
+import { date, errorMessage, isQrPublic, kg, labels, shortCode, useClock, type DistributorQr } from './workspace'
 
 interface LabelRecord { source: LabelSource; versions: LabelVersion[] }
 interface PrintItem { versionId: string; version: number; group: LabelGroup['name']; copies: number; code: string; lotCode: string }
-interface PrintRequest { id: string; operation: 'PDF' | 'PRINT'; created_at: string; actor: string; items: PrintItem[] }
-interface Selected { record: LabelRecord; status: string; versionId?: string }
+type PdfMode = 'templates' | 'all-copies'
+interface PrintRequest { id: string; operation: 'PDF' | 'PRINT'; pdfMode?: PdfMode | null; created_at: string; actor: string; items: PrintItem[] }
+interface Selected { record: LabelRecord; qr: DistributorQr; versionId?: string }
 interface Queued { code: string; version: LabelVersion; group: LabelGroup; copies: number }
 
 const route = useRoute()
@@ -31,7 +32,9 @@ const active = ref('')
 const form = ref<LabelConfig>()
 const draftGroup = ref<LabelGroup['name']>('STANDARD')
 const queued = ref<Queued[]>([])
-const fullPdf = ref(false)
+const pdfMode = ref<PdfMode | ''>('templates')
+const choosePdfMode = ref(false)
+const now = useClock()
 const history = ref<PrintRequest[]>([])
 const historyPage = ref(1)
 const historyMore = ref(false)
@@ -69,10 +72,15 @@ const snapshot = computed<LabelSnapshot | undefined>(() => {
 const previewGroup = computed(() => snapshot.value?.groups.find(g => g.name === draftGroup.value) || snapshot.value?.groups[0])
 const totalCopies = computed(() => queued.value.reduce((sum, item) => sum + Number(item.copies), 0))
 const printPlan = computed(() => browserPrintPlan(queued.value.map(item => item.copies)))
-const pdfPages = computed(() => fullPdf.value ? totalCopies.value : queued.value.length)
+const pdfPages = computed(() => pdfMode.value === 'all-copies' ? totalCopies.value : queued.value.length)
 const suggestedWeight = computed(() => current.value ? fromSpecification(current.value.record.source.specification) : 0)
-const canPrint = computed(() => queued.value.length > 0 && queued.value.length <= 50 && totalCopies.value <= 5000 &&
+const validQueue = computed(() => queued.value.length > 0 && queued.value.length <= 50 && totalCopies.value <= 5000 &&
   queued.value.every(item => Number.isInteger(item.copies) && item.copies > 0))
+const hasUnavailableQr = computed(() => queued.value.some(item => {
+  const qr = selected.value[item.code]?.qr
+  return !qr || !isQrPublic(qr, now.value)
+}))
+const canPrint = computed(() => validQueue.value && !hasUnavailableQr.value)
 let searchTimer: ReturnType<typeof setTimeout> | undefined
 let searchVersion = 0
 let disposed = false
@@ -112,20 +120,30 @@ function openVersion(code: string, id?: string) {
   const version = entry.record.versions.find(v => v.id === id)
   form.value = version ? { ...version.configuration } : defaults(entry.record.source)
 }
-async function fetchCode(code: string, displayStatus?: string) {
-  if (selected.value[code]) return selected.value[code]!
-  const [record, status] = await Promise.all([
+async function fetchQr(code: string) {
+  const { qr } = await api.get<{ qr: DistributorQr }>(`/distributor/qr/${encodeURIComponent(code)}`)
+  const entry = selected.value[code]
+  if (entry) entry.qr = qr
+  return qr
+}
+async function fetchCode(code: string, row?: DistributorQr) {
+  const existing = selected.value[code]
+  if (existing) {
+    await fetchQr(code)
+    return existing
+  }
+  const [record, qr] = await Promise.all([
     api.get<LabelRecord>(`/distributor/labels/${encodeURIComponent(code)}`),
-    displayStatus ? Promise.resolve(displayStatus) : api.get<{ qr: DistributorQr }>(`/distributor/qr/${encodeURIComponent(code)}`).then(data => data.qr.display_status),
+    row ?? fetchQr(code),
   ])
-  selected.value[code] = { record, status, versionId: record.versions[0]?.id }
+  selected.value[code] = { record, qr, versionId: record.versions[0]?.id }
   return selected.value[code]!
 }
-async function choose(code: string, displayStatus?: string) {
+async function choose(code: string, row?: DistributorQr) {
   if (busy.value) return
   busy.value = true; error.value = ''; message.value = ''
   try {
-    const entry = await fetchCode(code, displayStatus)
+    const entry = await fetchCode(code, row)
     if (!disposed && active.value !== code) openVersion(code, entry.versionId)
   } catch (cause) { if (!disposed) error.value = errorMessage(cause) }
   finally { busy.value = false }
@@ -169,8 +187,10 @@ async function restore(request: PrintRequest) {
   busy.value = true; error.value = ''; message.value = ''
   try {
     const restored: Queued[] = []
+    const entries = new Map<string, Selected>()
     for (const item of request.items) {
-      const entry = await fetchCode(item.code)
+      const entry = entries.get(item.code) ?? await fetchCode(item.code)
+      entries.set(item.code, entry)
       let version = entry.record.versions.find(value => value.id === item.versionId)
       if (!version) {
         entry.record = await api.get<LabelRecord>('/distributor/labels/' + item.code)
@@ -182,14 +202,15 @@ async function restore(request: PrintRequest) {
     }
     if (disposed) return
     queued.value = restored
-    fullPdf.value = false
+    choosePdfMode.value = request.operation === 'PDF' && !request.pdfMode
+    pdfMode.value = request.operation === 'PDF' ? request.pdfMode ?? '' : 'templates'
     if (restored[0]) openVersion(restored[0].code, restored[0].version.id)
     message.value = 'Đã mở lại các phiên bản và số bản của yêu cầu in.'
   } catch (cause) { if (!disposed) error.value = errorMessage(cause) }
   finally { busy.value = false }
 }
 async function output(operation: 'PDF' | 'PRINT') {
-  if (busy.value || !canPrint.value) return
+  if (busy.value || !canPrint.value || (operation === 'PDF' && !pdfMode.value)) return
   busy.value = true; error.value = ''; message.value = ''
   try {
     const documents: LabelDocument[] = queued.value.map(item => ({
@@ -197,15 +218,19 @@ async function output(operation: 'PDF' | 'PRINT') {
       copies: item.copies,
     }))
     const items = queued.value.map(item => ({ versionId: item.version.id, group: item.group.name, copies: item.copies }))
-    const pdfMode = fullPdf.value ? 'all-copies' : 'templates'
+    const mode = pdfMode.value || 'templates'
     const pageCount = pdfPages.value
+    const qrs = await Promise.all([...new Set(queued.value.map(item => item.code))].map(fetchQr))
+    if (disposed) return
+    if (qrs.some(qr => !isQrPublic(qr, Date.now()))) throw new Error('Chỉ có thể in hoặc xuất PDF khi mã QR đang công khai.')
     const renderer = await import('./labels-print')
     const prepared = await renderer.prepareLabels(documents)
-    const bytes = operation === 'PDF' ? await renderer.labelPdf(documents, prepared, pdfMode) : null
+    const bytes = operation === 'PDF' ? await renderer.labelPdf(documents, prepared, mode) : null
     if (disposed) return
-    const key = JSON.stringify({ operation, items, ...(operation === 'PDF' && { pdfMode }) })
+    const request = { operation, items, ...(operation === 'PDF' && { pdfMode: mode }) }
+    const key = JSON.stringify(request)
     if (retryPrint?.key !== key) retryPrint = { key, id: crypto.randomUUID() }
-    await api.post('/distributor/labels/print-requests', { operation, items, requestId: retryPrint.id })
+    await api.post('/distributor/labels/print-requests', { ...request, requestId: retryPrint.id })
     if (disposed) return
     retryPrint = undefined
     if (historyPage.value === 1) void getHistory()
@@ -240,7 +265,7 @@ async function output(operation: 'PDF' | 'PRINT') {
             <p v-else-if="!rows.length" class="dist-muted">Không tìm thấy mã QR phù hợp.</p>
             <ul v-else class="code-options">
               <li v-for="row in rows" :key="row.trace_code">
-                <button type="button" :disabled="busy || !row.packaging" :aria-pressed="row.trace_code === active" @click="choose(row.trace_code, row.display_status)">
+                <button type="button" :disabled="busy || !row.packaging" :aria-pressed="row.trace_code === active" @click="choose(row.trace_code, row)">
                   <span class="material-icons dist-icon" aria-hidden="true">inventory_2</span>
                   <span class="code-option-copy"><strong :title="row.trace_code">{{ shortCode(row.trace_code) }}</strong><small>{{ SPECIES_LABELS[row.species] || row.species }} · {{ row.packaging ? kg.format(row.packaging.quantity) + ' kg' : 'Chưa có hồ sơ đóng gói' }}</small><small :title="row.transport_code">{{ shortCode(row.transport_code) }}</small></span>
                   <span class="dist-badge" :data-state="row.display_status">{{ labels[row.display_status] }}</span>
@@ -254,7 +279,7 @@ async function output(operation: 'PDF' | 'PRINT') {
           </section>
           <section v-if="form && current" class="dist-card dist-pad dist-stack" aria-labelledby="config-title">
             <SectionHeading id="config-title" icon="layers" title="Thông tin & mẫu nhãn" description="Cấu hình nhãn cho lô hàng đã chọn.">
-              <span class="dist-badge" :data-state="current.status">{{ labels[current.status] }}</span>
+              <span class="dist-badge" :data-state="current.qr.display_status">{{ labels[current.qr.display_status] }}</span>
             </SectionHeading>
             <p class="label-source-note"><span class="material-icons" aria-hidden="true">info</span><span>{{ current.record.source.lotCode }} · {{ kg.format(current.record.source.totalKg) }} kg đã đóng gói · {{ current.record.source.specification }}</span></p>
             <form id="label-configuration" class="dist-stack" @submit.prevent="save">
@@ -302,7 +327,7 @@ async function output(operation: 'PDF' | 'PRINT') {
               </button>
             </div>
             <LabelPreview :configuration="form" :snapshot="snapshot" :group="previewGroup" @overflow="previewOverflow = $event" />
-            <p class="label-source-note"><span class="material-icons" aria-hidden="true">qr_code_2</span><span>{{ labels[current?.status || ''] || 'Trạng thái công khai chưa xác định' }} · {{ kg.format(previewGroup.suggested) }} nhãn gợi ý cho nhóm {{ groupName[previewGroup.name].toLowerCase() }}</span></p>
+            <p class="label-source-note"><span class="material-icons" aria-hidden="true">qr_code_2</span><span>{{ labels[current?.qr.display_status || ''] || 'Trạng thái công khai chưa xác định' }} · {{ kg.format(previewGroup.suggested) }} nhãn gợi ý cho nhóm {{ groupName[previewGroup.name].toLowerCase() }}</span></p>
           </template>
           <EmptyState v-else :title="form ? 'Nhập khối lượng tịnh và khổ nhãn hợp lệ' : 'Chưa chọn chuyến hàng'" />
         </section>
@@ -317,7 +342,7 @@ async function output(operation: 'PDF' | 'PRINT') {
             <thead><tr><th scope="col">Lô / phiên bản</th><th scope="col">Nhóm nhãn</th><th scope="col">Khổ</th><th scope="col">Số bản in</th><th scope="col">Thao tác</th></tr></thead>
             <tbody><tr v-for="(item,index) in queued" :key="item.version.id + item.group.name">
               <td data-label="Lô / phiên bản"><div>{{ item.version.snapshot.source.lotCode }} · v{{ item.version.version }}
-                <small v-if="selected[item.code] && !['ACTIVE','EXPIRING'].includes(selected[item.code]!.status)">QR {{ labels[selected[item.code]!.status]?.toLowerCase() }}</small></div></td>
+                <small v-if="selected[item.code] && !isQrPublic(selected[item.code]!.qr, now)">QR hiện không công khai</small></div></td>
               <td data-label="Nhóm">{{ groupName[item.group.name] }} · {{ kg.format(item.group.netKg) }} kg</td>
               <td data-label="Khổ">{{ item.version.configuration.width }} × {{ item.version.configuration.height }} mm</td>
               <td data-label="Số bản in"><label class="dist-field"><input v-model.number="item.copies" :aria-label="`Số bản in · ${item.version.snapshot.source.lotCode} · v${item.version.version} · ${groupName[item.group.name]}`" type="number" step="1" min="1" max="5000" :disabled="busy" /></label></td>
@@ -326,10 +351,23 @@ async function output(operation: 'PDF' | 'PRINT') {
           </table>
         </div>
         <div v-if="queued.length" class="print-options">
-          <label class="dist-row"><input v-model="fullPdf" type="checkbox" :disabled="busy" /> Xuất PDF đủ số bản</label>
-          <p class="dist-muted">PDF mặc định có một trang cho mỗi mẫu nhãn trong danh sách.</p>
+          <template v-if="choosePdfMode">
+            <p class="dist-muted">Yêu cầu cũ chưa lưu chế độ xuất PDF. Chọn chế độ cho lần xuất này.</p>
+            <label class="dist-field">Chế độ xuất PDF
+              <select v-model="pdfMode" aria-label="Chế độ xuất PDF" :disabled="busy">
+                <option disabled value="">Chọn chế độ</option>
+                <option value="templates">Một trang mỗi mẫu</option>
+                <option value="all-copies">Xuất PDF đủ số bản</option>
+              </select>
+            </label>
+          </template>
+          <template v-else>
+            <label class="dist-row"><input v-model="pdfMode" type="checkbox" true-value="all-copies" false-value="templates" :disabled="busy" /> Xuất PDF đủ số bản</label>
+            <p class="dist-muted">PDF mặc định có một trang cho mỗi mẫu nhãn trong danh sách.</p>
+          </template>
         </div>
-        <p v-if="queued.length && !canPrint" class="dist-error" role="status">Nhập số bản nguyên dương cho mỗi mẫu. Mỗi yêu cầu tối đa 50 mẫu và 5.000 bản.</p>
+        <p v-if="hasUnavailableQr" class="dist-error" role="status">Chỉ có thể in hoặc xuất PDF khi tất cả mã QR trong danh sách đang công khai.</p>
+        <p v-if="queued.length && !validQueue" class="dist-error" role="status">Nhập số bản nguyên dương cho mỗi mẫu. Mỗi yêu cầu tối đa 50 mẫu và 5.000 bản.</p>
       </section>
       <section class="dist-card dist-pad dist-stack">
         <SectionHeading icon="history" title="Lịch sử yêu cầu in" description="Lưu số bản yêu cầu. Số trang PDF và số bản thực tế đã in không có trong lịch sử." />
@@ -354,14 +392,14 @@ async function output(operation: 'PDF' | 'PRINT') {
     </div>
     <section class="dist-card print-bar" aria-label="Thao tác in nhãn">
         <div class="print-context">
-          <span class="dist-badge" :data-state="canPrint ? 'FULL' : undefined">{{ canPrint ? 'Sẵn sàng in' : queued.length ? 'Kiểm tra số bản in' : 'Chưa có nhãn trong danh sách in' }}</span>
+          <span class="dist-badge" :data-state="canPrint ? 'FULL' : undefined">{{ canPrint ? 'Sẵn sàng in' : hasUnavailableQr ? 'QR hiện không công khai' : queued.length ? 'Kiểm tra số bản in' : 'Chưa có nhãn trong danh sách in' }}</span>
           <small v-if="current" :title="current.record.source.transportCode">{{ shortCode(current.record.source.transportCode) }}</small>
-          <small v-if="canPrint">{{ kg.format(totalCopies) }} bản yêu cầu · PDF {{ kg.format(pdfPages) }} trang</small>
+          <small v-if="canPrint">{{ kg.format(totalCopies) }} bản yêu cầu<template v-if="pdfMode"> · PDF {{ kg.format(pdfPages) }} trang</template></small>
           <small v-if="current && !queued.length">{{ current.record.source.specification }}</small>
         </div>
         <div class="dist-row print-actions">
           <button v-if="form" class="dist-button" type="submit" form="label-configuration" :disabled="busy || !dirty || !validWeight || !previewGroup || previewOverflow"><span class="material-icons" aria-hidden="true">save</span>Lưu phiên bản</button>
-          <va-button preset="secondary" icon="picture_as_pdf" :disabled="busy || !canPrint" @click="output('PDF')">Tải PDF</va-button>
+          <va-button preset="secondary" icon="picture_as_pdf" :disabled="busy || !canPrint || !pdfMode" @click="output('PDF')">Tải PDF</va-button>
           <va-button icon="print" :disabled="busy || !canPrint" @click="output('PRINT')">In nhãn</va-button>
         </div>
         <p v-if="canPrint && printPlan.dialogCopies > 1" class="dist-muted print-instructions">

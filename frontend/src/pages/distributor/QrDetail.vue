@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { VaButton } from 'vuestic-ui'
+import { VaButton, VaTextarea } from 'vuestic-ui'
 import QRCode from 'qrcode'
 import { api, ApiError } from '../../api/client'
 import PageHeader from '../../components/PageHeader.vue'
@@ -11,17 +11,19 @@ import { dismissOnBackdrop } from '../../components/overlay-dismiss'
 import CopyCode from './CopyCode.vue'
 import PublicationFields from './PublicationFields.vue'
 import SectionHeading from './SectionHeading.vue'
-import { date, errorMessage, kg, labels, publicQrStates, qrTimeLeft, useClock, type DistributorQr } from './workspace'
+import { date, errorMessage, isQrPublic, kg, labels, publicQrStates, qrTimeLeft, useClock, type DistributorQr } from './workspace'
 import { SPECIES_LABELS } from '../../types'
+import type { LotQrResponse } from '../../types/trace'
 
 interface Audit { id: string; created_at: string; actor: string | null; old_data: { expiresAt: string | null } | null; new_data: { operation: string; expiresAt: string | null } }
 interface Detail { qr: DistributorQr; history: Audit[] }
-type Action = 'SET' | 'EXTEND' | 'CLOSE' | 'REOPEN'
-const actionLabels = { SET: 'Thiết lập thời hạn', EXTEND: 'Gia hạn', CLOSE: 'Đóng mã QR', REOPEN: 'Mở lại', ISSUE: 'Phát hành' }
+type Action = 'SET' | 'EXTEND' | 'CLOSE' | 'REOPEN' | 'REVOKE' | 'REISSUE'
+const actionLabels = { SET: 'Thiết lập thời hạn', EXTEND: 'Gia hạn', CLOSE: 'Đóng mã QR', REOPEN: 'Mở lại', ISSUE: 'Phát hành', REVOKE: 'Thu hồi QR', REISSUE: 'Phát hành mã mới' }
 const route = useRoute()
 const router = useRouter()
 const code = computed(() => String(route.params.traceCode))
 const data = ref<Detail>()
+const receiving = ref<LotQrResponse>()
 const loading = ref(true)
 const saving = ref(false)
 const error = ref('')
@@ -30,11 +32,15 @@ const actionError = ref('')
 const image = ref('')
 const dialog = ref<HTMLDialogElement>()
 const action = ref<Action>('SET')
+const reason = ref('')
+const validReason = computed(() => reason.value.trim().length >= 3 && reason.value.trim().length <= 500)
 const keep = ref(false)
 const policy = ref<{ mode: string; vietnamTime?: string }>({ mode: 'UNLIMITED' })
 const url = computed(() => new URL(router.resolve({ name: 'trace', params: { traceCode: code.value } }).href, window.location.origin).href)
 let version = 0
 const qr = computed(() => data.value?.qr)
+const canRevoke = computed(() => receiving.value?.qr?.trace_code === code.value && receiving.value?.canRevoke === true)
+const canReissue = computed(() => receiving.value?.qr?.trace_code === code.value && receiving.value?.canReissue === true)
 const now = useClock()
 const publishedFrom = computed(() => data.value?.history.find(item => item.new_data.operation === 'REOPEN')?.created_at || qr.value?.created_at)
 const expiryProgress = computed(() => {
@@ -52,10 +58,14 @@ const canKeep = computed(() => qr.value?.display_status === 'CLOSED' && (!qr.val
 async function load() {
   const current = ++version
   loading.value = true; error.value = ''
+  receiving.value = undefined
   try {
     const result = await api.get<Detail>(`/distributor/qr/${encodeURIComponent(code.value)}`)
-    if (current === version) data.value = result
-  } catch (cause) { if (current === version) { data.value = undefined; error.value = errorMessage(cause) } }
+    if (current !== version) return
+    data.value = result
+    const capabilities = await api.get<LotQrResponse>(`/transports/${result.qr.transport_id}/qr`)
+    if (current === version) receiving.value = capabilities
+  } catch (cause) { if (current === version) error.value = errorMessage(cause) }
   finally { if (current === version) loading.value = false }
 }
 watch(code, () => { data.value = undefined; feedback.value = ''; dialog.value?.close(); void load() }, { immediate: true })
@@ -77,15 +87,36 @@ async function open(which: Action) {
   action.value = which; keep.value = which === 'REOPEN' && canKeep.value
   policy.value = { mode: which === 'EXTEND' ? '7' : 'UNLIMITED' }
   actionError.value = ''
+  reason.value = ''
   await nextTick()
   dialog.value?.showModal()
 }
 function close() { if (!saving.value) dialog.value?.close() }
 async function save() {
-  if (!qr.value || saving.value) return
+  if (!qr.value || saving.value || (action.value === 'REVOKE' && (!canRevoke.value || !validReason.value)) ||
+    (action.value === 'REISSUE' && !canReissue.value)) return
   const current = code.value
+  const path = `/transports/${qr.value.transport_id}/qr`
   saving.value = true; actionError.value = ''
   try {
+    if (action.value === 'REVOKE') {
+      await api.post(`${path}/revoke`, { traceCode: current, reason: reason.value.trim() })
+      if (current === code.value) {
+        dialog.value?.close()
+        feedback.value = 'Đã thu hồi mã QR.'
+        await load()
+      }
+      return
+    }
+    if (action.value === 'REISSUE') {
+      const result = await api.post<LotQrResponse>(`${path}/reissue`, { traceCode: current })
+      if (current === code.value && result.qr) {
+        dialog.value?.close()
+        await router.push({ name: 'distributor-qr-detail', params: { traceCode: result.qr.trace_code } })
+        feedback.value = 'Đã phát hành mã QR mới.'
+      }
+      return
+    }
     const result = await api.post<Detail>(`/distributor/qr/${current}/publication`, {
       action: action.value, version: qr.value.publication_version, transportId: qr.value.transport_id,
       ...(action.value === 'CLOSE' || keep.value ? {} : { policy: policy.value }),
@@ -140,7 +171,9 @@ async function save() {
               <va-button v-if="['CLOSED','EXPIRED'].includes(qr.display_status)" preset="secondary" icon="lock_open" @click="open('REOPEN')">Mở lại</va-button>
               <va-button v-if="qr.display_status !== 'CLOSED'" preset="secondary" color="danger" icon="lock" @click="open('CLOSE')">Đóng QR</va-button>
             </template>
-            <RouterLink v-if="qr.packaging" class="dist-button" :to="{ name: 'distributor-labels', query: { qr: qr.trace_code } }"><span class="material-icons" aria-hidden="true">print</span>In nhãn sản phẩm</RouterLink>
+            <va-button v-if="canRevoke" preset="secondary" color="danger" icon="block" @click="open('REVOKE')">Thu hồi QR</va-button>
+            <va-button v-if="canReissue" preset="secondary" icon="qr_code_2" @click="open('REISSUE')">Phát hành mã mới</va-button>
+            <RouterLink v-if="qr.packaging && isQrPublic(qr, now)" class="dist-button" :to="{ name: 'distributor-labels', query: { qr: qr.trace_code } }"><span class="material-icons" aria-hidden="true">print</span>In nhãn sản phẩm</RouterLink>
             <RouterLink class="dist-button" :to="{ name: 'receipt-detail', params: { transportId: qr.transport_id } }"><span class="material-icons" aria-hidden="true">local_shipping</span>Xem chuyến</RouterLink>
           </div>
         </section>
@@ -187,13 +220,18 @@ async function save() {
       <form class="dist-pad dist-stack" @submit.prevent="save">
         <h2 id="publication-title">{{ actionLabels[action] }}</h2>
         <p v-if="action === 'CLOSE'">Hồ sơ sẽ ngừng công khai ngay. Có thể mở lại bằng cùng đường dẫn.</p>
+        <template v-else-if="action === 'REVOKE'">
+          <p>Thu hồi vô hiệu hóa vĩnh viễn đường dẫn này. Tem đã in sẽ báo mã đã thu hồi khi quét.</p>
+          <va-textarea v-model="reason" label="Lý do thu hồi (3–500 ký tự)" input-aria-label="Lý do thu hồi" maxlength="500" :disabled="saving" />
+        </template>
+        <p v-else-if="action === 'REISSUE'">Mã mới sẽ có đường dẫn công khai mới. Mã cũ vẫn ở trạng thái thu hồi.</p>
         <template v-else>
           <p v-if="action === 'EXTEND'">Số ngày cộng từ hạn hiện tại nếu hạn còn hiệu lực. Nếu đã hết hạn, tính từ lúc gia hạn.</p>
           <label v-if="action === 'REOPEN' && canKeep"><input v-model="keep" type="checkbox" /> Giữ thời hạn hiện tại</label>
           <PublicationFields v-if="!keep" v-model="policy" :anchor="action === 'EXTEND' ? qr?.public_expires_at : undefined" />
         </template>
         <p v-if="actionError" role="alert" class="dist-error">{{ actionError }}</p>
-        <div class="dist-row"><va-button type="button" preset="secondary" :disabled="saving" @click="close">Hủy</va-button><va-button type="submit" :color="action === 'CLOSE' ? 'danger' : 'primary'" :loading="saving">{{ action === 'CLOSE' ? 'Xác nhận đóng' : 'Lưu thay đổi' }}</va-button></div>
+        <div class="dist-row"><va-button type="button" preset="secondary" :disabled="saving" @click="close">Hủy</va-button><va-button type="submit" :color="['CLOSE', 'REVOKE'].includes(action) ? 'danger' : 'primary'" :loading="saving" :disabled="action === 'REVOKE' && (!validReason || !canRevoke) || action === 'REISSUE' && !canReissue">{{ action === 'CLOSE' ? 'Xác nhận đóng' : action === 'REVOKE' ? 'Xác nhận thu hồi' : action === 'REISSUE' ? 'Xác nhận phát hành' : 'Lưu thay đổi' }}</va-button></div>
       </form>
     </dialog>
   </main>

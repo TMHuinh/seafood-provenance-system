@@ -20,7 +20,9 @@ const app = express()
 app.disable('x-powered-by')
 app.use(
   cors({
-    origin: env.frontendUrl,
+    origin: env.enableCapacitorAndroid
+      ? [env.frontendUrl, 'https://localhost']
+      : env.frontendUrl,
     credentials: true,
   }),
 )

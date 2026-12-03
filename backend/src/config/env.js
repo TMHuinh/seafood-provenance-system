@@ -27,6 +27,7 @@ module.exports = Object.freeze({
   nodeEnv: process.env.NODE_ENV ?? 'development',
   port,
   frontendUrl: process.env.FRONTEND_URL ?? 'http://localhost:5173',
+  enableCapacitorAndroid: process.env.ENABLE_CAPACITOR_ANDROID === 'true',
   supabaseUrl: process.env.SUPABASE_URL,
   supabaseSecretKey: process.env.SUPABASE_SECRET_KEY,
   supabaseAnonKey: process.env.SUPABASE_ANON_KEY,

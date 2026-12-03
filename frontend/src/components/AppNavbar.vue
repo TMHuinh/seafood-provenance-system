@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { VaButton, VaIcon } from 'vuestic-ui'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -26,6 +26,8 @@ function switchOrganization(event: Event) {
 
 const mobileMenuOpen = ref(false)
 const mobileToggle = ref<HTMLButtonElement | null>(null)
+const distributorToggle = ref<HTMLButtonElement | null>(null)
+const sidebar = ref<HTMLElement | null>(null)
 const accountMenu = ref<HTMLDetailsElement | null>(null)
 const accountToggle = ref<HTMLElement | null>(null)
 watch(
@@ -42,7 +44,29 @@ watch(
 function closeMobileMenu() {
   if (!mobileMenuOpen.value) return
   mobileMenuOpen.value = false
-  mobileToggle.value?.focus()
+  const toggle = isDistributor.value ? distributorToggle.value : mobileToggle.value
+  toggle?.focus()
+}
+
+async function openDistributorNavigation() {
+  mobileMenuOpen.value = true
+  await nextTick()
+  sidebar.value?.querySelector<HTMLElement>('.distributor-drawer-close')?.focus()
+}
+
+function keepDrawerFocus(event: KeyboardEvent) {
+  if (!isDistributor.value || !mobileMenuOpen.value || !distributorToggle.value?.getClientRects().length) return
+  const items = sidebar.value?.querySelectorAll<HTMLElement>('.navbar-inner button, .navbar-inner a[href]')
+  if (!items?.length) return
+  const first = items[0]
+  const last = items[items.length - 1]
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault()
+    last?.focus()
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault()
+    first?.focus()
+  }
 }
 
 function closeAccountMenu(event: FocusEvent) {
@@ -59,6 +83,7 @@ function dismissAccountMenu(event: KeyboardEvent) {
 }
 
 const isTransporter = computed(() => authStore.user?.role === 'TRANSPORTER')
+const isDistributor = computed(() => authStore.user?.role === 'DISTRIBUTOR')
 const isAuthenticated = computed(() => authStore.isAuthenticated)
 const showNavbar = computed(() => !['login', 'register'].includes(String(route.name)))
 const initials = computed(() => {
@@ -81,7 +106,7 @@ const navigation = computed(() => {
     }))
   }
   return [
-    { name: 'home', label: 'Tổng quan', icon: 'dashboard', group: 'Không gian làm việc', active: route.name === 'home' },
+    { name: authStore.user?.role === 'DISTRIBUTOR' ? 'distributor-overview' : 'home', label: 'Tổng quan', icon: 'dashboard', group: 'Không gian làm việc', active: ['home', 'distributor-overview'].includes(String(route.name)) },
     ...(authStore.user?.role === 'TRANSPORTER'
       ? [
           {
@@ -100,8 +125,13 @@ const navigation = computed(() => {
             label: 'Hàng nhận',
             group: 'Quản lý nghiệp vụ',
             icon: 'inventory_2',
-            active: route.name === 'receipts',
+            active: route.name === 'receipts' || (route.name === 'receipt-detail' && route.query.source !== 'packaging'),
           },
+          { name: 'distributor-packaging', label: 'Đóng gói & kiểm định', icon: 'fact_check',
+            active: route.name === 'distributor-packaging' || (route.name === 'receipt-detail' && route.query.source === 'packaging') },
+          { name: 'distributor-qr', label: 'Danh sách mã QR', icon: 'qr_code_2', group: 'Quản lý mã QR',
+            active: ['distributor-qr', 'distributor-qr-detail'].includes(String(route.name)) },
+          { name: 'distributor-labels', label: 'In nhãn sản phẩm', icon: 'print', active: route.name === 'distributor-labels' },
         ]
       : []),
     ...(authStore.user?.role === 'ADMIN'
@@ -143,6 +173,12 @@ const pageTitles: Record<string, string> = {
   'farming-logs': 'Nhật ký nuôi',
   transports: 'Vận chuyển',
   receipts: 'Hàng nhận',
+  'receipt-detail': 'Chi tiết chuyến hàng',
+  'distributor-overview': 'Tổng quan',
+  'distributor-packaging': 'Đóng gói & kiểm định',
+  'distributor-qr': 'Danh sách mã QR',
+  'distributor-qr-detail': 'Chi tiết mã QR',
+  'distributor-labels': 'In nhãn sản phẩm',
   lots: 'Tìm kiếm lô hàng',
   production: 'Thống kê sản lượng',
   'lot-report': 'Báo cáo truy xuất',
@@ -151,6 +187,12 @@ const pageTitles: Record<string, string> = {
 const farmRoutes = ['farms', 'ponds', 'pond-batches', 'farming-logs']
 const breadcrumbs = computed(() => {
   const current = String(route.name)
+  if (isDistributor.value) {
+    const parent = current === 'distributor-qr-detail' ? 'distributor-qr' : current === 'receipt-detail'
+      ? route.query.source === 'packaging' ? 'distributor-packaging' : 'receipts' : undefined
+    return [...(parent ? [{ name: parent, label: pageTitles[parent], params: {} }] : []),
+      { name: current, label: pageTitles[current], params: {} }]
+  }
   const index = farmRoutes.indexOf(current)
   const names = current === 'farm-detail' ? ['farms', current]
     : current === 'pond-detail' ? ['farms', 'ponds', current]
@@ -207,15 +249,20 @@ async function handleHome() {
 <template>
   <header
     v-if="showNavbar"
+    ref="sidebar"
     class="app-navbar"
     @keydown.esc="closeMobileMenu"
+    @keydown.tab="keepDrawerFocus"
     :class="{
       'workspace-sidebar': isAuthenticated,
+      'is-distributor': isDistributor,
       'is-collapsed': collapsed,
       'menu-open': mobileMenuOpen,
     }"
   >
-    <div class="navbar-inner">
+    <button v-if="isDistributor && mobileMenuOpen" class="distributor-drawer-backdrop" type="button"
+      aria-label="Đóng điều hướng" tabindex="-1" @click="closeMobileMenu" />
+    <div class="navbar-inner" :class="{ 'distributor-drawer': isDistributor }">
       <button
         type="button"
         class="brand"
@@ -224,28 +271,19 @@ async function handleHome() {
         @click="handleHome"
       >
         <span class="brand-badge" aria-hidden="true">
-          <svg
-            viewBox="0 0 24 24"
-            width="22"
-            height="22"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.8"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <path d="M3 17c3-6 7-9 10-10-3 2-4 5-4 7 2-2 5-3 8-2" />
-            <path d="M15 12c-2-4-1-8 2-9-1 4 0 7 4 8" />
-          </svg>
+          <img src="/logo.png" alt="" width="40" height="40" />
         </span>
         <span class="brand-text">
           <strong>Thủy sản Xanh</strong>
           <small>Truy xuất nguồn gốc</small>
         </span>
       </button>
+      <button v-if="isDistributor" type="button" class="distributor-drawer-close" aria-label="Đóng điều hướng" @click="closeMobileMenu">
+        <va-icon name="close" size="20px" aria-hidden="true" />
+      </button>
 
       <button
-        v-if="isAuthenticated"
+        v-if="isAuthenticated && !isDistributor"
         ref="mobileToggle"
         type="button"
         class="mobile-menu-toggle"
@@ -256,7 +294,7 @@ async function handleHome() {
         <va-icon :name="mobileMenuOpen ? 'close' : 'menu'" aria-hidden="true" />
         <span>Điều hướng</span>
       </button>
-      <button v-if="isAuthenticated && mobileMenuOpen" class="mobile-nav-backdrop" type="button"
+      <button v-if="isAuthenticated && mobileMenuOpen && !isDistributor" class="mobile-nav-backdrop" type="button"
         aria-label="Đóng điều hướng" tabindex="-1" @click="closeMobileMenu" />
       <nav
         v-if="isAuthenticated"
@@ -297,8 +335,12 @@ async function handleHome() {
       </div>
     </div>
   </header>
-  <header v-if="showNavbar && isAuthenticated" class="workspace-topbar">
+  <header v-if="showNavbar && isAuthenticated" class="workspace-topbar" :class="{ 'is-distributor': isDistributor }">
     <div class="topbar-leading">
+      <button v-if="isDistributor" ref="distributorToggle" type="button" class="distributor-mobile-toggle sidebar-toggle"
+        aria-label="Mở điều hướng" :aria-expanded="mobileMenuOpen" aria-controls="workspace-navigation" @click="openDistributorNavigation">
+        <va-icon name="menu" size="22px" aria-hidden="true" />
+      </button>
       <button
         type="button"
         class="sidebar-toggle"
@@ -312,6 +354,9 @@ async function handleHome() {
       </button>
       <nav class="breadcrumbs" aria-label="Vị trí hiện tại">
         <ol>
+          <li v-if="isDistributor && route.name !== 'distributor-overview'" class="distributor-home-crumb">
+            <RouterLink :to="{ name: 'distributor-overview' }" aria-label="Tổng quan"><va-icon name="home" size="20px" aria-hidden="true" /></RouterLink>
+          </li>
           <li v-for="(item, index) in breadcrumbs" :key="item.name">
             <strong v-if="index === breadcrumbs.length - 1" aria-current="page">{{
               item.label
@@ -338,7 +383,11 @@ async function handleHome() {
     >
       <summary ref="accountToggle" :aria-label="`Tài khoản · ${authStore.fullName}`">
         <span class="user-avatar" aria-hidden="true">{{ initials || '·' }}</span>
-        <span class="account-label">{{ authStore.fullName }}</span>
+        <span v-if="isDistributor" class="account-label account-label--distributor">
+          <strong>{{ orgName || authStore.fullName }}</strong>
+          <small>{{ authStore.fullName }}</small>
+        </span>
+        <span v-else class="account-label">{{ authStore.fullName }}</span>
         <va-icon name="expand_more" size="18px" aria-hidden="true" />
       </summary>
       <div class="account-popover">
@@ -402,6 +451,7 @@ async function handleHome() {
   background: var(--app-primary);
   color: white;
 }
+.brand-badge img { display: block; width: 100%; height: 100%; object-fit: contain; border-radius: inherit; }
 .brand-text {
   display: grid;
   line-height: 1.3;
@@ -741,5 +791,120 @@ async function handleHome() {
   .brand-text small {
     font-size: 11px;
   }
+}
+.app-navbar.is-distributor {
+  scrollbar-width: none;
+  background: linear-gradient(160deg, var(--app-sidebar) 32%, var(--dist-sidebar-end));
+}
+.app-navbar.is-distributor .navbar-inner {
+  position: relative;
+  justify-content: flex-start;
+  gap: 24px;
+  padding: 24px 14px 160px;
+  isolation: isolate;
+}
+.app-navbar.is-distributor .navbar-inner::after {
+  position: absolute;
+  z-index: -1;
+  inset: auto 0 0;
+  height: min(265px, 28vh);
+  background: url('../assets/distributor-sidebar.svg') center bottom / 100% auto no-repeat;
+  pointer-events: none;
+  content: '';
+}
+.distributor-mobile-toggle.sidebar-toggle,
+.distributor-drawer-backdrop,
+.distributor-drawer-close { display: none; }
+.app-navbar.is-distributor::-webkit-scrollbar { display: none; }
+.app-navbar.is-distributor .brand-badge { border-radius: 11px; }
+.app-navbar.is-distributor .brand-text strong { color: #fff; }
+.app-navbar.is-distributor .brand-text small { color: var(--app-sidebar-text); }
+.app-navbar.is-distributor .nav-link { color: var(--app-sidebar-text); min-height: 46px; border-radius: 10px; padding-inline: 11px; font-size: 13px; }
+.app-navbar.is-distributor .nav-link.active {
+  color: #fff;
+  background: linear-gradient(110deg, var(--app-primary-dark), var(--dist-sidebar-active));
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 9%);
+}
+.app-navbar.is-distributor .nav-link:hover:not(.active) {
+  color: #fff;
+  background: rgb(255 255 255 / 8%);
+}
+.app-navbar.is-distributor .nav-link.active :deep(.va-icon) { color: #fff; }
+.workspace-topbar.is-distributor {
+  min-height: var(--app-header-height);
+  background: var(--app-surface);
+}
+.workspace-topbar.is-distributor .sidebar-toggle {
+  width: 44px;
+  height: 44px;
+  color: var(--app-primary-dark);
+  box-shadow: var(--app-shadow);
+}
+.workspace-topbar.is-distributor .user-avatar { color: #fff; background: var(--app-primary-dark); }
+.workspace-topbar.is-distributor .breadcrumbs a { color: var(--app-primary-dark); }
+.workspace-topbar.is-distributor .account-label--distributor {
+  display: grid;
+  gap: 1px;
+  line-height: 1.25;
+  max-width: 220px;
+}
+.account-label--distributor strong,
+.account-label--distributor small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.account-label--distributor strong { font-size: 13px; }
+.account-label--distributor small { color: var(--app-muted); font-size: 11px; font-weight: 450; }
+@media (min-width: 1024px) {
+  .app-navbar.is-distributor .brand { gap: 10px; padding-inline: 5px; }
+  .app-navbar.is-distributor .navbar-links { gap: 4px; }
+  .app-navbar.is-distributor .nav-group-label { margin: 14px 0 4px; padding-inline: 10px; }
+  .app-navbar.is-distributor .workspace-identity { margin-top: 0; padding-top: 16px; }
+  .app-navbar.is-distributor.is-collapsed .navbar-inner { padding-inline: 12px; }
+  .app-navbar.is-distributor.is-collapsed :is(.brand, .nav-link) { padding-inline: 0; }
+}
+@media (max-width: 1023px) {
+  .app-navbar.is-distributor { display: none; }
+  .app-navbar.is-distributor.menu-open { display: block; position: fixed; inset: 0; background: transparent; }
+  .distributor-drawer-backdrop { display: block; position: absolute; inset: 0; border: 0; background: rgb(7 28 36 / 52%); }
+  .app-navbar.is-distributor .navbar-inner {
+    width: min(310px, 88vw);
+    height: 100dvh;
+    flex-flow: column nowrap;
+    align-items: stretch;
+    overflow-y: auto;
+    background: linear-gradient(160deg, var(--app-sidebar) 32%, var(--dist-sidebar-end));
+  }
+  .app-navbar.is-distributor.menu-open .navbar-links {
+    position: static;
+    width: auto;
+    flex: 0 0 auto;
+    padding: 0;
+    overflow: visible;
+    background: none;
+  }
+  .app-navbar.is-distributor .nav-group-label { color: var(--app-sidebar-text); padding-inline: 10px; }
+  .app-navbar.is-distributor .workspace-identity { display: flex; gap: 12px; color: var(--app-sidebar-text); padding: 12px 10px; border-top: 1px solid var(--app-divider); }
+  .app-navbar.is-distributor .workspace-identity div { display: grid; overflow-wrap: anywhere; }
+  .app-navbar.is-distributor .workspace-identity strong { color: white; }
+  .distributor-drawer-close {
+    display: grid;
+    place-items: center;
+    position: absolute;
+    top: 26px;
+    right: 12px;
+    width: 44px;
+    height: 44px;
+    border: 1px solid var(--app-divider);
+    border-radius: 10px;
+    color: white;
+    background: var(--app-sidebar);
+  }
+  .app-navbar.is-distributor .brand { padding-inline-end: 47px; }
+  .distributor-mobile-toggle.sidebar-toggle { display: inline-flex; }
+}
+@media (max-width: 600px) {
+  .workspace-topbar.is-distributor .account-label--distributor { display: none; }
 }
 </style>

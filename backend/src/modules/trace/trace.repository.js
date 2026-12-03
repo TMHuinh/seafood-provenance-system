@@ -50,7 +50,7 @@ function createTraceRepository(db) {
     return rows.map(row => ({ snapshot: row.snapshot, eventId: row.event_id, record: byEvent.get(row.event_id) }))
   }
   return { visibleLot,findQrByLot,logs,transports,packaging,
-    findQr: code => result(db.from('lot_trace_codes').select('lot_id,status,issuance_transport_id').eq('trace_code',code).maybeSingle()),
+    findQr: code => result(db.from('lot_trace_codes').select('lot_id,status,issuance_transport_id,public_expires_at,public_closed_at').eq('trace_code',code).maybeSingle()),
     findLot: id => result(db.from('harvest_lots').select('id,batch_id,lot_code,quantity,provenance,blockchain_event_id').eq('id',id).maybeSingle()),
     proof: eventId => result(db.from('blockchain_records').select('status,data_hash,transaction_hash,contract_address,chain_id').eq('event_id',eventId).maybeSingle()),
   }

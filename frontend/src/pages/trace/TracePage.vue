@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { VaAlert, VaButton } from 'vuestic-ui'
 import LotPackagingDetails from '../../components/LotPackagingDetails.vue'
 import { api, ApiError } from '../../api/client'
 import { FARMING_LOG_TYPE_LABELS, SPECIES_LABELS } from '../../types'
-import type { PublicTraceResponse } from '../../types/trace'
+import { unavailableQrLabels, type PublicTraceResponse } from '../../types/trace'
 import TraceImage from './TraceImage.vue'
 import CollectionToolbar from '../../components/CollectionToolbar.vue'
 import { summarizeLogs, filterLogs } from './trace-logs'
@@ -14,6 +14,7 @@ const route = useRoute()
 const result = ref<PublicTraceResponse | null>(null)
 const loading = ref(false)
 const error = ref('')
+let expiryTimer: ReturnType<typeof setTimeout> | undefined
 const filters = reactive({ type: '', query: '', from: '', to: '' })
 const logPage = ref(1)
 const journal = ref<HTMLDetailsElement | null>(null)
@@ -122,6 +123,7 @@ function technicalDetails(details: Record<string, unknown> | null | undefined) {
   })
 }
 async function load() {
+  clearTimeout(expiryTimer)
   const version = ++requestVersion
   result.value = null
   Object.assign(filters, { type: '', query: '', from: '', to: '' })
@@ -133,7 +135,12 @@ async function load() {
       `/public/trace/${encodeURIComponent(String(route.params.traceCode ?? ''))}`,
       false,
     )
-    if (version === requestVersion) result.value = response
+    if (version === requestVersion) {
+      result.value = response
+      if (response.status === 'ACTIVE' && response.expiresAt) {
+        expiryTimer = setTimeout(load, Math.max(250, Math.min(Date.parse(response.expiresAt) - Date.now(), 2147483647)))
+      }
+    }
   } catch (e) {
     if (version === requestVersion)
       error.value =
@@ -145,8 +152,17 @@ async function load() {
   }
 }
 watch(() => route.params.traceCode, load, { immediate: true })
+function checkVisibility() { if (!document.hidden && !loading.value) void load() }
+function restore(event: PageTransitionEvent) { if (event.persisted) void load() }
+onMounted(() => {
+  document.addEventListener('visibilitychange', checkVisibility)
+  window.addEventListener('pageshow', restore)
+})
 onBeforeUnmount(() => {
   requestVersion++
+  clearTimeout(expiryTimer)
+  document.removeEventListener('visibilitychange', checkVisibility)
+  window.removeEventListener('pageshow', restore)
 })
 </script>
 
@@ -154,15 +170,7 @@ onBeforeUnmount(() => {
   <main class="trace-page" :aria-busy="loading">
     <header class="trace-header">
       <RouterLink class="trace-brand" to="/" aria-label="Thủy sản Xanh — Trang chủ">
-        <span class="brand-symbol" aria-hidden="true"
-          ><svg viewBox="0 0 32 32" fill="none">
-            <path
-              d="M5 12c4-6 7 6 11 0s7 6 11 0M5 20c4-6 7 6 11 0s7 6 11 0"
-              stroke="currentColor"
-              stroke-width="2.5"
-              stroke-linecap="round"
-            /></svg
-        ></span>
+        <img class="brand-symbol" src="/logo.png" alt="" width="40" height="40" />
         <span>Thủy sản Xanh<small>HỒ SƠ NGUỒN GỐC</small></span>
       </RouterLink>
       <span class="public-label"><span aria-hidden="true"></span>Thông tin công khai</span>
@@ -183,12 +191,12 @@ onBeforeUnmount(() => {
       <va-button @click="load">Thử lại</va-button>
     </section>
     <section
-      v-else-if="result?.status === 'REVOKED'"
+      v-else-if="result && result.status !== 'ACTIVE'"
       class="trace-card state revoked-state"
       role="status"
     >
       <span class="state-symbol" aria-hidden="true">!</span>
-      <h2>QR đã được thu hồi</h2>
+      <h2>{{ unavailableQrLabels[result.status] }}</h2>
       <p>
         Hồ sơ lô hàng không còn được công khai. Vui lòng liên hệ đơn vị cung cấp để biết thêm thông
         tin.
@@ -487,7 +495,7 @@ onBeforeUnmount(() => {
         <LotPackagingDetails :items="result.trace.packaging ?? []" public-view />
       </section>
       <footer class="trace-footer">
-        <span class="footer-brand">≈ Thủy sản Xanh</span>
+        <span class="footer-brand"><img src="/logo.png" alt="" width="28" height="28" />Thủy sản Xanh</span>
         <p>Thông tin theo lô · Cập nhật từ hồ sơ đã ghi nhận</p>
         <p>QR có thể được sao chép và không chứng minh tính xác thực của từng gói sản phẩm.</p>
       </footer>
@@ -533,17 +541,10 @@ onBeforeUnmount(() => {
   color: var(--app-muted);
 }
 .brand-symbol {
-  display: grid;
-  place-items: center;
   width: 40px;
   height: 40px;
   border-radius: 10px;
-  color: white;
-  background: var(--app-primary);
-}
-.brand-symbol svg {
-  width: 28px;
-  height: 28px;
+  object-fit: contain;
 }
 .public-label {
   font-size: 12px;
@@ -992,12 +993,15 @@ onBeforeUnmount(() => {
   font-size: 12px;
 }
 .footer-brand {
-  display: block;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   color: var(--app-primary-dark);
   font-size: 14px;
   font-weight: 600;
   margin-bottom: 12px;
 }
+.footer-brand img { width: 28px; height: 28px; object-fit: contain; border-radius: 7px; }
 .trace-footer p + p {
   margin-top: 8px;
 }

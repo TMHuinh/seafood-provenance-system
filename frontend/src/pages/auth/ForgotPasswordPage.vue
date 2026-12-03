@@ -42,13 +42,14 @@ async function handleSubmit() {
   <main class="auth-layout">
     <div class="auth-hero">
       <div class="hero-content">
-        <p class="auth-brand">Thủy sản Xanh</p>
+        <p class="auth-brand"><img src="/logo.png" alt="" width="48" height="48" />Thủy sản Xanh</p>
         <p class="hero-title">Từ vùng nuôi đến niềm tin.</p>
         <p class="hero-tagline">Kết nối từng công đoạn. Theo dõi từng lô hàng. Minh bạch nguồn gốc thủy sản.</p>
       </div>
     </div>
     <div class="auth-panel">
       <div class="auth-form-container">
+        <div class="auth-mobile-brand"><img src="/logo.png" alt="" width="40" height="40" /><span>Thủy sản Xanh</span></div>
         <router-link to="/login" class="auth-back">← Quay lại đăng nhập</router-link>
         <div class="auth-header">
           <h1>Quên mật khẩu</h1>

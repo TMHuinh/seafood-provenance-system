@@ -21,7 +21,7 @@ const stubs = {
     const component = tag => defineComponent({inheritAttrs:false,emits:['update:modelValue'],setup(_, {attrs,slots,emit}) {
       return () => h(tag, {...attrs,onInput:e=>emit('update:modelValue',e.target.value)}, slots.default?.());
     }});
-    export const VaButton=component('button'), VaAlert=component('aside'), VaTextarea=component('textarea'),
+    export const VaButton=component('button'), VaAlert=component('aside'), VaInput=component('input'), VaSelect=component('select'), VaTextarea=component('textarea'),
       VaBadge=component('span'), VaIcon=component('i'), VaCard=component('article'), VaCardContent=component('div'), VaInnerLoading=component('section');`),
 }
 async function compileSfc(path, extraStubs = {}, env) {
@@ -120,7 +120,7 @@ test('a packaged shipment without its own QR can publish but has no QR to downlo
   const view = mount({ get: async () => result(null, true) })
   try {
     await settle()
-    assert.equal(nodes(view.root).find(n => n.type === 'form'), undefined)
+    assert.ok(nodes(view.root).some(n => n.type === 'form'), 'the distributor can submit the QR publication form')
     assert.equal(nodes(view.root).find(n => n.props.download), undefined)
     assert.ok(button(view.root, 'Phát hành'))
   } finally { view.close() }

@@ -33,7 +33,9 @@ const loading = ref(false); const error = ref(''); const revoked = ref(false)
 const previousTitle = document.title
 let version = 0
 const trace = computed(() => report.value?.trace)
-const sourceUrl = computed(() => new URL(router.resolve({ path: route.path }).href, window.location.origin).href)
+const publicOrigin = (import.meta.env?.MODE === 'android' && import.meta.env.VITE_PUBLIC_WEB_ORIGIN)
+  || window.location.origin
+const sourceUrl = computed(() => new URL(router.resolve({ path: route.path }).href, publicOrigin).href)
 const proofLabels: Record<string, string> = { MATCH: 'Hash hồ sơ thu hoạch khớp Blockchain', MISMATCH: 'Hash hồ sơ thu hoạch không khớp Blockchain', PENDING: 'Chưa có bằng chứng thu hoạch được xác nhận để đối soát', UNAVAILABLE: 'Không thể đối soát Blockchain tại thời điểm lập báo cáo' }
 const publicProofLabels = {
   MATCH: 'Đã kiểm tra. Thông tin thu hoạch khớp với hồ sơ đã lưu.',

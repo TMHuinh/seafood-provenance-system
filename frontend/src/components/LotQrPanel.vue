@@ -22,15 +22,17 @@ const canReissue = ref<boolean>()
 let requestVersion = 0
 let imageVersion = 0
 const path = computed(() => props.apiPath)
+const publicOrigin = (import.meta.env?.MODE === 'android' && import.meta.env.VITE_PUBLIC_WEB_ORIGIN)
+  || window.location.origin
 const publicUrl = computed(() =>
   qr.value
     ? new URL(
         router.resolve({ name: 'trace', params: { traceCode: qr.value.trace_code } }).href,
-        window.location.origin,
+        publicOrigin,
       ).href
     : '',
 )
-const localHost = ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)
+const localHost = ['localhost', '127.0.0.1', '[::1]'].includes(new URL(publicOrigin).hostname)
 
 function clearImage() {
   if (imageUrl.value) URL.revokeObjectURL(imageUrl.value)

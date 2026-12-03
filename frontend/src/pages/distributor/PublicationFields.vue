@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { VaInput, VaSelect } from 'vuestic-ui'
+import { VaInput } from 'vuestic-ui'
 const props = defineProps<{ anchor?: string | null }>()
 const policy = defineModel<{ mode: string; vietnamTime?: string }>({ required: true })
 const expected = computed(() => {
@@ -20,8 +20,12 @@ const options = [
 
 <template>
   <div class="publication-fields">
-    <va-select :model-value="policy.mode" :options="options" value-by="value" text-by="label" label="Thời hạn công khai" aria-label="Thời hạn công khai"
-      @update:model-value="policy = { ...policy, mode: String($event ?? 'UNLIMITED') }" />
+    <label class="dist-field">Thời hạn công khai
+      <select :value="policy.mode" aria-label="Thời hạn công khai"
+        @change="policy = { ...policy, mode: ($event.target as HTMLSelectElement).value }">
+        <option v-for="option in options" :key="option.value" :value="option.value">{{ option.label }}</option>
+      </select>
+    </label>
     <va-input v-if="policy.mode === 'CUSTOM'" type="datetime-local" required label="Ngày giờ hết hạn (Việt Nam)" input-aria-label="Ngày giờ hết hạn (Việt Nam)"
       :model-value="policy.vietnamTime" @update:model-value="policy = { ...policy, vietnamTime: String($event ?? '') }" />
     <p class="dist-muted" role="status">Hạn dự kiến · {{ expected }}<span v-if="policy.mode !== 'UNLIMITED'"> (giờ Việt Nam)</span></p>

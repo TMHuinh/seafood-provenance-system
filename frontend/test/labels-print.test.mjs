@@ -127,7 +127,7 @@ test('single and batch PDFs rasterize with visible Vietnamese text and scannable
     const labelSnapshot = compact ? { ...snapshot, source: { ...source, origin: '', distributor: '' } } : snapshot
     const labelConfig = config(width, height)
     if (compact) Object.assign(labelConfig, { showHarvest: false, showPackaging: false, expiry: '', storage: '' })
-    return { configuration: labelConfig, snapshot: labelSnapshot, group, copies: 1 }
+    return { template: { configuration: labelConfig, snapshot: labelSnapshot, group }, copies: 1 }
   })
   const previousFetch = globalThis.fetch
   globalThis.fetch = async input => {
@@ -158,7 +158,7 @@ test('single and batch PDFs rasterize with visible Vietnamese text and scannable
       assert.ok(Math.abs(size.height - dimensions[index][1] * pt) < 0.1)
       const raster = await rasterize(bytes, 1)
       assertTextPixels(raster, art, prepared.fonts)
-      assertQrDecodes(raster, document.snapshot.source.publicUrl)
+      assertQrDecodes(raster, document.template.snapshot.source.publicUrl)
       assert.ok(Buffer.from(bytes).toString('latin1').includes('/Subtype /Image'), 'PDF embeds the official logo image')
       const pdfTask = pdfjs.getDocument({ data: new Uint8Array(bytes), verbosity: 0 })
       const pdfPage = await pdfTask.promise
@@ -167,7 +167,17 @@ test('single and batch PDFs rasterize with visible Vietnamese text and scannable
       assert.equal(paintedImages.length, 1, 'the official logo is one image; the QR remains vector paths')
       await pdfTask.destroy()
     }
-    const batchPrepared = await print.prepareLabels(documents.map(document => ({ ...document, copies: 2 })))
+    const mixed = documents.map((document, index) => ({ ...document, copies: [100, 1, 3, 2][index] }))
+    const compact = await print.labelPdf(mixed, await print.prepareLabels(mixed))
+    const { PDFDocument } = await import('pdf-lib')
+    assert.equal((await PDFDocument.load(compact)).getPageCount(), 4)
+    const hundred = mixed.slice(0, 1)
+    const single = await print.labelPdf(hundred, await print.prepareLabels(hundred))
+    assert.equal((await PDFDocument.load(single)).getPageCount(), 1)
+    const full = await print.labelPdf(hundred, await print.prepareLabels(hundred), 'all-copies')
+    assert.equal((await PDFDocument.load(full)).getPageCount(), 100)
+    mixed[0].copies = 2
+    const batchPrepared = await print.prepareLabels(mixed)
     const matrix = QRCode.create(source.publicUrl, { errorCorrectionLevel: 'M' }).modules
     const expectedCells = []
     for (let y = 0; y < matrix.size; y++) {
@@ -177,12 +187,12 @@ test('single and batch PDFs rasterize with visible Vietnamese text and scannable
       }
     }
     assert.deepEqual(batchPrepared.art[0].qr.cells, expectedCells, 'vector modules match the full QR encoder matrix')
-    const bytes = await print.labelPdf(documents.map(document => ({ ...document, copies: 2 })), batchPrepared)
-    const { PDFDocument } = await import('pdf-lib')
+    const bytes = await print.labelPdf(mixed, batchPrepared, 'all-copies')
     const pdf = await PDFDocument.load(bytes)
     const pages = pdf.getPages()
-    assert.equal(pages.length, 8, 'two copies of each of the four supported sizes')
-    const expected = dimensions.flatMap(size => [size, size])
+    const templateIndices = mixed.flatMap((doc, index) => Array(doc.copies).fill(index))
+    assert.equal(pages.length, 8, 'full PDF preserves different counts for each template')
+    const expected = templateIndices.map(index => dimensions[index])
     pages.forEach((page, index) => {
       const size = page.getSize()
       assert.ok(Math.abs(size.width - expected[index][0] * pt) < 0.1)
@@ -191,10 +201,11 @@ test('single and batch PDFs rasterize with visible Vietnamese text and scannable
     const raw = Buffer.from(bytes).toString('latin1')
     assert.ok(raw.includes('/Subtype /Image'), 'the official logo is embedded in batch PDFs')
     for (let index = 0; index < pages.length; index++) {
-      const art = batchPrepared.art[Math.floor(index / 2)]
+      const templateIndex = templateIndices[index]
+      const art = batchPrepared.art[templateIndex]
       const raster = await rasterize(bytes, index + 1)
       assertTextPixels(raster, art, batchPrepared.fonts)
-      assertQrDecodes(raster, documents[Math.floor(index / 2)].snapshot.source.publicUrl)
+      assertQrDecodes(raster, documents[templateIndex].template.snapshot.source.publicUrl)
     }
   } finally { globalThis.fetch = previousFetch }
 })
@@ -222,7 +233,7 @@ test('real distributor UUID lot codes wrap and render at every supported label s
       const configuration = config(width, height)
       if (width === 50) Object.assign(configuration, { expiry: '', storage: '', showHarvest: false, showPackaging: false })
       if (width === 100) configuration.commercialName = 'Tôm sú E2E qua trình duyệt'
-      const document = { configuration, snapshot: realisticSnapshot, group, copies: 1 }
+      const document = { template: { configuration, snapshot: realisticSnapshot, group }, copies: 1 }
       const prepared = await print.prepareLabels([document])
       assert.equal(prepared.art[0].overflow, false, `${width} × ${height} mm supports an unbroken lot UUID and Vietnamese source details`)
       assert.ok(prepared.art[0].qr.module >= .38)
@@ -234,8 +245,8 @@ test('real distributor UUID lot codes wrap and render at every supported label s
   } finally { globalThis.fetch = previousFetch }
 })
 
-test('browser print emits the same label art and repeats each requested copy', async () => {
-  const documents = [{ configuration: config(80, 100), snapshot, group, copies: 3 }]
+test('browser print emits the same art and preserves counts for uniform and mixed queues', async () => {
+  const documents = [{ template: { configuration: config(80, 100), snapshot, group }, copies: 100 }]
   const previousFetch = globalThis.fetch
   globalThis.fetch = async input => new Response(await readFile(fileURLToPath(String(input))))
   const created = []
@@ -245,6 +256,7 @@ test('browser print emits the same label art and repeats each requested copy', a
     append(child) { this.children.push(child) },
     cloneNode() {
       const copy = makeElement(name, ns)
+      copy.className = this.className
       copy.attrs = { ...this.attrs }
       copy.textContent = this.textContent
       copy.children = this.children.map(child => child.cloneNode())
@@ -258,7 +270,7 @@ test('browser print emits the same label art and repeats each requested copy', a
     createElement: name => makeElement(name),
     createElementNS: (ns, name) => makeElement(name, ns),
   }
-  const view = { addEventListener() {}, focus() {}, print() { this.printed = true } }
+  const view = { addEventListener(_, listener) { this.afterPrint = listener }, focus() {}, print() { this.printed = true } }
   const frame = { title: '', style: { cssText: '' }, contentDocument: printDocument, contentWindow: view, remove() { this.removed = true } }
   const oldDocument = globalThis.document
   const oldLocation = globalThis.location
@@ -268,7 +280,7 @@ test('browser print emits the same label art and repeats each requested copy', a
     const prepared = await print.prepareLabels(documents)
     await print.printLabels(documents, prepared)
     assert.equal(view.printed, true)
-    assert.equal(printDocument.body.children.length, 3)
+    assert.equal(printDocument.body.children.length, 1)
     const section = printDocument.body.children[0]
     const svg = section.children[0]
     const text = svg.children.find(child => child.name === 'text')
@@ -286,6 +298,21 @@ test('browser print emits the same label art and repeats each requested copy', a
     const expectedPath = prepared.art[0].qr.cells.map(({ x, y }) => `M${x} ${y}h${prepared.art[0].qr.module}v${prepared.art[0].qr.module}h-${prepared.art[0].qr.module}z`).join(' ')
     assert.equal(qr.name, 'path')
     assert.equal(qr.attrs.d, expectedPath, 'print vector uses the same QR matrix as PDF and preview')
+    view.afterPrint()
+    assert.equal(frame.removed, true, 'afterprint only cleans up the frame')
+    const other = { template: { configuration: config(100, 150), snapshot: {
+      ...snapshot, source: { ...source, lotCode: 'LO-02', publicUrl: 'https://seafood.example/trace/lot-02' },
+    }, group }, copies: 100 }
+    const uniform = [documents[0], other]
+    assert.equal(labels.browserPrintPlan([100, 100]).dialogCopies, 100)
+    printDocument.body.children.length = 0
+    await print.printLabels(uniform, await print.prepareLabels(uniform))
+    assert.equal(printDocument.body.children.length, 2)
+    const mixed = [{ ...documents[0], copies: 3 }, { ...other, copies: 2 }]
+    assert.equal(labels.browserPrintPlan([3, 2]).dialogCopies, 1)
+    printDocument.body.children.length = 0
+    await print.printLabels(mixed, await print.prepareLabels(mixed))
+    assert.deepEqual(printDocument.body.children.map(node => node.className), ['label0', 'label0', 'label0', 'label1', 'label1'])
   } finally {
     globalThis.fetch = previousFetch
     globalThis.document = oldDocument

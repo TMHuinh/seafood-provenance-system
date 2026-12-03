@@ -9,7 +9,7 @@ import LabelPreview from './LabelPreview.vue'
 import SectionHeading from './SectionHeading.vue'
 import { SPECIES_LABELS } from '../../types'
 import {
-  defaults, fromSpecification, groupName, groups, sizes,
+  browserPrintPlan, defaults, fromSpecification, groupName, groups, sizes,
   type LabelConfig, type LabelDocument, type LabelGroup, type LabelSnapshot, type LabelSource, type LabelVersion,
 } from './labels'
 import { date, errorMessage, kg, labels, shortCode, type DistributorQr } from './workspace'
@@ -31,6 +31,7 @@ const active = ref('')
 const form = ref<LabelConfig>()
 const draftGroup = ref<LabelGroup['name']>('STANDARD')
 const queued = ref<Queued[]>([])
+const fullPdf = ref(false)
 const history = ref<PrintRequest[]>([])
 const historyPage = ref(1)
 const historyMore = ref(false)
@@ -67,8 +68,10 @@ const snapshot = computed<LabelSnapshot | undefined>(() => {
 })
 const previewGroup = computed(() => snapshot.value?.groups.find(g => g.name === draftGroup.value) || snapshot.value?.groups[0])
 const totalCopies = computed(() => queued.value.reduce((sum, item) => sum + Number(item.copies), 0))
+const printPlan = computed(() => browserPrintPlan(queued.value.map(item => item.copies)))
+const pdfPages = computed(() => fullPdf.value ? totalCopies.value : queued.value.length)
 const suggestedWeight = computed(() => current.value ? fromSpecification(current.value.record.source.specification) : 0)
-const canPrint = computed(() => queued.value.length > 0 && totalCopies.value <= 5000 &&
+const canPrint = computed(() => queued.value.length > 0 && queued.value.length <= 50 && totalCopies.value <= 5000 &&
   queued.value.every(item => Number.isInteger(item.copies) && item.copies > 0))
 let searchTimer: ReturnType<typeof setTimeout> | undefined
 let searchVersion = 0
@@ -179,36 +182,39 @@ async function restore(request: PrintRequest) {
     }
     if (disposed) return
     queued.value = restored
+    fullPdf.value = false
     if (restored[0]) openVersion(restored[0].code, restored[0].version.id)
-    message.value = 'Đã mở lại các phiên bản và số lượng của yêu cầu in.'
+    message.value = 'Đã mở lại các phiên bản và số bản của yêu cầu in.'
   } catch (cause) { if (!disposed) error.value = errorMessage(cause) }
   finally { busy.value = false }
 }
 async function output(operation: 'PDF' | 'PRINT') {
-  if (busy.value || !queued.value.length) return
+  if (busy.value || !canPrint.value) return
   busy.value = true; error.value = ''; message.value = ''
   try {
-    if (totalCopies.value > 5000 || queued.value.some(item => !Number.isInteger(item.copies) || item.copies < 1)) {
-      throw new Error('Nhập số lượng nguyên dương, tối đa 5.000 nhãn mỗi yêu cầu.')
-    }
     const documents: LabelDocument[] = queued.value.map(item => ({
-      configuration: item.version.configuration, snapshot: item.version.snapshot, group: item.group, copies: item.copies,
+      template: { configuration: item.version.configuration, snapshot: item.version.snapshot, group: item.group },
+      copies: item.copies,
     }))
+    const items = queued.value.map(item => ({ versionId: item.version.id, group: item.group.name, copies: item.copies }))
+    const pdfMode = fullPdf.value ? 'all-copies' : 'templates'
+    const pageCount = pdfPages.value
     const renderer = await import('./labels-print')
     const prepared = await renderer.prepareLabels(documents)
-    const bytes = operation === 'PDF' ? await renderer.labelPdf(documents, prepared) : null
+    const bytes = operation === 'PDF' ? await renderer.labelPdf(documents, prepared, pdfMode) : null
     if (disposed) return
-    const items = queued.value.map(item => ({ versionId: item.version.id, group: item.group.name, copies: item.copies }))
-    const key = JSON.stringify({ operation, items })
+    const key = JSON.stringify({ operation, items, ...(operation === 'PDF' && { pdfMode }) })
     if (retryPrint?.key !== key) retryPrint = { key, id: crypto.randomUUID() }
     await api.post('/distributor/labels/print-requests', { operation, items, requestId: retryPrint.id })
     if (disposed) return
+    retryPrint = undefined
+    if (historyPage.value === 1) void getHistory()
+    else historyPage.value = 1
     if (bytes) renderer.downloadPdf(bytes)
     else await renderer.printLabels(documents, prepared)
-    retryPrint = undefined
-    message.value = 'Đã ghi nhận yêu cầu ' + (operation === 'PDF' ? 'xuất PDF.' : 'in.')
-    if (historyPage.value === 1) await getHistory()
-    else historyPage.value = 1
+    message.value = operation === 'PDF'
+      ? `Đã tạo PDF ${kg.format(pageCount)} trang.`
+      : 'Đã gửi yêu cầu mở hộp thoại in. Số bản thực tế đã in chưa được xác minh.'
   } catch (cause) { if (!disposed) error.value = errorMessage(cause) }
   finally { busy.value = false }
 }
@@ -303,34 +309,38 @@ async function output(operation: 'PDF' | 'PRINT') {
       </div>
       <section class="dist-card dist-pad dist-stack" aria-labelledby="print-queue-title">
         <div class="dist-row dist-between">
-          <SectionHeading id="print-queue-title" icon="print" title="Danh sách in" description="In ở tỷ lệ 100%. Mỗi nhãn chiếm một trang đúng kích thước đã lưu." />
+          <SectionHeading id="print-queue-title" icon="print" title="Danh sách in" description="In ở tỷ lệ 100% để giữ đúng kích thước nhãn." />
         </div>
         <EmptyState v-if="!queued.length" title="Chưa có nhãn trong danh sách in" description="Lưu cấu hình rồi thêm phiên bản cần in. Có thể thêm nhiều chuyến." />
         <div v-else class="dist-table-wrap">
           <table class="dist-table dist-responsive">
-            <thead><tr><th scope="col">Lô / phiên bản</th><th scope="col">Nhóm nhãn</th><th scope="col">Khổ</th><th scope="col">Số lượng</th><th scope="col">Thao tác</th></tr></thead>
+            <thead><tr><th scope="col">Lô / phiên bản</th><th scope="col">Nhóm nhãn</th><th scope="col">Khổ</th><th scope="col">Số bản in</th><th scope="col">Thao tác</th></tr></thead>
             <tbody><tr v-for="(item,index) in queued" :key="item.version.id + item.group.name">
               <td data-label="Lô / phiên bản"><div>{{ item.version.snapshot.source.lotCode }} · v{{ item.version.version }}
                 <small v-if="selected[item.code] && !['ACTIVE','EXPIRING'].includes(selected[item.code]!.status)">QR {{ labels[selected[item.code]!.status]?.toLowerCase() }}</small></div></td>
               <td data-label="Nhóm">{{ groupName[item.group.name] }} · {{ kg.format(item.group.netKg) }} kg</td>
               <td data-label="Khổ">{{ item.version.configuration.width }} × {{ item.version.configuration.height }} mm</td>
-              <td data-label="Số lượng"><label class="dist-field"><input v-model.number="item.copies" aria-label="Số lượng nhãn" type="number" step="1" min="1" max="5000" :disabled="busy" /></label></td>
+              <td data-label="Số bản in"><label class="dist-field"><input v-model.number="item.copies" :aria-label="`Số bản in · ${item.version.snapshot.source.lotCode} · v${item.version.version} · ${groupName[item.group.name]}`" type="number" step="1" min="1" max="5000" :disabled="busy" /></label></td>
               <td data-label="Thao tác"><va-button preset="secondary" :disabled="busy" @click="queued.splice(index, 1)">Bỏ khỏi danh sách</va-button></td>
             </tr></tbody>
           </table>
         </div>
-        <p v-if="queued.length && !canPrint" class="dist-error" role="status">Nhập số lượng nguyên dương cho mỗi nhóm. Một yêu cầu in tối đa 5.000 nhãn.</p>
+        <div v-if="queued.length" class="print-options">
+          <label class="dist-row"><input v-model="fullPdf" type="checkbox" :disabled="busy" /> Xuất PDF đủ số bản</label>
+          <p class="dist-muted">PDF mặc định có một trang cho mỗi mẫu nhãn trong danh sách.</p>
+        </div>
+        <p v-if="queued.length && !canPrint" class="dist-error" role="status">Nhập số bản nguyên dương cho mỗi mẫu. Mỗi yêu cầu tối đa 50 mẫu và 5.000 bản.</p>
       </section>
       <section class="dist-card dist-pad dist-stack">
-        <SectionHeading icon="history" title="Lịch sử yêu cầu in" />
+        <SectionHeading icon="history" title="Lịch sử yêu cầu in" description="Lưu số bản yêu cầu. Số trang PDF và số bản thực tế đã in không có trong lịch sử." />
         <EmptyState v-if="!history.length" title="Chưa có yêu cầu in hoặc xuất PDF" />
         <div v-else class="dist-table-wrap">
           <table class="dist-table dist-responsive">
-            <thead><tr><th scope="col">Thời điểm</th><th scope="col">Người yêu cầu</th><th scope="col">Loại</th><th scope="col">Nhãn</th><th scope="col">Thao tác</th></tr></thead>
+            <thead><tr><th scope="col">Thời điểm</th><th scope="col">Người yêu cầu</th><th scope="col">Loại</th><th scope="col">Số bản yêu cầu</th><th scope="col">Thao tác</th></tr></thead>
             <tbody><tr v-for="request in history" :key="request.id">
               <td data-label="Thời điểm">{{ date(request.created_at, true) }}</td><td data-label="Người yêu cầu">{{ request.actor || '—' }}</td>
               <td data-label="Loại">{{ request.operation === 'PDF' ? 'Xuất PDF' : 'In trình duyệt' }}</td>
-              <td data-label="Nhãn">{{ kg.format(request.items.reduce((sum, item) => sum + item.copies, 0)) }} nhãn</td>
+              <td data-label="Số bản yêu cầu">{{ kg.format(request.items.reduce((sum, item) => sum + item.copies, 0)) }}</td>
               <td data-label="Thao tác"><va-button preset="secondary" :disabled="busy" @click="restore(request)">Mở lại yêu cầu</va-button></td>
             </tr></tbody>
           </table>
@@ -344,9 +354,9 @@ async function output(operation: 'PDF' | 'PRINT') {
     </div>
     <section class="dist-card print-bar" aria-label="Thao tác in nhãn">
         <div class="print-context">
-          <span class="dist-badge" :data-state="canPrint ? 'FULL' : undefined">{{ canPrint ? 'Sẵn sàng in' : queued.length ? 'Kiểm tra số lượng in' : 'Chưa có nhãn trong danh sách in' }}</span>
+          <span class="dist-badge" :data-state="canPrint ? 'FULL' : undefined">{{ canPrint ? 'Sẵn sàng in' : queued.length ? 'Kiểm tra số bản in' : 'Chưa có nhãn trong danh sách in' }}</span>
           <small v-if="current" :title="current.record.source.transportCode">{{ shortCode(current.record.source.transportCode) }}</small>
-          <small v-if="queued.length">{{ kg.format(totalCopies || 0) }} nhãn</small>
+          <small v-if="canPrint">{{ kg.format(totalCopies) }} bản yêu cầu · PDF {{ kg.format(pdfPages) }} trang</small>
           <small v-if="current && !queued.length">{{ current.record.source.specification }}</small>
         </div>
         <div class="dist-row print-actions">
@@ -354,6 +364,12 @@ async function output(operation: 'PDF' | 'PRINT') {
           <va-button preset="secondary" icon="picture_as_pdf" :disabled="busy || !canPrint" @click="output('PDF')">Tải PDF</va-button>
           <va-button icon="print" :disabled="busy || !canPrint" @click="output('PRINT')">In nhãn</va-button>
         </div>
+        <p v-if="canPrint && printPlan.dialogCopies > 1" class="dist-muted print-instructions">
+          Chọn {{ kg.format(printPlan.dialogCopies) }} bản sao trong hộp thoại in. Nếu không có mục bản sao, tải PDF đủ số bản và in 1 bản sao.
+        </p>
+        <p v-else-if="canPrint" class="dist-muted print-instructions">
+          Tài liệu in có {{ kg.format(printPlan.pages) }} trang, đủ số bản cho từng mẫu. Chọn 1 bản sao trong hộp thoại in.
+        </p>
     </section>
   </main>
 </template>
@@ -390,6 +406,9 @@ fieldset { display: grid; gap: 15px; min-width: 0; margin: 0; padding: 0; border
 .print-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 9px 15px; margin-top: 16px; padding: 12px 15px; }
 .print-context { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-width: 0; }
 .print-context small { color: var(--app-muted); font-size: 12px; overflow-wrap: anywhere; }
+.print-options { display: grid; gap: 6px; font-size: 13px; }
+.print-options label { width: fit-content; min-height: 44px; cursor: pointer; }
+.print-instructions { flex-basis: 100%; margin: 0; font-size: 12px; }
 .print-actions button:disabled { opacity: .56; cursor: default; }
 .label-studio-content { min-width: 0; }
 .label-studio-content:focus-visible { outline: 2px solid var(--app-primary-dark); outline-offset: 1px; }

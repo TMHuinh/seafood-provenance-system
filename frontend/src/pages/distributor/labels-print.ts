@@ -2,7 +2,7 @@ import { PDFDocument, rgb, type PDFFont } from 'pdf-lib'
 import fontkit from '@pdf-lib/fontkit'
 import regularFont from '../../assets/fonts/BeVietnamPro-Regular.ttf?url'
 import boldFont from '../../assets/fonts/BeVietnamPro-Bold.ttf?url'
-import { brandLogoUrl, labelArt, labelColors, type LabelArt, type LabelDocument } from './labels'
+import { brandLogoUrl, browserPrintPlan, labelArt, labelColors, type LabelArt, type LabelDocument } from './labels'
 
 const pt = 72 / 25.4
 const fontUrls = [regularFont, boldFont]
@@ -47,16 +47,16 @@ export async function prepareLabels(documents: LabelDocument[]) {
   // Full TTF files avoid missing/empty glyph mappings seen with the split WOFF2 subsets.
   const fonts = await Promise.all(fontsData.map(data => source.embedFont(data, { subset: false })))
   const supported = fonts.map(font => new Set(font.getCharacterSet()))
-  const art = documents.map(doc => {
-    const output = labelArt(doc.configuration, doc.snapshot, doc.group, (text, mm, bold) =>
+  const art = documents.map(({ template }) => {
+    const output = labelArt(template.configuration, template.snapshot, template.group, (text, mm, bold) =>
       fontRuns(text, fonts, supported, bold).reduce((sum, run) => sum + run.font.widthOfTextAtSize(run.text, mm), 0))
-    if (output.overflow) throw new Error(`Nội dung hoặc mã QR vượt vùng in (${doc.configuration.width} × ${doc.configuration.height} mm). Hãy rút gọn nội dung hoặc chọn khổ lớn hơn.`)
+    if (output.overflow) throw new Error(`Nội dung hoặc mã QR vượt vùng in (${template.configuration.width} × ${template.configuration.height} mm). Hãy rút gọn nội dung hoặc chọn khổ lớn hơn.`)
     return output
   })
   return { source, supported, fonts, art }
 }
 
-export async function labelPdf(documents: LabelDocument[], prepared: Awaited<ReturnType<typeof prepareLabels>>) {
+export async function labelPdf(documents: LabelDocument[], prepared: Awaited<ReturnType<typeof prepareLabels>>, mode: 'templates' | 'all-copies' = 'templates') {
   const { source, fonts, supported, art } = prepared
   source.setTitle('Nhãn sản phẩm Thủy sản Xanh')
   source.setCreator('Thủy sản Xanh')
@@ -78,7 +78,7 @@ export async function labelPdf(documents: LabelDocument[], prepared: Awaited<Ret
     }
     page.drawSvgPath(qrPath(design), { x: 0, y: design.height * pt, scale: pt, color: rgb(.04, .04, .04) })
   }
-  if (documents.every(doc => doc.copies === 1)) return source.save()
+  if (mode === 'templates' || documents.every(doc => doc.copies === 1)) return source.save()
   const result = await PDFDocument.create()
   result.setTitle('Nhãn sản phẩm Thủy sản Xanh')
   const embedded = await result.embedPdf(await source.save(), documents.map((_, index) => index))
@@ -100,6 +100,7 @@ export function downloadPdf(bytes: Uint8Array) {
 
 export async function printLabels(documents: LabelDocument[], prepared: Awaited<ReturnType<typeof prepareLabels>>) {
   const { art } = prepared
+  const { pagesPerTemplate } = browserPrintPlan(documents.map(item => item.copies))
   const frame = document.createElement('iframe')
   frame.title = 'Bản in nhãn sản phẩm'
   frame.style.cssText = 'position:fixed;width:1px;height:1px;border:0;left:-9999px;bottom:0'
@@ -134,7 +135,8 @@ export async function printLabels(documents: LabelDocument[], prepared: Awaited<
     }
     svg.append(element('path', { d: qrPath(design), fill: '#111', 'shape-rendering': 'crispEdges' }))
     section.append(svg)
-    for (let copy = 0; copy < documents[index]!.copies; copy++) doc.body.append(section.cloneNode(true))
+    for (let copy = 1; copy < pagesPerTemplate[index]!; copy++) doc.body.append(section.cloneNode(true))
+    doc.body.append(section)
   })
   try {
     await Promise.all(fontUrls.map((_, index) => doc.fonts.load(`${index === 1 ? '700' : '400'} 12px Label${index}`)))

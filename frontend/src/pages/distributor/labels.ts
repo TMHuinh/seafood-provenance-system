@@ -15,7 +15,15 @@ export interface LabelConfig {
 export interface LabelGroup { name: 'STANDARD' | 'REMAINDER'; netKg: number; suggested: number }
 export interface LabelSnapshot { source: LabelSource; templateVersion: number; brandName: string; scanText: string; groups: LabelGroup[] }
 export interface LabelVersion { id: string; version: number; configuration: LabelConfig; snapshot: LabelSnapshot; created_at: string; actor?: string }
-export interface LabelDocument { configuration: LabelConfig; snapshot: LabelSnapshot; group: LabelGroup; copies: number }
+export interface LabelTemplate { configuration: LabelConfig; snapshot: LabelSnapshot; group: LabelGroup }
+export interface LabelDocument { template: LabelTemplate; copies: number }
+
+export function browserPrintPlan(copies: readonly number[]) {
+  const first = copies[0] ?? 1
+  const dialogCopies = copies.every(count => count === first) ? first : 1
+  const pagesPerTemplate = dialogCopies > 1 ? copies.map(() => 1) : [...copies]
+  return { dialogCopies, pagesPerTemplate, pages: pagesPerTemplate.reduce((sum, count) => sum + count, 0) }
+}
 
 export const sizes = [[50, 70], [60, 80], [80, 100], [100, 150]] as const
 export const groupName = { STANDARD: 'Bao tiêu chuẩn', REMAINDER: 'Bao khối lượng dư' }

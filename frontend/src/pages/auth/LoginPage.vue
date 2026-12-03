@@ -70,7 +70,7 @@ async function handleSubmit(event: SubmitEvent) {
     <!-- Cột thương hiệu (Bên trái) -->
     <div class="auth-hero">
       <div class="hero-content">
-        <p class="auth-brand">Thủy sản Xanh</p>
+        <p class="auth-brand"><img src="/logo.png" alt="" width="48" height="48" />Thủy sản Xanh</p>
         <p class="hero-title">Từ vùng nuôi đến niềm tin.</p>
         <p class="hero-tagline">
           Kết nối từng công đoạn. Theo dõi từng lô hàng. Minh bạch nguồn gốc thủy sản.
@@ -83,6 +83,7 @@ async function handleSubmit(event: SubmitEvent) {
     <!-- Cột đăng nhập (Bên phải) -->
     <div class="auth-panel">
       <div class="auth-form-container">
+        <div class="auth-mobile-brand"><img src="/logo.png" alt="" width="40" height="40" /><span>Thủy sản Xanh</span></div>
         <router-link to="/" class="auth-back">← Thủy sản Xanh</router-link>
         <div class="auth-header">
           <h1>Đăng nhập</h1>

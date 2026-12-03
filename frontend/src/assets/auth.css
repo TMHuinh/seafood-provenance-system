@@ -19,11 +19,17 @@
   color: white;
 }
 .auth-brand {
-  color: var(--app-accent);
-  font-size: 15px;
-  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: white;
+  font-size: 17px;
+  font-weight: 650;
   margin-bottom: 24px;
 }
+.auth-brand img { width: 48px; height: 48px; object-fit: contain; border-radius: 11px; }
+.auth-mobile-brand { display: none; align-items: center; gap: 10px; margin-bottom: 22px; color: var(--app-ink); font-size: 16px; font-weight: 650; }
+.auth-mobile-brand img { display: block; width: 40px; height: 40px; object-fit: contain; border-radius: 9px; }
 .auth-hero .hero-title {
   max-width: 14ch;
   margin: 0;
@@ -188,6 +194,7 @@
   .auth-panel {
     padding: 32px 24px;
   }
+  .auth-mobile-brand { display: flex; }
 }
 @media (max-width: 600px) {
   .auth-panel {

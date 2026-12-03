@@ -18,7 +18,9 @@ const DETAIL_KEYS = {
   WATER_QUALITY: ['temperature', 'salinity', 'ph', 'dissolvedOxygen'],
   ENVIRONMENT: ['temperature', 'salinity', 'ph', 'dissolvedOxygen'], MORTALITY: ['mortalityCount'],
 }
-function createTraceService(repo, chain, { timeoutMs = 2500 } = {}) {
+const { publicStatus } = require('./qr-publication')
+
+function createTraceService(repo, chain, { timeoutMs = 2500, now = Date.now } = {}) {
   async function visible(profile, scope) {
     if (!['farmId', 'pondId', 'id', 'lotId'].every(key => UUID.test(String(scope[key])))) fail('Không tìm thấy lô hàng', 404)
     const lot = await repo.visibleLot(profile, scope)
@@ -52,6 +54,7 @@ function createTraceService(repo, chain, { timeoutMs = 2500 } = {}) {
     }
     if (!UUID.test(String(scope.transportId))) fail('Không tìm thấy chuyến vận chuyển', 404)
     const args = [profile.id, scope.transportId, action, action === 'REVOKE' ? reason(input) : null]
+    if (action === 'ISSUE' && input?.policy !== undefined) return repo.receivingQr(...args, undefined, input.policy)
     if (action === 'REISSUE' || (action === 'REVOKE' && input?.traceCode !== undefined)) {
       if (typeof input?.traceCode !== 'string' || !UUID.test(input.traceCode)) fail('Mã QR không hợp lệ', 400)
       return repo.receivingQr(...args, input.traceCode)
@@ -100,12 +103,14 @@ function createTraceService(repo, chain, { timeoutMs = 2500 } = {}) {
     if (!UUID.test(String(code))) fail('Không tìm thấy mã truy xuất', 404)
     const qr = await repo.findQr(code)
     if (!qr) fail('Không tìm thấy mã truy xuất', 404)
-    if (qr.status === 'REVOKED') return { status: 'REVOKED' }
+    const initial = publicStatus(qr, now())
+    if (initial !== 'ACTIVE') return { status: initial }
     const lot = await repo.findLot(qr.lot_id)
     if (!lot) fail('Không tìm thấy lô hàng', 404)
     const trace = await dossier(lot, qr.issuance_transport_id ?? false)
     const last = await repo.findQr(code)
-    return last?.status === 'ACTIVE' ? { status: 'ACTIVE', trace } : { status: 'REVOKED' }
+    const status = last ? publicStatus(last, now()) : 'REVOKED'
+    return status === 'ACTIVE' ? { status, trace, ...(last.public_expires_at ? { expiresAt: last.public_expires_at } : {}) } : { status }
   }
   async function dossier(lot, packagingTransportId) {
     const isPublic = packagingTransportId !== undefined
@@ -168,7 +173,7 @@ function createTraceService(repo, chain, { timeoutMs = 2500 } = {}) {
   }
   return { get, issue, revoke, publicTrace, dossier,
     getReceiving: (profile, scope) => receiving(profile, scope, 'GET'),
-    issueReceiving: (profile, scope) => receiving(profile, scope, 'ISSUE'),
+    issueReceiving: (profile, scope, input) => receiving(profile, scope, 'ISSUE', input),
     reissueReceiving: (profile, scope, input) => receiving(profile, scope, 'REISSUE', input),
     revokeReceiving: (profile, scope, input) => receiving(profile, scope, 'REVOKE', input),
   }

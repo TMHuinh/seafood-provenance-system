@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 250 265" fill="none">
+  <defs>
+    <linearGradient id="wave" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#17a5a6"/>
+      <stop offset="1" stop-color="#067784"/>
+    </linearGradient>
+    <path id="fish" d="M0 4C7-2 16-1 23 3l6-4-2 6 2 5-6-4C14 10 7 9 0 4Z"/>
+  </defs>
+  <path fill="#087783" opacity=".65" d="M0 157c30-23 52-33 95-36 73-5 83-71 155-88v232H0Z"/>
+  <path fill="url(#wave)" opacity=".8" d="M0 185c55-43 100-55 155-50 42 3 71-29 95-54v184H0Z"/>
+  <path fill="#06606d" d="M0 207c52-8 82-47 139-39 49 7 69 23 111-18v115H0Z"/>
+  <path fill="#043d48" opacity=".85" d="M0 232c51 3 85-44 146-31 38 8 58 6 104-18v82H0Z"/>
+  <g fill="#0cabb2" opacity=".76">
+    <use href="#fish" transform="translate(111 49) rotate(-17) scale(1.5)"/>
+    <use href="#fish" transform="translate(79 77) rotate(-15) scale(1.12)"/>
+    <use href="#fish" transform="translate(52 73) rotate(-17) scale(.92)"/>
+    <use href="#fish" transform="translate(38 103) rotate(-19) scale(1.15)"/>
+    <use href="#fish" transform="translate(74 101) rotate(-16) scale(.72)"/>
+    <use href="#fish" transform="translate(21 122) rotate(-22) scale(.65)"/>
+  </g>
+  <g stroke="#043945" stroke-width="4" stroke-linecap="round">
+    <path d="M43 263c3-24 0-39-14-58m15 38c15-9 28-17 31-35m-36 24c-8 0-18-4-24-14m30 16c6-11 6-20 0-31m13 25c12-4 25-9 32-19m-63 47c-8-16-13-11-24-21m58 23c4-9 13-14 24-14m10 19c5-12 17-12 23-22m-14 13c2-8-1-12-3-15"/>
+  </g>
+</svg>

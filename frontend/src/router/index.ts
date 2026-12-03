@@ -141,9 +141,46 @@ const router = createRouter({
       meta: { requiresAuth: true, role: 'TRANSPORTER' },
     },
     {
+      path: '/distributor',
+      name: 'distributor-overview',
+      component: () => import('../pages/distributor/Overview.vue'),
+      meta: { requiresAuth: true, role: 'DISTRIBUTOR' },
+    },
+    {
       path: '/receipts',
       name: 'receipts',
-      component: () => import('../pages/transports/DistributorReceipts.vue'),
+      component: () => import('../pages/distributor/ShipmentCollection.vue'),
+      meta: { requiresAuth: true, role: 'DISTRIBUTOR' },
+    },
+    {
+      path: '/receipts/:transportId',
+      name: 'receipt-detail',
+      component: () => import('../pages/distributor/ReceiptDetail.vue'),
+      meta: { requiresAuth: true, role: 'DISTRIBUTOR' },
+    },
+    {
+      path: '/distributor/packaging',
+      name: 'distributor-packaging',
+      component: () => import('../pages/distributor/ShipmentCollection.vue'),
+      props: { packaging: true },
+      meta: { requiresAuth: true, role: 'DISTRIBUTOR' },
+    },
+    {
+      path: '/distributor/qr',
+      name: 'distributor-qr',
+      component: () => import('../pages/distributor/QrList.vue'),
+      meta: { requiresAuth: true, role: 'DISTRIBUTOR' },
+    },
+    {
+      path: '/distributor/qr/:traceCode',
+      name: 'distributor-qr-detail',
+      component: () => import('../pages/distributor/QrDetail.vue'),
+      meta: { requiresAuth: true, role: 'DISTRIBUTOR' },
+    },
+    {
+      path: '/distributor/labels',
+      name: 'distributor-labels',
+      component: () => import('../pages/distributor/ProductLabels.vue'),
       meta: { requiresAuth: true, role: 'DISTRIBUTOR' },
     },
     {
@@ -227,6 +264,14 @@ router.beforeEach(async (to) => {
   }
   if (to.meta.role && authStore.user?.role !== to.meta.role) return { name: 'home' }
   if (Array.isArray(to.meta.roles) && !to.meta.roles.includes(authStore.user?.role)) return { name: 'home' }
+  if (to.name === 'home' && authStore.isAuthenticated) {
+    if (!authStore.user) await authStore.fetchMe()
+    if (authStore.user?.role === 'DISTRIBUTOR') return { name: 'distributor-overview', replace: true }
+  }
+  if (to.name === 'receipts' && typeof to.query.trip === 'string' && to.query.trip) {
+    const { trip, ...query } = to.query
+    return { name: 'receipt-detail', params: { transportId: trip }, query, replace: true }
+  }
 
   return true
 })

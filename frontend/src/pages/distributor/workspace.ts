@@ -1,4 +1,4 @@
-import { computed, onScopeDispose, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../../api/client'
 import type { LotTransport, Species } from '../../types'
@@ -39,7 +39,48 @@ export function date(value?: string | null, withTime = false) {
 export function shortCode(code: string) { return code.length > 18 ? code.slice(0, 9) + '…' + code.slice(-6) : code }
 export function errorMessage(cause: unknown) { return cause instanceof Error ? cause.message : 'Không tải được dữ liệu. Vui lòng thử lại.' }
 
-interface Collection<T> { items: T[]; page: number; pageSize: number; total: number; counts: Record<string, number>; origins: string[] }
+export const publicQrStates = ['ACTIVE', 'EXPIRING']
+export function qrTimeLeft(qr: DistributorQr, now: number) {
+  if (!publicQrStates.includes(qr.display_status)) return labels[qr.display_status]
+  if (!qr.public_expires_at) return 'Không giới hạn'
+  const hours = Math.ceil((Date.parse(qr.public_expires_at) - now) / 3_600_000)
+  if (hours <= 0) return labels.EXPIRED
+  return hours > 24 ? `Còn ${kg.format(Math.ceil(hours / 24))} ngày` : `Còn ${kg.format(hours)} giờ`
+}
+
+export function useClock() {
+  const now = ref(Date.now())
+  const timer = setInterval(() => { now.value = Date.now() }, 30_000)
+  onScopeDispose(() => clearInterval(timer))
+  return now
+}
+
+export function useDistributorData<T>(path: () => string | undefined) {
+  const data = shallowRef<T>()
+  const loading = ref(false)
+  const error = ref('')
+  let version = 0
+  async function load() {
+    const current = ++version
+    const endpoint = path()
+    error.value = ''
+    loading.value = Boolean(endpoint)
+    if (!endpoint) { data.value = undefined; return }
+    try {
+      const response = await api.get<T>('/distributor/' + endpoint)
+      if (current === version) data.value = response
+    } catch (cause) {
+      if (current === version) { data.value = undefined; error.value = errorMessage(cause) }
+    } finally {
+      if (current === version) loading.value = false
+    }
+  }
+  watch(path, () => { data.value = undefined; void load() }, { immediate: true })
+  onScopeDispose(() => { version++ })
+  return { data, loading, error, load }
+}
+
+export interface Collection<T> { items: T[]; page: number; pageSize: number; total: number; counts: Record<string, number>; origins: string[] }
 export function useCollection<T>(kind: string | (() => string)) {
   const route = useRoute()
   const router = useRouter()

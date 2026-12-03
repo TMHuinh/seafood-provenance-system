@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { VaInput, VaSelect } from 'vuestic-ui'
 defineOptions({ inheritAttrs: false })
 const props = withDefaults(
   defineProps<{
@@ -14,6 +15,11 @@ const props = withDefaults(
     searchPlaceholder?: string
     extraFiltersActive?: boolean
     board?: boolean
+    compactStatuses?: boolean
+    vuestic?: boolean
+    quickStatusValues?: string[]
+    statusCounts?: Record<string, number>
+    searchIcon?: boolean
   }>(),
   {
     status: '',
@@ -21,6 +27,9 @@ const props = withDefaults(
     loading: false,
     label: 'bản ghi',
     searchPlaceholder: 'Tìm theo mã hoặc tên…',
+    compactStatuses: false,
+    vuestic: false,
+    quickStatusValues: () => [],
   },
 )
 const emit = defineEmits<{
@@ -30,6 +39,10 @@ const emit = defineEmits<{
   clear: []
 }>()
 const pages = computed(() => Math.max(1, Math.ceil(props.total / props.pageSize)))
+const quickStatusOptions = computed(() => props.quickStatusValues.length
+  ? props.statuses.filter(option => props.quickStatusValues.includes(option.value))
+  : props.statuses)
+const statusOptions = computed(() => [{ value: '', label: 'Tất cả trạng thái' }, ...props.statuses])
 function clearFilters() {
   emit('update:query', '')
   emit('update:status', '')
@@ -39,31 +52,36 @@ function clearFilters() {
 <template>
   <div v-bind="$attrs" class="collection-toolbar" :class="{ 'collection-board': board }">
     <div v-if="board && statuses.length" class="status-tabs" role="group" aria-label="Lọc theo trạng thái">
-      <button type="button" :aria-pressed="!status" @click="emit('update:status', '')">Tất cả</button>
-      <button v-for="option in statuses" :key="option.value" type="button"
+      <button type="button" :aria-pressed="!status" @click="emit('update:status', '')">Tất cả<span v-if="statusCounts"> ({{ (statusCounts[''] ?? 0).toLocaleString('vi-VN') }})</span></button>
+      <button v-for="option in quickStatusOptions" :key="option.value" type="button"
         :aria-pressed="status === option.value" @click="emit('update:status', option.value)">
-        {{ option.label }}
+        {{ option.label }}<span v-if="statusCounts"> ({{ (statusCounts[option.value] ?? 0).toLocaleString('vi-VN') }})</span>
       </button>
     </div>
     <div class="filters">
-      <label
+      <label v-if="!vuestic"
         >Tìm kiếm<input
           type="search"
           :value="query"
           :placeholder="searchPlaceholder"
           @input="emit('update:query', ($event.target as HTMLInputElement).value)"
       /></label>
-      <label v-if="!board && statuses.length"
-        >Trạng thái<select
-          :value="status"
-          @change="emit('update:status', ($event.target as HTMLSelectElement).value)"
-        >
-          <option value="">Tất cả trạng thái</option>
-          <option v-for="option in statuses" :key="option.value" :value="option.value">
-            {{ option.label }}
-          </option>
-        </select></label
-      >
+      <va-input v-else :model-value="query" type="search" label="Tìm kiếm" input-aria-label="Tìm kiếm" :placeholder="searchPlaceholder"
+        @update:model-value="emit('update:query', String($event ?? ''))">
+        <template v-if="searchIcon" #prependInner><span class="material-icons" aria-hidden="true">search</span></template>
+      </va-input>
+      <slot name="status-filter">
+        <label v-if="(!board || compactStatuses) && statuses.length && !vuestic">
+          Trạng thái
+          <select :value="status" @change="emit('update:status', ($event.target as HTMLSelectElement).value)">
+            <option value="">Tất cả trạng thái</option>
+            <option v-for="option in statuses" :key="option.value" :value="option.value">{{ option.label }}</option>
+          </select>
+        </label>
+        <va-select v-if="(!board || compactStatuses) && statuses.length && vuestic"
+          :model-value="status" :options="statusOptions" value-by="value" text-by="label" label="Trạng thái" input-aria-label="Trạng thái"
+          @update:model-value="emit('update:status', String($event ?? ''))" />
+      </slot>
       <slot name="filters" />
       <button v-if="board && (query || status || extraFiltersActive)" type="button" class="clear-filters" @click="clearFilters">
         Xóa bộ lọc

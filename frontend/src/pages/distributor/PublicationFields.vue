@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { VaInput, VaSelect } from 'vuestic-ui'
 const props = defineProps<{ anchor?: string | null }>()
 const policy = defineModel<{ mode: string; vietnamTime?: string }>({ required: true })
 const expected = computed(() => {
@@ -8,20 +9,21 @@ const expected = computed(() => {
     : Math.max(Date.now(), props.anchor ? Date.parse(props.anchor) : 0) + Number(policy.value.mode) * 86400000
   return Number.isFinite(time) ? new Intl.DateTimeFormat('vi-VN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh' }).format(time) : 'Chưa chọn'
 })
+const options = [
+  { value: 'UNLIMITED', label: 'Không giới hạn' },
+  { value: '7', label: '7 ngày' },
+  { value: '15', label: '15 ngày' },
+  { value: '30', label: '30 ngày' },
+  { value: 'CUSTOM', label: 'Ngày giờ tùy chỉnh' },
+]
 </script>
 
 <template>
   <div class="publication-fields">
-    <label class="dist-field">Thời hạn công khai
-      <select :value="policy.mode" @change="policy = { ...policy, mode: ($event.target as HTMLSelectElement).value }">
-        <option value="UNLIMITED">Không giới hạn</option>
-        <option value="7">7 ngày</option><option value="15">15 ngày</option><option value="30">30 ngày</option>
-        <option value="CUSTOM">Ngày giờ tùy chỉnh</option>
-      </select>
-    </label>
-    <label v-if="policy.mode === 'CUSTOM'" class="dist-field">Ngày giờ hết hạn (Việt Nam)
-      <input type="datetime-local" required :value="policy.vietnamTime" @input="policy = { ...policy, vietnamTime: ($event.target as HTMLInputElement).value }" />
-    </label>
+    <va-select :model-value="policy.mode" :options="options" value-by="value" text-by="label" label="Thời hạn công khai" aria-label="Thời hạn công khai"
+      @update:model-value="policy = { ...policy, mode: String($event ?? 'UNLIMITED') }" />
+    <va-input v-if="policy.mode === 'CUSTOM'" type="datetime-local" required label="Ngày giờ hết hạn (Việt Nam)" input-aria-label="Ngày giờ hết hạn (Việt Nam)"
+      :model-value="policy.vietnamTime" @update:model-value="policy = { ...policy, vietnamTime: String($event ?? '') }" />
     <p class="dist-muted" role="status">Hạn dự kiến · {{ expected }}<span v-if="policy.mode !== 'UNLIMITED'"> (giờ Việt Nam)</span></p>
   </div>
 </template>

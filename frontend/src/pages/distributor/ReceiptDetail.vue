@@ -9,6 +9,8 @@ import ReceiptForm from '../transports/ReceiptForm.vue'
 import ReceiptSummary from '../transports/ReceiptSummary.vue'
 import PackagingForm from '../transports/PackagingForm.vue'
 import LotQrPanel from '../../components/LotQrPanel.vue'
+import CopyCode from './CopyCode.vue'
+import SectionHeading from './SectionHeading.vue'
 import { api, ApiError } from '../../api/client'
 import { SPECIES_LABELS, type ReceiptInput } from '../../types'
 import { date, errorMessage, kg, labels, type DistributorTrip } from './workspace'
@@ -30,8 +32,10 @@ const tabs = [
 ]
 const tab = computed(() => tabs.find(item => item.key === route.query.tab)?.key ?? 'overview')
 const back = computed(() => {
-  const { tab: _tab, source, ...query } = route.query
-  return { name: source === 'packaging' ? 'distributor-packaging' : 'receipts', query }
+  const query = { ...route.query }
+  delete query.tab
+  delete query.source
+  return { name: route.query.source === 'packaging' ? 'distributor-packaging' : 'receipts', query }
 })
 const stepLabels = ['Vận chuyển', 'Báo giao', 'Xác nhận', 'Đóng gói', 'Phát hành QR']
 const qr = ref<string>()
@@ -88,9 +92,8 @@ onScopeDispose(() => { version++ })
 
 <template>
   <main class="dist">
-    <RouterLink class="dist-link back" :to="back">← {{ back.name === 'receipts' ? 'Hàng nhận' : 'Đóng gói & kiểm định' }}</RouterLink>
-    <PageHeader :title="trip?.transport_code || 'Chi tiết chuyến hàng'" :description="trip?.lot?.lot_code">
-      <template #actions><span v-if="trip" class="dist-badge" :data-state="outcomes">{{ labels[outcomes] }}</span></template>
+    <PageHeader title="Chi tiết chuyến hàng" :description="trip ? `${trip.lot?.lot_code || 'Chưa gắn mã lô'} · ${date(trip.transport_date)}` : undefined">
+      <template #actions><RouterLink class="dist-button" :to="back"><span class="material-icons" aria-hidden="true">arrow_back</span>{{ back.name === 'receipts' ? 'Hàng nhận' : 'Đóng gói & kiểm định' }}</RouterLink><CopyCode v-if="trip" :code="trip.transport_code" /><span v-if="trip" class="dist-badge" :data-state="outcomes">{{ labels[outcomes] }}</span></template>
     </PageHeader>
     <p v-if="notice" role="status" class="notice">{{ notice }}</p>
     <p v-if="error" class="dist-error" role="alert">{{ error }} <va-button preset="secondary" @click="load">Thử lại</va-button></p>
@@ -98,7 +101,7 @@ onScopeDispose(() => { version++ })
     <div v-if="trip" class="dist-stack" :aria-busy="loading">
       <ol class="dist-card dist-pad steps" aria-label="Tiến độ chuyến hàng">
         <li v-for="(step, index) in stepLabels" :key="step" :class="{ reached: index <= progress }" :aria-current="index === progress ? 'step' : undefined">
-          <span aria-hidden="true">{{ index < progress ? '✓' : index + 1 }}</span>{{ step }}
+          <span class="step-number" aria-hidden="true">{{ index < progress ? '✓' : index + 1 }}</span><span class="step-label">{{ step }}</span>
         </li>
       </ol>
       <p v-if="['CANCELLED','REJECTED'].includes(trip.status)" class="dist-error">Chuyến đã kết thúc · {{ labels[trip.status] }}</p>
@@ -109,6 +112,7 @@ onScopeDispose(() => { version++ })
         </div>
         <div id="receipt-tab-panel" role="tabpanel" :aria-labelledby="'receipt-tab-' + tab" class="dist-pad dist-stack">
           <template v-if="tab === 'overview'">
+            <SectionHeading icon="local_shipping" title="Thông tin giao nhận" />
             <dl class="facts">
               <div><dt>Nguồn gửi</dt><dd>{{ trip.lot?.provenance.farm.name || trip.from_location }}</dd></div>
               <div><dt>Điểm lấy hàng</dt><dd>{{ trip.from_location || '—' }}</dd></div>
@@ -124,6 +128,7 @@ onScopeDispose(() => { version++ })
             <p v-else-if="receiptError" class="dist-error" role="alert">{{ receiptError }}</p>
           </template>
           <template v-else-if="tab === 'lots'">
+            <SectionHeading icon="inventory_2" title="Thông tin lô thu hoạch" />
             <dl v-if="trip.lot" class="facts">
               <div><dt>Mã lô thu hoạch</dt><dd>{{ trip.lot.lot_code }}</dd></div>
               <div><dt>Loại thủy sản</dt><dd>{{ SPECIES_LABELS[trip.lot.provenance.batch.species] || '—' }}</dd></div>
@@ -135,10 +140,12 @@ onScopeDispose(() => { version++ })
             <EmptyState v-else title="Chưa có lô thu hoạch" />
           </template>
           <template v-else-if="tab === 'packaging'">
+            <SectionHeading icon="fact_check" title="Hồ sơ đóng gói và kiểm định" />
             <PackagingForm v-if="trip.has_receipt && trip.lot" :key="trip.id" :transport-id="trip.id" :received-quantity="Number(trip.received_quantity ?? trip.quantity)" @confirmed="load" />
             <EmptyState v-else title="Chưa có phiếu thực nhận hợp lệ" />
           </template>
           <template v-else-if="tab === 'qr'">
+            <SectionHeading icon="qr_code_2" title="Mã QR truy xuất" />
             <template v-if="trip.packaging && trip.lot">
               <RouterLink v-if="qr" class="dist-primary" :to="{ name: 'distributor-qr-detail', params: { traceCode: qr } }">Quản lý mã QR</RouterLink>
               <LotQrPanel v-else :key="trip.id" :api-path="`/transports/${trip.id}/qr`" :lot-code="trip.lot.lot_code" publication @issued="load" />
@@ -146,6 +153,7 @@ onScopeDispose(() => { version++ })
             <EmptyState v-else title="Chờ đóng gói & kiểm định" description="Xác nhận hồ sơ đóng gói để phát hành mã QR." />
           </template>
           <template v-else>
+            <SectionHeading icon="route" title="Hành trình giao hàng" />
             <section v-if="trip.delivery_reported_at" class="delivery">
               <h2>Báo giao hàng</h2><p>{{ date(trip.delivery_reported_at, true) }} · {{ delivery.location || trip.to_location }}</p>
               <p v-if="delivery.temperature != null">Nhiệt độ tại điểm giao {{ delivery.temperature }} °C</p>
@@ -170,25 +178,37 @@ onScopeDispose(() => { version++ })
 </template>
 
 <style scoped>
-.back { margin-bottom: 6px; }
-.notice { border-radius: 9px; padding: 12px 15px; background: var(--app-success-soft); color: var(--app-success); margin-bottom: 14px; }
-.steps { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 10px; list-style: none; margin: 0; }
-.steps li { display: grid; justify-items: center; text-align: center; gap: 8px; color: var(--app-muted); font-size: .82rem; position: relative; }
-.steps li + li::before { content: ''; position: absolute; height: 2px; background: var(--app-line); width: calc(100% - 26px); top: 16px; right: calc(50% + 18px); }
-.steps li.reached::before { background: var(--app-primary); }
-.steps span { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: var(--app-canvas); border: 1px solid var(--app-line); font-weight: 700; }
-.steps .reached span { background: var(--app-primary); color: white; border-color: var(--app-primary); }
-.dist-tabs { display: flex; flex-wrap: wrap; gap: 4px 15px; padding-inline: 16px; border-bottom: 1px solid var(--app-line); }
-.dist-tabs button { border: 0; border-bottom: 2px solid transparent; padding: 10px 4px; min-height: 44px; color: var(--app-muted); background: none; font: inherit; cursor: pointer; }
-.dist-tabs button[aria-selected=true] { border-color: var(--app-primary); color: var(--app-primary-dark); font-weight: 700; }
-.facts { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,180px),1fr)); gap: 16px; margin: 0; }
-.facts div { background: var(--app-canvas); border-radius: 9px; padding: 11px 13px; overflow-wrap: anywhere; }
-dt,time { color: var(--app-muted); font-size: .82rem; }
-dd { margin: 4px 0 0; font-weight: 650; }
-.timeline { list-style: none; margin: 0; padding-left: 12px; }
-.timeline li { display: grid; gap: 4px; border-left: 2px solid var(--app-line); padding: 0 0 18px 17px; position: relative; }
-.timeline li::before { content: ''; position: absolute; left: -6px; top: 3px; width: 10px; height: 10px; border-radius: 50%; background: var(--app-primary); }
-.delivery { display: grid; gap: 6px; }
-.delivery img { max-width: min(100%,360px); max-height: 240px; border-radius: 8px; }
-@media(max-width:520px) { .steps { gap: 4px; padding-inline: 8px; } .steps li { font-size: .67rem; } }
+.steps { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; list-style: none; margin: 0; overflow: hidden; }
+.steps li { position: relative; display: grid; justify-items: center; align-content: start; gap: 8px; min-width: 0; color: var(--app-muted); text-align: center; font-size: 11px; }
+.steps li + li::before { position: absolute; top: 15px; right: calc(50% + 19px); width: calc(100% - 30px); height: 2px; background: var(--app-line); content: ''; }
+.steps li.reached::before { background: #62b9aa; }
+.step-number { z-index: 1; display: grid; place-items: center; width: 32px; height: 32px; border: 1px solid var(--app-line); border-radius: 50%; color: var(--app-muted); background: #f6f9fa; font-size: 12px; font-weight: 700; }
+.steps .reached .step-number { border-color: var(--app-primary); color: #fff; background: var(--app-primary); }
+.steps li[aria-current=step] .step-number { box-shadow: 0 0 0 4px #d9f1ed; }
+.step-label { max-width: 17ch; line-height: 1.35; }
+.detail-panel { overflow: hidden; }
+.dist-tabs { display: flex; flex-wrap: nowrap; gap: 4px; padding-inline: 14px; border-bottom: 1px solid var(--app-line); overflow-x: auto; scrollbar-width: thin; }
+.dist-tabs button { flex: 0 0 auto; min-height: 48px; border: 0; border-bottom: 2px solid transparent; border-radius: 7px 7px 0 0; padding: 0 11px; color: var(--app-muted); background: transparent; font: inherit; font-size: 12px; cursor: pointer; }
+.dist-tabs button:hover { color: var(--app-primary-dark); background: #f4faf9; }
+.dist-tabs button[aria-selected=true] { border-color: var(--app-primary); color: var(--app-primary-dark); background: #f1faf8; font-weight: 700; }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px), 1fr)); gap: 10px; margin: 0; }
+.facts div { min-width: 0; padding: 13px 14px; border: 1px solid #e7edf0; border-radius: 10px; background: #fbfcfd; overflow-wrap: anywhere; }
+dt,time { color: var(--app-muted); font-size: 11px; }
+dd { margin: 5px 0 0; color: var(--app-ink); font-size: 13px; font-weight: 650; }
+.timeline { display: grid; list-style: none; margin: 0; padding: 0; }
+.timeline li { position: relative; display: grid; gap: 4px; padding: 0 0 18px 22px; border-left: 1px solid var(--app-line); }
+.timeline li::before { position: absolute; top: 4px; left: -5px; width: 9px; height: 9px; border: 2px solid #fff; border-radius: 50%; background: var(--app-primary); box-shadow: 0 0 0 1px var(--app-primary); content: ''; }
+.timeline li:last-child { border-left-color: transparent; }
+.timeline strong { font-size: 13px; }
+.timeline p,.delivery p { color: var(--app-muted); font-size: 12px; }
+.delivery { display: grid; gap: 8px; padding: 16px; border: 1px solid var(--app-line); border-radius: 10px; background: #fbfcfd; }
+.delivery h2 { font-size: 16px; }
+.delivery img { max-width: min(100%, 420px); max-height: 260px; border: 1px solid var(--app-line); border-radius: 9px; object-fit: contain; }
+@media(max-width: 700px) {
+  .steps { grid-template-columns: 1fr; gap: 0; padding: 14px 16px; }
+  .steps li { grid-template-columns: 32px minmax(0, 1fr); justify-items: start; align-items: center; text-align: left; padding-bottom: 11px; }
+  .steps li:last-child { padding-bottom: 0; }
+  .steps li + li::before { top: -8px; left: 15px; right: auto; width: 2px; height: 8px; }
+  .step-label { max-width: none; }
+}
 </style>

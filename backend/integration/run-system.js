@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict')
 const { randomUUID } = require('node:crypto')
 const { spawn } = require('node:child_process')
-const { readFileSync } = require('node:fs')
+const { mkdirSync, readFileSync } = require('node:fs')
 const path = require('node:path')
 const { root, docker, sql, ready, gateway, rpcGateway, migrate, jwt } = require('./local-stack')
 
@@ -17,6 +17,24 @@ const checks = []
 const pass = (label) => {
   checks.push(label)
   console.log(`PASS ${label}`)
+}
+async function distributorScreenshot(page, name) {
+  const directory = process.env.DISTRIBUTOR_UI_SCREENSHOT_DIR
+  if (!directory) return
+  mkdirSync(directory, { recursive: true })
+  await page.waitForFunction(() => !document.querySelector('.dist .loading-state'))
+  await page.evaluate(async () => { await document.fonts.ready })
+  await page.evaluate(() => {
+    window.scrollTo(0, 0)
+    document.querySelector('.label-studio-content')?.scrollTo(0, 0)
+  })
+  await page.screenshot({ path: path.join(directory, `${name}.png`), fullPage: true })
+}
+async function waitDistributorView(page, name) {
+  const selector = name === 'receipt-detail' ? '.steps'
+    : name === 'qr-detail' ? '.qr-figure img'
+      : name === 'label-editor' ? '.label-preview svg' : '.dist-kpi'
+  await page.locator(selector).first().waitFor({ timeout: 12000 })
 }
 async function api(method, endpoint, token, body, expected = 200, headers = {}) {
   const response = await fetch(`${apiUrl}${endpoint}`, {
@@ -881,24 +899,138 @@ async function main() {
   await publicPage.getByText('Khối lượng thực nhận', { exact: false }).waitFor()
   pass('browser login → lot search → private report/PDF → production; mobile public report without login')
 
-  const distributorPage = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+  const distributorPage = await browser.newPage({ viewport: { width: 1440, height: 900 } })
   watchBrowser(distributorPage)
   await distributorPage.goto(`${webUrl}/login`)
   await distributorPage.locator('input[type=email]').fill(distributor.email)
   await distributorPage.locator('input[type=password]').fill(distributor.password)
   await distributorPage.locator('button[type="submit"]').click()
   await distributorPage.waitForURL(`${webUrl}/distributor`)
+  await distributorPage.getByRole('heading', { name: 'Tổng quan vận hành', exact: true }).waitFor()
+  await waitDistributorView(distributorPage, 'overview')
+  assert.equal(await distributorPage.locator('.dist-kpi').count(), 5)
+  await distributorPage.getByRole('link', { name: /Chờ đóng gói/ }).waitFor()
+  await distributorPage.getByRole('link', { name: /QR sắp hết hạn/ }).waitFor()
+  await distributorScreenshot(distributorPage, '01-overview-desktop')
+  await distributorPage.goto(`${webUrl}/receipts`)
+  await distributorPage.getByRole('heading', { name: 'Hàng nhận', exact: true }).waitFor()
+  await waitDistributorView(distributorPage, 'receipts')
+  await distributorScreenshot(distributorPage, '02-receipts-desktop')
+  const planned = distributorPage.getByRole('button', { name: /Chờ vận chuyển/ })
+  await planned.click()
+  await distributorPage.waitForURL(url => url.searchParams.get('status') === 'PLANNING')
+  assert.equal(await planned.getAttribute('aria-pressed'), 'true')
+  const statusFilter = distributorPage.getByLabel('Trạng thái', { exact: true })
+  assert.equal(await statusFilter.inputValue(), 'PLANNING')
+  await statusFilter.selectOption('DELIVERED')
+  await distributorPage.waitForURL(url => url.searchParams.get('status') === 'DELIVERED')
+  assert.equal(await distributorPage.getByRole('button', { name: /Đã nhận/ }).getAttribute('aria-pressed'), 'true')
+  await distributorPage.getByRole('button', { name: 'Xóa bộ lọc' }).click()
+  await distributorPage.waitForURL(url => !url.searchParams.has('status'))
+  await distributorPage.goto(`${webUrl}/receipts/${trip.id}`)
+  await distributorPage.getByRole('heading', { name: 'Chi tiết chuyến hàng', exact: true }).waitFor()
+  await waitDistributorView(distributorPage, 'receipt-detail')
+  await distributorScreenshot(distributorPage, '03-receipt-detail-desktop')
+  await distributorPage.goto(`${webUrl}/distributor/packaging`)
+  await distributorPage.getByRole('heading', { name: 'Đóng gói & kiểm định', exact: true }).waitFor()
+  await waitDistributorView(distributorPage, 'packaging')
+  await distributorScreenshot(distributorPage, '04-packaging-desktop')
+  await distributorPage.goto(`${webUrl}/distributor/qr`)
+  await distributorPage.getByRole('heading', { name: 'Danh sách mã QR', exact: true }).waitFor()
+  await waitDistributorView(distributorPage, 'qr-list')
+  await distributorScreenshot(distributorPage, '05-qr-list-desktop')
+  await distributorPage.goto(`${webUrl}/distributor/qr/${code}`)
+  await distributorPage.getByRole('heading', { name: 'Chi tiết mã QR', exact: true }).waitFor()
+  await distributorPage.locator('.qr-figure img').waitFor()
+  const qrNavigation = distributorPage.getByRole('navigation', { name: 'Điều hướng chính' })
+  assert.equal(await qrNavigation.getByRole('link', { name: 'Danh sách mã QR', exact: true }).getAttribute('aria-current'), 'location')
+  const qrDownloadPromise = distributorPage.waitForEvent('download')
+  await distributorPage.getByRole('link', { name: 'Tải QR SVG' }).click()
+  assert.equal((await qrDownloadPromise).suggestedFilename(), `qr-${code}.svg`)
+  await distributorScreenshot(distributorPage, '06-qr-detail-desktop')
+
+  const distributorViewports = [
+    ['desktop-wide', { width: 1920, height: 1080 }], ['desktop', { width: 1440, height: 900 }],
+    ['laptop', { width: 1366, height: 900 }], ['laptop-compact', { width: 1280, height: 900 }],
+    ['tablet-wide', { width: 1024, height: 768 }], ['tablet', { width: 768, height: 1024 }],
+    ['mobile', { width: 390, height: 844 }],
+  ]
+  for (const [viewportName, viewport] of distributorViewports) {
+    await distributorPage.setViewportSize(viewport)
+    for (const [name, route] of [
+      ['overview', '/distributor'], ['receipts', '/receipts'], ['receipt-detail', `/receipts/${trip.id}`],
+      ['packaging', '/distributor/packaging'], ['qr-list', '/distributor/qr'], ['qr-detail', `/distributor/qr/${code}`],
+    ]) {
+      await distributorPage.goto(`${webUrl}${route}`)
+      await distributorPage.locator('.dist').waitFor()
+      await waitDistributorView(distributorPage, name)
+      assert.ok(await distributorPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${name} ${viewportName} layout has no page-level horizontal overflow`)
+      if (['tablet', 'mobile'].includes(viewportName)) await distributorScreenshot(distributorPage, `${viewportName}-${name}`)
+    }
+  }
+  const navigationButton = distributorPage.getByRole('button', { name: 'Mở điều hướng' })
+  await navigationButton.click()
+  await distributorPage.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('link', { name: 'Hàng nhận' }).waitFor()
+  await distributorPage.keyboard.press('Escape')
+  assert.equal(await navigationButton.getAttribute('aria-expanded'), 'false')
+  await distributorPage.setViewportSize({ width: 1440, height: 900 })
+  pass('distributor overview, receipt, packaging and QR workspaces render on desktop, tablet and mobile without horizontal overflow')
+
   await distributorPage.goto(`${webUrl}/distributor/labels?qr=${code}`)
   await distributorPage.getByRole('heading', { name: 'In nhãn sản phẩm' }).waitFor()
-  await distributorPage.getByLabel('Tên thương mại (tùy chọn)').waitFor()
+  await distributorPage.getByLabel('Tên thương mại (tùy chọn)').waitFor({ timeout: 30000 })
+  await distributorPage.locator('.label-preview svg').waitFor({ timeout: 30000 })
   assert.ok(await distributorPage.locator('.label-preview svg image').count())
-  await distributorPage.getByLabel('Khổ nhãn').selectOption('100x150')
+  await distributorPage.getByRole('combobox', { name: 'Khổ nhãn' }).click()
+  await distributorPage.getByRole('option', { name: '100 × 150 mm' }).click()
+  await distributorScreenshot(distributorPage, '07-label-editor-desktop')
+  for (const [viewportName, viewport] of distributorViewports) {
+    await distributorPage.setViewportSize(viewport)
+    assert.ok(await distributorPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `label editor ${viewportName} layout has no page-level horizontal overflow`)
+    if (['tablet', 'mobile'].includes(viewportName)) await distributorScreenshot(distributorPage, `${viewportName}-label-editor`)
+  }
+  await distributorPage.setViewportSize({ width: 1280, height: 900 })
   await distributorPage.getByLabel('Tên thương mại (tùy chọn)').fill('Tôm sú E2E qua trình duyệt')
-  await distributorPage.getByRole('button', { name: 'Lưu cấu hình' }).click()
-  await distributorPage.getByText('Đã lưu phiên bản 2.', { exact: true }).waitFor()
-  await distributorPage.getByRole('button', { name: /Thêm vào danh sách in/ }).click()
+  const saveButton = distributorPage.getByRole('button', { name: 'Lưu phiên bản', exact: true })
+  assert.ok(await saveButton.isEnabled(), 'label should fit before saving: ' +
+    (await distributorPage.locator('[role="alert"]').allTextContents()).join(' | '))
+  const labelForm = distributorPage.locator('form')
+  const validity = await labelForm.evaluate(form => {
+    form.addEventListener('submit', () => { form.dataset.e2eSubmitted = 'true' }, { once: true })
+    return { valid: form.checkValidity(), invalid: [...form.elements]
+      .filter(element => element.willValidate && !element.validity.valid)
+      .map(element => ({ name: element.name, type: element.type, value: element.value, message: element.validationMessage })) }
+  })
+  assert.ok(validity.valid, `label form should pass native validation: ${JSON.stringify(validity.invalid)}`)
+  const labelPosts = []
+  const trackLabelPost = request => {
+    if (request.method() === 'POST' && request.url().includes('/distributor/labels/')) labelPosts.push(request.url())
+  }
+  distributorPage.on('request', trackLabelPost)
+  const saveResponsePromise = distributorPage.waitForResponse(response =>
+    response.request().method() === 'POST' && response.url().includes(`/distributor/labels/${encodeURIComponent(code)}/versions`),
+  { timeout: 30000 }).catch(() => null)
+  await saveButton.click()
+  distributorPage.off('request', trackLabelPost)
+  const addToPrint = distributorPage.getByRole('button', { name: /Thêm vào danh sách in/ })
+  const saveResponse = await saveResponsePromise
+  const submitObserved = await labelForm.getAttribute('data-e2e-submitted')
+  assert.ok(saveResponse, `saving the label version should send and receive the version API request; POSTs: ${labelPosts.join(' | ')}; form submit: ${submitObserved}; page errors: ${errors.join(' | ')}`)
+  const saveBody = await saveResponse.json().catch(() => null)
+  assert.equal(saveResponse.status(), 200, `saving label API returned ${saveResponse.status()}: ${JSON.stringify(saveBody)}`)
+  assert.equal(saveBody?.version?.version, 2)
+  await distributorPage.waitForFunction(() => {
+    const button = [...document.querySelectorAll('button')].find(item => item.textContent?.includes('Thêm vào danh sách in'))
+    return !!button && !button.disabled
+  }, null, { timeout: 10000 })
+  assert.ok(await addToPrint.isEnabled(), 'saved label version is available to add to print queue')
+  const browserSavedLabels = await api('GET', `/distributor/labels/${code}`, distributor.token)
+  assert.equal(browserSavedLabels.versions[0].version, 2)
+  assert.equal(browserSavedLabels.versions[0].configuration.commercialName, 'Tôm sú E2E qua trình duyệt')
+  await addToPrint.click()
+  await distributorScreenshot(distributorPage, '07-label-editor-ready')
   const pdfDownloadPromise = distributorPage.waitForEvent('download', { timeout: 60000 }).catch(() => null)
-  await distributorPage.getByRole('button', { name: 'Xuất PDF', exact: true }).click()
+  await distributorPage.getByRole('button', { name: 'Tải PDF', exact: true }).click()
   const labelDownload = await pdfDownloadPromise
   assert.ok(labelDownload, 'PDF export should download; visible UI errors: ' +
     (await distributorPage.locator('[role="alert"]').allTextContents()).join(' | '))
@@ -908,7 +1040,7 @@ async function main() {
   await distributorPage.getByText('Đã ghi nhận yêu cầu xuất PDF.', { exact: true }).waitFor()
   await distributorPage.getByRole('button', { name: 'Mở lại yêu cầu' }).first().click()
   await distributorPage.getByText('Đã mở lại các phiên bản và số lượng của yêu cầu in.', { exact: true }).waitFor()
-  await distributorPage.getByRole('button', { name: /In .* nhãn/ }).click()
+  await distributorPage.getByRole('button', { name: 'In nhãn', exact: true }).click()
   await distributorPage.getByText('Đã ghi nhận yêu cầu in.', { exact: true }).waitFor()
   assert.deepEqual(errors, [])
   pass('distributor browser UI saves label version, exports PDF, restores print history and reprints')

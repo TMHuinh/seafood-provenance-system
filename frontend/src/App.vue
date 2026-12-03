@@ -64,12 +64,16 @@ function sidebarPreference(key: string) {
 }
 const sidebarCollapsed = sidebarPreference('seafood_sidebar_collapsed')
 const farmingSidebarCollapsed = sidebarPreference('seafood_farming_sidebar_collapsed')
+const distributorSidebarCollapsed = sidebarPreference('seafood_distributor_sidebar_collapsed')
 const transportWorkspace = computed(() => authStore.user?.role === 'TRANSPORTER' && ['home', 'transports'].includes(String(route.name)))
 const workspace = computed(() => authStore.isAuthenticated && !publicTrace.value && !activating.value && !['login', 'register'].includes(String(route.name)))
+const distributorWorkspace = computed(() => workspace.value && authStore.user?.role === 'DISTRIBUTOR')
 const farmingWorkspace = computed(() => workspace.value && isFarmer.value)
-const collapsed = computed(() => farmingWorkspace.value ? farmingSidebarCollapsed.value : sidebarCollapsed.value)
+const activeSidebar = computed(() => distributorWorkspace.value ? distributorSidebarCollapsed
+  : farmingWorkspace.value ? farmingSidebarCollapsed : sidebarCollapsed)
+const collapsed = computed(() => activeSidebar.value.value)
 function toggleSidebar() {
-  const preference = farmingWorkspace.value ? farmingSidebarCollapsed : sidebarCollapsed
+  const preference = activeSidebar.value
   preference.value = !preference.value
 }
 
@@ -115,6 +119,7 @@ onBeforeUnmount(() => {
     'is-workspace': workspace,
     'transport-workspace': transportWorkspace,
     'farming-workspace': farmingWorkspace,
+    'distributor-workspace': distributorWorkspace,
   }" :style="{ '--sidebar-width': collapsed ? 'var(--app-sidebar-collapsed-width)' : 'var(--app-sidebar-width)' }">
     <a class="skip-link" href="#main-content">Đến nội dung chính</a>
     <AppNavbar v-if="!publicTrace && !activating" :collapsed="collapsed" @toggle-sidebar="toggleSidebar" />
@@ -136,7 +141,49 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
 }
+.distributor-workspace {
+  --app-ink: #102a36;
+  --app-muted: #506578;
+  --app-primary: #0d9488;
+  --app-primary-dark: #0f766e;
+  --dist-primary-hover: #115e59;
+  --app-primary-soft: #e1f6f1;
+  --app-success: #08783f;
+  --app-warning: #965506;
+  --app-danger: #b42323;
+  --app-info: #075985;
+  --app-success-soft: #e0f7e9;
+  --app-warning-soft: #fff4df;
+  --app-danger-soft: #fff0ed;
+  --app-info-soft: #e6f4ff;
+  --app-canvas: #f3f8f9;
+  --app-surface: #fff;
+  --app-surface-muted: #f6fafb;
+  --app-line: #dbe8ed;
+  --app-sidebar: #06343d;
+  --dist-sidebar-end: #07545c;
+  --dist-sidebar-active: #087b72;
+  --app-sidebar-text: #d4eaed;
+  --app-divider: #31626a;
+  --app-control-line: #bacbd2;
+  --app-radius: 15px;
+  --app-control-radius: 10px;
+  --app-header-height: 64px;
+  --app-sidebar-width: 248px;
+  --app-sidebar-collapsed-width: 72px;
+  --app-shadow: 0 4px 12px rgb(18 68 78 / 7%);
+  --dist-motion: 180ms ease;
+  --va-primary: var(--app-primary-dark);
+  --va-success: var(--app-success);
+  --va-warning: var(--app-warning);
+  --va-danger: var(--app-danger);
+  --va-info: var(--app-info);
+}
 .transport-workspace > .workspace-content {
   background: linear-gradient(#f5f9fb, #edf4f9);
+}
+.distributor-workspace > .workspace-content {
+  min-width: 0;
+  background: var(--app-canvas);
 }
 </style>

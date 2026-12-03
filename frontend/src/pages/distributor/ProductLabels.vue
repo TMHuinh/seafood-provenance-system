@@ -1,16 +1,18 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { VaButton } from 'vuestic-ui'
+import { VaButton, VaInput, VaSelect, VaTextarea } from 'vuestic-ui'
 import { api } from '../../api/client'
 import PageHeader from '../../components/PageHeader.vue'
 import EmptyState from '../../components/EmptyState.vue'
 import LabelPreview from './LabelPreview.vue'
+import SectionHeading from './SectionHeading.vue'
+import { SPECIES_LABELS } from '../../types'
 import {
-  defaults, groupName, groups, sizes,
+  defaults, fromSpecification, groupName, groups, sizes,
   type LabelConfig, type LabelDocument, type LabelGroup, type LabelSnapshot, type LabelSource, type LabelVersion,
 } from './labels'
-import { date, errorMessage, kg, labels, type DistributorQr } from './workspace'
+import { date, errorMessage, kg, labels, shortCode, type DistributorQr } from './workspace'
 
 interface LabelRecord { source: LabelSource; versions: LabelVersion[] }
 interface PrintItem { versionId: string; version: number; group: LabelGroup['name']; copies: number; code: string; lotCode: string }
@@ -43,15 +45,31 @@ const dirty = computed(() => !!form.value && (!loadedVersion.value ||
   Object.keys(form.value).some(key => form.value?.[key as keyof LabelConfig] !== loadedVersion.value?.configuration[key as keyof LabelConfig])))
 const source = computed(() => !dirty.value && loadedVersion.value ? loadedVersion.value.snapshot.source : current.value?.record.source)
 const chosenSize = computed(() => sizes.find(([width, height]) => form.value?.width === width && form.value?.height === height)?.join('x') || 'custom')
-const validSize = computed(() => !!form.value && form.value.width >= 50 && form.value.width <= 210 && form.value.height >= 70 && form.value.height <= 297)
+const sizeOptions = [
+  ...sizes.map(([width, height]) => ({ value: `${width}x${height}`, label: `${width} × ${height} mm` })),
+  { value: 'custom', label: 'Kích thước tùy chỉnh' },
+]
+const templateOptions = [
+  { value: 'classic', label: 'Thủy sản Xanh' },
+  { value: 'minimal', label: 'Tối giản' },
+]
+const validWeight = computed(() => !!form.value && !!current.value && Number.isFinite(form.value.netKg) &&
+  form.value.netKg > 0 && form.value.netKg <= current.value.record.source.totalKg &&
+  Math.round(form.value.netKg * 1000) / 1000 === form.value.netKg)
+const validSize = computed(() => !!form.value && Number.isFinite(form.value.width) && Number.isFinite(form.value.height) &&
+  form.value.width >= 50 && form.value.width <= 210 && Math.round(form.value.width * 10) / 10 === form.value.width &&
+  form.value.height >= 70 && form.value.height <= 297 && Math.round(form.value.height * 10) / 10 === form.value.height)
 const snapshot = computed<LabelSnapshot | undefined>(() => {
-  if (!source.value || !form.value || !validSize.value) return undefined
+  if (!source.value || !form.value || !validWeight.value || !validSize.value) return undefined
   if (!dirty.value && loadedVersion.value) return loadedVersion.value.snapshot
   const weights = groups(source.value.totalKg, form.value.netKg)
   return { source: source.value, groups: weights, templateVersion: 1, brandName: 'Thủy sản Xanh', scanText: 'Quét QR để xem nguồn gốc' }
 })
 const previewGroup = computed(() => snapshot.value?.groups.find(g => g.name === draftGroup.value) || snapshot.value?.groups[0])
 const totalCopies = computed(() => queued.value.reduce((sum, item) => sum + Number(item.copies), 0))
+const suggestedWeight = computed(() => current.value ? fromSpecification(current.value.record.source.specification) : 0)
+const canPrint = computed(() => queued.value.length > 0 && totalCopies.value <= 5000 &&
+  queued.value.every(item => Number.isInteger(item.copies) && item.copies > 0))
 let searchTimer: ReturnType<typeof setTimeout> | undefined
 let searchVersion = 0
 let disposed = false
@@ -112,9 +130,9 @@ async function choose(code: string, displayStatus?: string) {
 watch(() => route.query.qr, value => {
   if (typeof value === 'string' && value) void choose(value)
 }, { immediate: true })
-function useSize(event: Event) {
+function useSize(value: unknown) {
   if (!form.value) return
-  const [width, height] = (event.target as HTMLSelectElement).value.split('x').map(Number)
+  const [width, height] = String(value ?? '').split('x').map(Number)
   if (width && height) { form.value.width = width; form.value.height = height }
 }
 function append(code: string, version: LabelVersion) {
@@ -197,7 +215,8 @@ async function output(operation: 'PDF' | 'PRINT') {
 </script>
 
 <template>
-  <main class="dist">
+  <main class="dist label-studio">
+    <div class="label-studio-content" tabindex="0" role="region" aria-label="Cấu hình và lịch sử nhãn">
     <PageHeader title="In nhãn sản phẩm" description="Thiết kế nhãn theo chuyến, lưu phiên bản và in theo khổ thực tế.">
       <template #actions><a v-if="previewGroup" href="#label-live-preview" class="dist-link mobile-preview">Xem trước ↓</a></template>
     </PageHeader>
@@ -207,16 +226,17 @@ async function output(operation: 'PDF' | 'PRINT') {
       <div class="labels-grid">
         <div class="dist-stack">
           <section class="dist-card dist-pad dist-stack" aria-labelledby="label-source-title">
-            <h2 id="label-source-title">Chọn chuyến hàng</h2>
-            <label class="dist-field">Tìm mã QR, mã lô hoặc mã chuyến
-              <input v-model="search" type="search" maxlength="160" placeholder="Nhập mã hoặc nguồn nuôi" />
-            </label>
+            <SectionHeading id="label-source-title" icon="local_shipping" title="Chọn chuyến hàng" description="Chọn mã QR của chuyến đã đóng gói để tạo nhãn." />
+            <va-input v-model="search" type="search" label="Tìm mã QR, mã lô hoặc mã chuyến" input-aria-label="Tìm mã QR, mã lô hoặc mã chuyến" maxlength="160" placeholder="Nhập mã hoặc nguồn nuôi">
+              <template #prependInner><span class="material-icons" aria-hidden="true">search</span></template>
+            </va-input>
             <p v-if="searching" class="dist-muted" role="status">Đang tải chuyến hàng…</p>
             <p v-else-if="!rows.length" class="dist-muted">Không tìm thấy mã QR phù hợp.</p>
             <ul v-else class="code-options">
               <li v-for="row in rows" :key="row.trace_code">
                 <button type="button" :disabled="busy || !row.packaging" :aria-pressed="row.trace_code === active" @click="choose(row.trace_code, row.display_status)">
-                  <span><strong>{{ row.lot_code }}</strong><small>{{ row.transport_code }}</small></span>
+                  <span class="material-icons dist-icon" aria-hidden="true">inventory_2</span>
+                  <span class="code-option-copy"><strong :title="row.trace_code">{{ shortCode(row.trace_code) }}</strong><small>{{ SPECIES_LABELS[row.species] || row.species }} · {{ row.packaging ? kg.format(row.packaging.quantity) + ' kg' : 'Chưa có hồ sơ đóng gói' }}</small><small :title="row.transport_code">{{ shortCode(row.transport_code) }}</small></span>
                   <span class="dist-badge" :data-state="row.display_status">{{ labels[row.display_status] }}</span>
                 </button>
               </li>
@@ -227,32 +247,32 @@ async function output(operation: 'PDF' | 'PRINT') {
             </div>
           </section>
           <section v-if="form && current" class="dist-card dist-pad dist-stack" aria-labelledby="config-title">
-            <div class="dist-row dist-between"><h2 id="config-title">Thông tin & mẫu nhãn</h2><span class="dist-badge" :data-state="current.status">{{ labels[current.status] }}</span></div>
-            <p class="dist-muted">{{ current.record.source.lotCode }} · {{ kg.format(current.record.source.totalKg) }} kg đã đóng gói · {{ current.record.source.specification }}</p>
-            <form class="dist-stack" @submit.prevent="save">
+            <SectionHeading id="config-title" icon="layers" title="Thông tin & mẫu nhãn" description="Cấu hình nhãn cho lô hàng đã chọn.">
+              <span class="dist-badge" :data-state="current.status">{{ labels[current.status] }}</span>
+            </SectionHeading>
+            <p class="label-source-note"><span class="material-icons" aria-hidden="true">info</span><span>{{ current.record.source.lotCode }} · {{ kg.format(current.record.source.totalKg) }} kg đã đóng gói · {{ current.record.source.specification }}</span></p>
+            <form id="label-configuration" class="dist-stack" @submit.prevent="save">
               <fieldset :disabled="busy">
-                <label v-if="current.record.versions.length" class="dist-field">Phiên bản đã lưu
-                  <select :value="current.versionId || ''" @change="openVersion(active, ($event.target as HTMLSelectElement).value || undefined)">
-                    <option value="">Cấu hình mới</option>
-                    <option v-for="version in current.record.versions" :key="version.id" :value="version.id">Phiên bản {{ version.version }} · {{ date(version.created_at, true) }}</option>
-                  </select>
-                </label>
-                <label class="dist-field">Tên thương mại (tùy chọn)<input v-model="form.commercialName" maxlength="100" /></label>
+                  <va-select v-if="current.record.versions.length" :model-value="current.versionId || ''" label="Phiên bản đã lưu" aria-label="Phiên bản đã lưu"
+                    :options="[{ value: '', label: 'Cấu hình mới' }, ...current.record.versions.map(version => ({ value: version.id, label: `Phiên bản ${version.version} · ${date(version.created_at, true)}` }))]"
+                    value-by="value" text-by="label" @update:model-value="openVersion(active, String($event || '') || undefined)" />
+                <va-input v-model="form.commercialName" label="Tên thương mại (tùy chọn)" input-aria-label="Tên thương mại (tùy chọn)" maxlength="100" placeholder="Ví dụ: Tôm sú loại đặc biệt" />
                 <div class="label-fields">
-                  <label class="dist-field">Khối lượng tịnh mỗi bao (kg)<input v-model.number="form.netKg" type="number" step=".001" min=".001" :max="current.record.source.totalKg" required /></label>
-                  <label class="dist-field">Hạn sử dụng (tùy chọn)<input v-model="form.expiry" type="date" :min="current.record.source.packagedDate || undefined" /></label>
+                <div class="label-weight">
+                  <va-input v-model.number="form.netKg" type="text" inputmode="decimal" label="Khối lượng tịnh mỗi bao (kg)" input-aria-label="Khối lượng tịnh mỗi bao (kg)" required />
+                  <p v-if="suggestedWeight && Number(form.netKg) !== suggestedWeight" class="dist-muted">Quy cách lô hàng gợi ý {{ kg.format(suggestedWeight) }} kg/bao. Nhãn sẽ dùng giá trị đang nhập.</p>
+                  <p v-if="!validWeight && form.netKg" class="weight-error">Nhập khối lượng lớn hơn 0, tối đa {{ kg.format(current.record.source.totalKg) }} kg và dùng tối đa 3 chữ số thập phân.</p>
                 </div>
-                <label class="dist-field">Hướng dẫn bảo quản (tùy chọn)<textarea v-model="form.storage" maxlength="180" rows="2" /></label>
+                  <va-input v-model="form.expiry" type="date" :min="current.record.source.packagedDate || undefined" label="Hạn sử dụng (tùy chọn)" input-aria-label="Hạn sử dụng (tùy chọn)" />
+                </div>
+                <va-textarea v-model="form.storage" label="Hướng dẫn bảo quản (tùy chọn)" input-aria-label="Hướng dẫn bảo quản (tùy chọn)" maxlength="180" rows="2" />
                 <div class="label-fields">
-                  <label class="dist-field">Mẫu nhãn<select v-model="form.template"><option value="classic">Thủy sản Xanh</option><option value="minimal">Tối giản</option></select></label>
-                  <label class="dist-field">Khổ nhãn<select :value="chosenSize" @change="useSize">
-                    <option v-for="[width,height] in sizes" :key="width" :value="width + 'x' + height">{{ width }} × {{ height }} mm</option>
-                    <option value="custom">Kích thước tùy chỉnh</option>
-                  </select></label>
+                  <va-select v-model="form.template" :options="templateOptions" value-by="value" text-by="label" label="Mẫu nhãn" aria-label="Mẫu nhãn" />
+                  <va-select :model-value="chosenSize" :options="sizeOptions" value-by="value" text-by="label" label="Khổ nhãn" aria-label="Khổ nhãn" @update:model-value="useSize" />
                 </div>
                 <div class="label-fields">
-                  <label class="dist-field">Rộng (mm)<input v-model.number="form.width" type="number" step=".1" min="50" max="210" required /></label>
-                  <label class="dist-field">Cao (mm)<input v-model.number="form.height" type="number" step=".1" min="70" max="297" required /></label>
+                  <va-input v-model.number="form.width" type="text" inputmode="decimal" label="Rộng (mm)" input-aria-label="Rộng (mm)" required />
+                  <va-input v-model.number="form.height" type="text" inputmode="decimal" label="Cao (mm)" input-aria-label="Cao (mm)" required />
                 </div>
                 <div class="dist-row">
                   <label><input v-model="form.showHarvest" type="checkbox" /> Ngày thu hoạch</label>
@@ -260,14 +280,15 @@ async function output(operation: 'PDF' | 'PRINT') {
                 </div>
               </fieldset>
               <div class="dist-row">
-                <va-button type="submit" icon="save" :loading="busy" :disabled="!dirty || !previewGroup || previewOverflow">Lưu cấu hình</va-button>
                 <va-button preset="secondary" icon="add" :disabled="busy || dirty || !loadedVersion" @click="loadedVersion && append(active, loadedVersion)">Thêm vào danh sách in</va-button>
               </div>
             </form>
           </section>
         </div>
         <section id="label-live-preview" class="dist-card dist-pad dist-stack live-preview" aria-labelledby="preview-title">
-          <div class="dist-row dist-between"><h2 id="preview-title">Xem trước nhãn</h2><span v-if="form" class="dist-muted">{{ form.width }} × {{ form.height }} mm</span></div>
+          <SectionHeading id="preview-title" icon="visibility" title="Xem trước nhãn" description="Cập nhật theo cấu hình và khổ nhãn đã chọn.">
+            <span v-if="form" class="label-dimensions">{{ form.width }} × {{ form.height }} mm</span>
+          </SectionHeading>
           <template v-if="snapshot && form && previewGroup">
             <div class="preview-groups dist-row" role="group" aria-label="Nhóm nhãn">
               <button v-for="group in snapshot.groups" :key="group.name" type="button" :aria-pressed="group.name === previewGroup.name" @click="draftGroup = group.name">
@@ -275,17 +296,14 @@ async function output(operation: 'PDF' | 'PRINT') {
               </button>
             </div>
             <LabelPreview :configuration="form" :snapshot="snapshot" :group="previewGroup" @overflow="previewOverflow = $event" />
+            <p class="label-source-note"><span class="material-icons" aria-hidden="true">qr_code_2</span><span>{{ labels[current?.status || ''] || 'Trạng thái công khai chưa xác định' }} · {{ kg.format(previewGroup.suggested) }} nhãn gợi ý cho nhóm {{ groupName[previewGroup.name].toLowerCase() }}</span></p>
           </template>
           <EmptyState v-else :title="form ? 'Nhập khối lượng tịnh và khổ nhãn hợp lệ' : 'Chưa chọn chuyến hàng'" />
         </section>
       </div>
       <section class="dist-card dist-pad dist-stack" aria-labelledby="print-queue-title">
         <div class="dist-row dist-between">
-          <div><h2 id="print-queue-title">Danh sách in</h2><p class="dist-muted">In ở tỷ lệ 100%. Mỗi nhãn chiếm một trang đúng kích thước đã lưu.</p></div>
-          <div class="dist-row">
-            <va-button preset="secondary" icon="picture_as_pdf" :disabled="busy || !queued.length" @click="output('PDF')">Xuất PDF</va-button>
-            <va-button icon="print" :disabled="busy || !queued.length" @click="output('PRINT')">In {{ kg.format(totalCopies || 0) }} nhãn</va-button>
-          </div>
+          <SectionHeading id="print-queue-title" icon="print" title="Danh sách in" description="In ở tỷ lệ 100%. Mỗi nhãn chiếm một trang đúng kích thước đã lưu." />
         </div>
         <EmptyState v-if="!queued.length" title="Chưa có nhãn trong danh sách in" description="Lưu cấu hình rồi thêm phiên bản cần in. Có thể thêm nhiều chuyến." />
         <div v-else class="dist-table-wrap">
@@ -301,9 +319,10 @@ async function output(operation: 'PDF' | 'PRINT') {
             </tr></tbody>
           </table>
         </div>
+        <p v-if="queued.length && !canPrint" class="dist-error" role="status">Nhập số lượng nguyên dương cho mỗi nhóm. Một yêu cầu in tối đa 5.000 nhãn.</p>
       </section>
       <section class="dist-card dist-pad dist-stack">
-        <h2>Lịch sử yêu cầu in</h2>
+        <SectionHeading icon="history" title="Lịch sử yêu cầu in" />
         <EmptyState v-if="!history.length" title="Chưa có yêu cầu in hoặc xuất PDF" />
         <div v-else class="dist-table-wrap">
           <table class="dist-table dist-responsive">
@@ -322,23 +341,65 @@ async function output(operation: 'PDF' | 'PRINT') {
         </div>
       </section>
     </div>
+    </div>
+    <section class="dist-card print-bar" aria-label="Thao tác in nhãn">
+        <div class="print-context">
+          <span class="dist-badge" :data-state="canPrint ? 'FULL' : undefined">{{ canPrint ? 'Sẵn sàng in' : queued.length ? 'Kiểm tra số lượng in' : 'Chưa có nhãn trong danh sách in' }}</span>
+          <small v-if="current" :title="current.record.source.transportCode">{{ shortCode(current.record.source.transportCode) }}</small>
+          <small v-if="queued.length">{{ kg.format(totalCopies || 0) }} nhãn</small>
+          <small v-if="current && !queued.length">{{ current.record.source.specification }}</small>
+        </div>
+        <div class="dist-row print-actions">
+          <button v-if="form" class="dist-button" type="submit" form="label-configuration" :disabled="busy || !dirty || !validWeight || !previewGroup || previewOverflow"><span class="material-icons" aria-hidden="true">save</span>Lưu phiên bản</button>
+          <va-button preset="secondary" icon="picture_as_pdf" :disabled="busy || !canPrint" @click="output('PDF')">Tải PDF</va-button>
+          <va-button icon="print" :disabled="busy || !canPrint" @click="output('PRINT')">In nhãn</va-button>
+        </div>
+    </section>
   </main>
 </template>
 
 <style scoped>
-.labels-grid { display: grid; grid-template-columns: minmax(0,1.05fr) minmax(0,1fr); gap: 20px; align-items: start; }
-.live-preview { position: sticky; top: 16px; background: #f0f7f5; scroll-margin-top: 72px; }
-fieldset { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; gap: 14px; }
-.label-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
-.code-options { list-style: none; padding: 0; margin: 0; max-height: 218px; overflow: auto; display: grid; gap: 4px; }
-.code-options button { display: flex; justify-content: space-between; align-items: center; gap: 6px; width: 100%; min-height: 48px; border: 1px solid transparent; border-radius: 8px; background: var(--app-canvas); padding: 6px 8px; text-align: left; color: var(--app-ink); font: inherit; cursor: pointer; overflow-wrap: anywhere; }
-.code-options button:hover,.code-options button[aria-pressed=true] { background: var(--app-primary-soft); border-color: var(--app-primary); }
-.code-options button:disabled { opacity: .6; cursor: default; }
-.code-options small { display: block; color: var(--app-muted); }
-.preview-groups button { min-height: 40px; background: white; border: 1px solid var(--app-line); border-radius: 8px; padding-inline: 9px; color: var(--app-ink); font: inherit; cursor: pointer; }
-.preview-groups button[aria-pressed=true] { color: var(--app-primary-dark); border-color: var(--app-primary); }
-.message { padding: 12px 16px; border-radius: 8px; background: var(--app-success-soft); color: var(--app-success); }
+.labels-grid { display: grid; grid-template-columns: minmax(0, 1.02fr) minmax(380px, .98fr); gap: 16px; align-items: start; }
+.labels-grid > .dist-stack { gap: 14px; }
+.live-preview { position: sticky; top: 80px; align-content: start; background: #fff; scroll-margin-top: 76px; }
+.live-preview h2 { font-size: 20px; }
+fieldset { display: grid; gap: 15px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.label-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.code-options { display: grid; max-height: 270px; gap: 5px; padding: 0; margin: 0; overflow: auto; list-style: none; }
+.code-options button { display: flex; width: 100%; min-height: 60px; justify-content: space-between; align-items: center; gap: 10px; border: 1px solid transparent; border-radius: 10px; padding: 8px 10px; color: var(--app-ink); background: #f7fafb; text-align: left; font: inherit; cursor: pointer; }
+.code-options button:hover,.code-options button[aria-pressed=true] { border-color: #9bd4cb; background: #eff9f7; }
+.code-options button:disabled { opacity: .58; cursor: not-allowed; }
+.code-option-copy { display: grid; flex: 1; min-width: 0; gap: 2px; overflow-wrap: anywhere; }
+.code-option-copy > small { color: var(--app-muted); font-size: 11px; }
+.code-options .dist-badge { flex: 0 0 auto; }
+.preview-groups { gap: 7px; }
+.preview-groups button { min-height: 38px; border: 1px solid var(--app-line); border-radius: 9px; padding-inline: 10px; color: var(--app-ink); background: #fff; font: inherit; font-size: 11px; cursor: pointer; }
+.preview-groups button[aria-pressed=true] { border-color: var(--app-primary); color: var(--app-primary-dark); background: var(--app-primary-soft); }
+.message { padding: 12px 16px; border-radius: 10px; background: var(--app-success-soft); color: var(--app-success); }
 .mobile-preview { display: none; }
-@media(max-width: 820px) { .labels-grid { grid-template-columns: 1fr; } .live-preview { position: static; } .mobile-preview { display: inline-flex; } }
-@media(max-width: 440px) { .label-fields { grid-template-columns: 1fr; } }
+.live-preview :deep(.label-preview) { min-height: 380px; align-content: center; padding: 18px; border: 1px solid var(--app-line); border-radius: 11px; background: var(--app-primary-soft); }
+.live-preview :deep(.label-preview svg) { max-height: min(58vh, 560px); box-shadow: 0 3px 16px rgb(16 47 59 / 12%); }
+.live-preview :deep(.label-preview .dist-error) { margin: 0; }
+.dist :deep(.va-textarea) { min-width: 0; }
+.label-source-note { display: flex; align-items: center; gap: 9px; padding: 10px 12px; border-radius: var(--app-control-radius); color: var(--app-info); background: var(--app-info-soft); font-size: 12px; overflow-wrap: anywhere; }
+.label-source-note .material-icons { font-size: 20px; }
+.label-dimensions { padding: 6px 9px; border: 1px solid var(--app-line); border-radius: 8px; color: var(--app-muted); font-size: 12px; }
+.label-weight p { margin-top: 5px; font-size: 12px; }
+.label-weight .weight-error { color: var(--app-danger); }
+.label-studio { container-type: inline-size; }
+.print-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 9px 15px; margin-top: 16px; padding: 12px 15px; }
+.print-context { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-width: 0; }
+.print-context small { color: var(--app-muted); font-size: 12px; overflow-wrap: anywhere; }
+.print-actions button:disabled { opacity: .56; cursor: default; }
+.label-studio-content { min-width: 0; }
+.label-studio-content:focus-visible { outline: 2px solid var(--app-primary-dark); outline-offset: 1px; }
+@container (max-width: 765px) { .labels-grid { grid-template-columns: minmax(0, 1fr); } .live-preview { position: static; } .mobile-preview { display: inline-flex; } .live-preview :deep(.label-preview) { min-height: 0; } }
+@media(min-width: 1024px) {
+  .label-studio { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 10px; height: calc(100dvh - var(--app-header-height)); padding-block: 0 12px; }
+  .label-studio-content { padding: 25px 4px 10px; margin-inline: -4px; overflow-y: auto; scrollbar-gutter: stable; scroll-padding-block: 12px; }
+  .live-preview { top: 12px; }
+  .live-preview :deep(.label-preview svg) { max-height: min(50vh, 500px); }
+  .print-bar { margin-top: 0; }
+}
+@media(max-width: 560px) { .label-fields { grid-template-columns: minmax(0, 1fr); } .live-preview :deep(.label-preview) { padding: 10px; } .code-options .dist-icon { display: none; } }
 </style>

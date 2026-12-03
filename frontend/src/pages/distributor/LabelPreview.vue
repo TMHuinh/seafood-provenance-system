@@ -36,6 +36,6 @@ const art = computed(() => {
 </template>
 
 <style scoped>
-.label-preview { display: grid; gap: 14px; justify-items: center; grid-template-columns: minmax(0, 1fr); }
-svg { display: block; width: min(100%, 290px); max-height: 460px; background: white; overflow: hidden; box-shadow: 0 12px 38px rgb(16 47 59 / 18%); font-family: 'Be Vietnam Pro', sans-serif; }
+.label-preview { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 12px; width: 100%; }
+svg { display: block; width: min(100%, 310px); max-height: 560px; border: 1px solid #e0e9ed; border-radius: 4px; background: #fff; overflow: hidden; box-shadow: 0 4px 18px rgb(16 47 59 / 12%); font-family: 'Be Vietnam Pro', sans-serif; }
 </style>

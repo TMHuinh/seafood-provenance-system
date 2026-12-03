@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import ts from 'typescript'
 
@@ -50,6 +50,16 @@ const config = (width, height) => ({
   storage: 'Bảo quản lạnh từ 0–4 °C', template: 'classic', width, height,
   showHarvest: true, showPackaging: true,
 })
+
+test('new labels use the weight per package from the shipment specification', () => {
+  const shipment = { ...source, totalKg: 200, specification: 'Túi 2 kg' }
+  const configuration = labels.defaults(shipment)
+  assert.equal(configuration.netKg, 2)
+  assert.deepEqual(labels.groups(shipment.totalKg, configuration.netKg), [
+    { name: 'STANDARD', netKg: 2, suggested: 100 },
+  ])
+})
+
 const fontkit = (await import(import.meta.resolve('@pdf-lib/fontkit'))).default
 const charset = names => names.flatMap(name => [...fontkit.create(Buffer.from(requireFont(name))).characterSet])
 function requireFont(name) {
@@ -185,6 +195,41 @@ test('single and batch PDFs rasterize with visible Vietnamese text and scannable
       const raster = await rasterize(bytes, index + 1)
       assertTextPixels(raster, art, batchPrepared.fonts)
       assertQrDecodes(raster, documents[Math.floor(index / 2)].snapshot.source.publicUrl)
+    }
+  } finally { globalThis.fetch = previousFetch }
+})
+
+test('real distributor UUID lot codes wrap and render at every supported label size', async () => {
+  const realisticSnapshot = {
+    ...snapshot,
+    source: {
+      ...source,
+      lotCode: 'LO-9043DD85-E9A9-4C77-B572-58B41A3AA325',
+      publicUrl: 'https://seafood.example/trace/VC-87BA4F77-1B6D-49F0-AC90-14D0B2F2F17A',
+      origin: 'Cơ sở nuôi tôm E2E tại Cà Mau',
+      distributor: 'Test organization DISTRIBUTOR',
+    },
+  }
+  const previousFetch = globalThis.fetch
+  globalThis.fetch = async input => {
+    const url = String(input)
+    if (url.startsWith('file:')) return new Response(await readFile(fileURLToPath(url)))
+    if (url === '/logo.png' || url.endsWith('/logo.png')) return new Response(await readFile(new URL('../public/logo.png', import.meta.url)))
+    return previousFetch(input)
+  }
+  try {
+    for (const [width, height] of labels.sizes) {
+      const configuration = config(width, height)
+      if (width === 50) Object.assign(configuration, { expiry: '', storage: '', showHarvest: false, showPackaging: false })
+      if (width === 100) configuration.commercialName = 'Tôm sú E2E qua trình duyệt'
+      const document = { configuration, snapshot: realisticSnapshot, group, copies: 1 }
+      const prepared = await print.prepareLabels([document])
+      assert.equal(prepared.art[0].overflow, false, `${width} × ${height} mm supports an unbroken lot UUID and Vietnamese source details`)
+      assert.ok(prepared.art[0].qr.module >= .38)
+      const bytes = await print.labelPdf([document], prepared)
+      const raster = await rasterize(bytes, 1)
+      assertTextPixels(raster, prepared.art[0], prepared.fonts)
+      assertQrDecodes(raster, realisticSnapshot.source.publicUrl)
     }
   } finally { globalThis.fetch = previousFetch }
 })

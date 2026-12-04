@@ -21,7 +21,9 @@ app.disable('x-powered-by')
 app.set('trust proxy', false)
 app.use(
   cors({
-    origin: env.frontendUrl,
+    origin: env.enableCapacitorAndroid
+      ? [env.frontendUrl, 'https://localhost']
+      : env.frontendUrl,
     credentials: true,
   }),
 )

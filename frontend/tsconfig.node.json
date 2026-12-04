@@ -3,6 +3,7 @@
   "extends": "@tsconfig/node24/tsconfig.json",
   "include": [
     "vite.config.*",
+    "capacitor.config.ts",
     "cypress.config.*",
     "playwright.config.*",
     "eslint.config.*"

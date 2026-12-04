@@ -24,7 +24,7 @@ const stubs = {
     export const VaButton=component('button'), VaAlert=component('aside'), VaInput=component('input'), VaSelect=component('select'), VaTextarea=component('textarea'),
       VaBadge=component('span'), VaIcon=component('i'), VaCard=component('article'), VaCardContent=component('div'), VaInnerLoading=component('section');`),
 }
-async function compileSfc(path, extraStubs = {}) {
+async function compileSfc(path, extraStubs = {}, env) {
   const source = await readFile(new URL(path, import.meta.url), 'utf8')
   const compiled = compileScript(parse(source).descriptor, { id: String(path), inlineTemplate: true })
   const js = ts.transpileModule(compiled.content, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
@@ -33,6 +33,7 @@ async function compileSfc(path, extraStubs = {}) {
     if (!imports[specifier]) imports[specifier] = await compileSfc(new URL(specifier, new URL(path, import.meta.url)), extraStubs)
   }
   const resolved = js.replace(/(from\s+)(['"])([^'"]+)\2/g, (_, prefix, quote, specifier) => `${prefix}${quote}${imports[specifier] ?? import.meta.resolve(specifier)}${quote}`)
+    .replaceAll('import.meta.env', env ? `(${JSON.stringify(env)})` : 'import.meta.env')
   return dataModule(resolved)
 }
 async function loadSfc(path, extraStubs = {}) {
@@ -58,11 +59,11 @@ const text = el => el.type === 'comment' ? '' : el.text + el.children.map(text).
 const settle = async () => { await new Promise(resolve => setImmediate(resolve)); await nextTick() }
 const code = { trace_code: 'code-a', status: 'ACTIVE', created_at: '2026-11-08', revoked_at: null, revocation_reason: null, issuer_organization_id: 'org-a', issuer: { name: 'Phân phối A' } }
 const result = (qr = null, canIssue = false, canRevoke = false) => ({ success: true, qr, canIssue, canRevoke })
-function mount(api, path = '/transports/trip-a/qr') {
-  globalThis.window = { location: { hostname: 'example.test', origin: 'https://example.test' }, confirm: () => true, setInterval: () => 1, clearInterval() {} }
+function mount(api, path = '/transports/trip-a/qr', component = Panel, origin = 'https://example.test') {
+  globalThis.window = { location: { hostname: new URL(origin).hostname, origin }, confirm: () => true, setInterval: () => 1, clearInterval() {} }
   globalThis.qrTestApi = api
   const apiPath = ref(path), root = node('root')
-  const app = renderer.createApp({ render: () => h(Panel, { apiPath: apiPath.value, lotCode: 'LOT-A' }) })
+  const app = renderer.createApp({ render: () => h(component, { apiPath: apiPath.value, lotCode: 'LOT-A' }) })
   app.mount(root)
   return { root, apiPath, close: () => app.unmount() }
 }
@@ -120,6 +121,19 @@ test('public assistant waits for a question, then displays evidence or a local e
     globalThis.Document = previousDocument
     globalThis.ShadowRoot = previousShadowRoot
   }
+})
+
+test('Android links to the public trace website from its local WebView', async () => {
+  const { default: AndroidPanel } = await import(await compileSfc('../src/components/LotQrPanel.vue', {}, {
+    MODE: 'android',
+    VITE_PUBLIC_WEB_ORIGIN: 'https://seafood.example.test',
+  }))
+  const view = mount({ get: async () => result(code) }, undefined, AndroidPanel, 'https://localhost')
+  try {
+    await settle()
+    const link = nodes(view.root).find(n => n.type === 'a' && n.props.class === 'trace-url')
+    assert.equal(link.props.href, 'https://seafood.example.test/trace/code-a')
+  } finally { view.close() }
 })
 
 test('farm view cannot issue and uses its provided API path', async () => {

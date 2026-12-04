@@ -103,6 +103,34 @@ docker compose up -d --build
 
 Truy cập `http://localhost:5173`.
 
+### Đồng bộ ứng dụng Android
+
+Android dùng Capacitor 8 và cùng mã Vue với bản web. Cần Node theo
+`frontend/package.json` (22.22.2 trở lên trong nhánh 22, hoặc từ 24.15.0).
+`npm run build` tạo bản web trong `dist`, còn Android dùng `dist-android`.
+
+1. Trong `frontend/`, chạy `npm ci` và sao chép `.env.android.example` thành
+   `.env.android.local`. Đặt `VITE_API_URL` thành origin HTTPS của backend và
+   `VITE_PUBLIC_WEB_ORIGIN` thành origin HTTPS công khai của web (dùng cho
+   đường dẫn truy xuất trong QR và báo cáo). Nhập origin không có đường dẫn
+   hoặc dấu `/` ở cuối.
+2. Trên backend mà Android sẽ gọi, đặt `ENABLE_CAPACITOR_ANDROID=true` rồi
+   khởi động lại backend. CORS sẽ cho phép origin WebView `https://localhost`
+   bên cạnh `FRONTEND_URL`. Giữ `FRONTEND_URL` là địa chỉ web dùng trong liên
+   kết đặt lại mật khẩu và kích hoạt nhân viên.
+3. Chạy `npm run android:sync` từ `frontend/` sau khi sửa Vue hoặc thay đổi
+   cấu hình build. Lệnh kiểm tra TypeScript, build và đồng bộ vào `android/`.
+   Có thể chạy riêng `npm run android:build` để chỉ tạo bundle.
+
+Các bước trên chạy được bằng Node/npm. Khi có môi trường Android Studio,
+dùng `npm run android:open` để mở project. Mẫu native đặt min SDK 24 và
+compile/target SDK 36. Thiết bị cần Android System WebView cập nhật.
+
+App và trình duyệt đăng nhập riêng vì mỗi bên có bộ nhớ riêng. Liên kết xác
+thực qua email tiếp tục mở qua địa chỉ web. Khi chuẩn bị phát hành, xác nhận
+App ID `vn.seafoodprovenance.app` và kiểm tra trên thiết bị các luồng đăng nhập,
+mở lại app, upload, tải QR SVG và in báo cáo.
+
 ## Thu hoạch nhiều đợt và lô hàng
 
 Áp dụng `supabase/migrations/202610050001_harvest_lots.sql` sau migration
@@ -298,9 +326,9 @@ lý do 3–500 ký tự và có hiệu lực với lần đọc tiếp theo. T�
 thể tạo mã thay thế sau khi thu hồi. Mã cũ vẫn dẫn đến thông báo thu hồi.
 Hồ sơ đã được tải/chụp trước đó không thể thu hồi khỏi thiết bị người xem.
 
-QR chứa URL frontend `/trace/:traceCode`, không phải URL API. URL được tạo từ
-origin/base path đang mở: trước khi in phải mở ứng dụng qua địa chỉ HTTPS công khai
-ổn định. `localhost` không dùng được từ điện thoại khác. Hosting cần chuyển các
+QR chứa URL frontend `/trace/:traceCode`. Bản web dùng origin/base path đang
+mở, còn bản Android dùng `VITE_PUBLIC_WEB_ORIGIN`. Trước khi in, dùng địa chỉ
+HTTPS công khai ổn định. `localhost` không dùng được từ điện thoại khác. Hosting cần chuyển các
 đường dẫn `/trace/*` về `index.html` để mở trực tiếp; không đổi tên miền sau khi in
 nếu chưa duy trì chuyển hướng. Cấu hình API và CORS hiện có phải phù hợp deployment.
 Tính năng này không tự deploy hay thay đổi hosting/network.

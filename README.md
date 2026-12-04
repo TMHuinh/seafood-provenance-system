@@ -338,6 +338,37 @@ bản ghi sai lệch và số bản ghi bị ảnh hưởng. Khi chưa đối so
 trang hiển thị trạng thái chờ hoặc chưa thể kiểm tra. Vận chuyển hiển thị trạng
 thái ghi nhận lưu trong database.
 Quét QR chỉ đọc dữ liệu và kết quả kiểm tra.
+
+Lịch sử nhật ký QR công khai số phiên bản, mốc xác nhận, chỉ số kỹ thuật dạng số và
+kết quả đối soát riêng của từng phiên bản. Lịch sử chỉ chứa các bản xác nhận nối
+với bản đang công bố và có ngày nhật ký đến hết ngày thu hoạch theo giờ Việt Nam.
+Bản bị thay thế hợp lệ có thể nằm trong lịch sử. Khi nhật ký bị thu hồi, toàn bộ
+lịch sử của nhật ký đó rời khỏi hồ sơ công khai. Lý do gốc, nội dung chữ và ảnh của
+bản cũ, thông tin người thao tác và bằng chứng nội bộ vẫn thuộc luồng quản lý.
+Tóm tắt công khai chỉ mô tả thay đổi từ các chỉ số có thể đối chiếu. Mỗi nhật ký
+đọc tối đa 8 bản trước, với tối đa 150 bản trước trên một hồ sơ. API báo lịch sử
+một phần khi thiếu phiên bản cần thiết.
+
+Trợ lý QR chỉ dùng dữ liệu công khai. Hash khớp xác nhận tính toàn vẹn của đúng
+phiên bản được đối soát. API tải lại hồ sơ sau khi model phản hồi và bỏ câu trả
+lời khi bằng chứng được chọn đã thay đổi hoặc bị thu hồi.
+
+API hỏi đáp giới hạn 6 lượt/phút theo IP kết nối trực tiếp, 30 lượt/phút và
+2 lượt đồng thời trên mỗi tiến trình. Express tắt `trust proxy` và giới hạn
+này bỏ qua `X-Forwarded-For`. Compose hiện công bố backend trên loopback và
+không cấu hình reverse proxy. Khi đặt sau proxy, nhiều người dùng có thể chung
+hạn mức của IP proxy. Khi chạy nhiều replica, áp dụng hạn mức chung ở gateway
+tin cậy nếu cần giới hạn theo người dùng hoặc theo toàn hệ thống.
+
+Mỗi yêu cầu hỏi đáp có `X-Request-Id` để đối chiếu log thời lượng các bước đọc
+PostgREST, đối soát, gọi model và tải lại hồ sơ. Log chỉ chứa mã lỗi phân loại,
+mã HTTP và thời lượng. Ngân sách gọi provider là 12 giây, bao gồm tối đa một
+lần thử lại sau 250 ms khi gặp HTTP 502/503/504 tạm thời hoặc nội dung model
+sai cú pháp JSON, nếu còn đủ thời gian. JSON thuần và một khối Markdown chứa
+JSON duy nhất đều qua xác thực schema và kiểm tra nguồn. Sai schema, hết
+quota, lỗi xác thực và hết thời gian không được thử lại. Mỗi truy vấn PostgREST có timeout
+5 giây. Các lượt đọc lại hồ sơ tính thêm vào thời gian phản hồi HTTP.
+
 QR theo chuyến hiển thị hành trình, khối lượng gửi, khối lượng thực nhận
 và hồ sơ đóng gói, kiểm định của chuyến phát hành. Với chuyến cũ thiếu khối lượng
 thực nhận, trang hiển thị tình trạng thiếu dữ liệu. Bộ phận nhận hàng
@@ -385,14 +416,14 @@ Menu **Tra cứu và báo cáo** dành cho chủ cơ sở và quản trị viên
   **Lưu dưới dạng PDF** của trình duyệt để xuất bản A4.
 
 Chủ cơ sở chỉ xem dữ liệu của mình; quản trị viên xem toàn hệ thống.
-Người tiêu dùng mở báo cáo tại `/trace/:traceCode/report` từ trang QR,
-không cần đăng nhập. Báo cáo công khai dùng cùng bộ lọc trường dữ liệu và
-kiểm tra thu hồi QR với trang truy xuất; không chứa lịch sử quản lý nội bộ.
-Báo cáo quản lý dùng được cả khi lô chưa có QR hoặc QR đã thu hồi.
+Người tiêu dùng xem hồ sơ tại `/trace/:traceCode` từ trang QR mà không cần
+đăng nhập. Đường dẫn báo cáo công khai cũ `/trace/:traceCode/report` chuyển
+về trang QR tương ứng. In hoặc lưu PDF thực hiện tại báo cáo quản lý có đăng
+nhập, kể cả khi lô chưa có QR hoặc QR đã thu hồi.
 
 API mới: `GET /api/lots`, `/api/lots/options`, `/api/lots/production`,
 `/api/lots/:id/report` (đăng nhập); `/api/public/trace/:traceCode/report`
-(công khai). Bộ lọc dùng `farmId`, `pondId`, `species`, `from`, `to`;
+(JSON công khai duy trì tương thích). Bộ lọc dùng `farmId`, `pondId`, `species`, `from`, `to`;
 danh sách nhận thêm `search`, `status`, `page`, `pageSize` (tối đa 100).
 
 Các tính năng này chỉ đọc schema hiện có, không cần migration mới. Cần đã áp

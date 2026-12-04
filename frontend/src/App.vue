@@ -14,7 +14,7 @@ import './assets/farming-workspace.css'
 
 const router = useRouter()
 const route = useRoute()
-const publicTrace = computed(() => ['trace', 'trace-report'].includes(String(route.name)))
+const publicTrace = computed(() => route.name === 'trace')
 const activating = computed(() => route.name === STAFF_ACTIVATION_ROUTE)
 const personalProfile = computed(() => route.name === 'personal-profile')
 const authStore = useAuthStore()

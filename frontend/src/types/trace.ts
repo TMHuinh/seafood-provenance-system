@@ -14,8 +14,26 @@ export interface LotQr {
 export interface LotQrResponse { success: boolean; qr: LotQr | null; canIssue: boolean; canRevoke: boolean; canReissue?: boolean }
 
 export type VerificationStatus = 'MATCH' | 'MISMATCH' | 'PENDING' | 'UNAVAILABLE'
+export type PublicLogMeasurements = Partial<Record<
+  'feedAmount' | 'temperature' | 'salinity' | 'ph' | 'dissolvedOxygen' | 'mortalityCount',
+  number
+>>
+
+export interface PublicLogVersion {
+  sourceKey?: string
+  number: number
+  status: 'ACTIVE' | 'SUPERSEDED'
+  confirmedAt: string | null
+  logDate: string
+  verificationStatus: VerificationStatus | 'MISSING'
+  blockchainStatus: string | null
+  measurements: PublicLogMeasurements
+  changes: { field: keyof PublicLogMeasurements; before: number | null; after: number | null }[]
+  summary: string | null
+}
 
 export interface LotPackaging {
+  sourceKey?: string
   transportCode: string
   distributorName: string
   packagedDate: string
@@ -30,6 +48,7 @@ export interface LotPackaging {
 }
 
 export interface PublicTrace {
+  summaryKeys?: Record<string, Record<string, string>>
   lotCode: string
   species: string
   quantity: number
@@ -38,12 +57,15 @@ export interface PublicTrace {
   pond: { code: string; name: string }
   batch: { code: string; seedSource: string | null; stockingDate: string }
   packaging?: LotPackaging[]
-  logs: { imageUrl: string | null; type: string; date: string; blockchainStatus: string | null; verificationStatus?: VerificationStatus; details: Record<string, string | number | null> }[]
+  logs: { sourceKey?: string; imageUrl: string | null; type: string; date: string; blockchainStatus: string | null; verificationStatus?: VerificationStatus; details: Record<string, string | number | null>
+    history?: { complete: boolean; versions: PublicLogVersion[] } }[]
   transports: {
+    sourceKey?: string
     code: string; date: string; status: string; quantity: number; recipientName: string | null
     receivedQuantity?: number | string | null
     receiptOutcome?: 'FULL' | 'PARTIAL' | 'REJECTED' | null
-    events: { imageUrl: string | null; type: string; date: string; temperature: number | null; trackingStatus: string | null; blockchainStatus: string | null }[]
+    receiptConfirmed?: boolean
+    events: { sourceKey?: string; imageUrl: string | null; type: string; date: string; temperature: number | null; trackingStatus: string | null; blockchainStatus: string | null }[]
   }[]
   proof: {
     status: VerificationStatus

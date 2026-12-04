@@ -18,12 +18,14 @@ const transportsRoutes = require('./modules/transports/transports.routes')
 const app = express()
 
 app.disable('x-powered-by')
+app.set('trust proxy', false)
 app.use(
   cors({
     origin: env.frontendUrl,
     credentials: true,
   }),
 )
+app.use('/api/public/trace', require('./modules/trace/trace.routes').publicRouter)
 app.use(express.json({ limit: '1mb' }))
 
 app.use('/api/health', healthRoutes)
@@ -35,7 +37,6 @@ app.use('/api/farming-logs', farmingLogsRoutes)
 app.use('/api/transports', transportsRoutes)
 app.use('/api/distributor', require('./modules/distributor/distributor.routes'))
 app.use('/api/lots', require('./modules/lots/lots.routes'))
-app.use('/api/public/trace', require('./modules/trace/trace.routes').publicRouter)
 
 app.use(notFoundHandler)
 app.use(errorHandler)

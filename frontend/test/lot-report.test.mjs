@@ -54,14 +54,14 @@ function fixture() {
     },
   }
 }
-function mount(api, publicReport = false) {
+function mount(api) {
   let prints = 0
   const previousDocument = globalThis.document, previousWindow = globalThis.window
   globalThis.document = { title: 'Trang ban đầu', body: { dataset: {} } }
   globalThis.window = { location: { origin: 'https://example.test' }, print: () => prints++ }
   globalThis.reportApi = api
-  const path = publicReport ? '/trace/code/report' : '/lots/lot-a/report'
-  const route = reactive({ name: publicReport ? 'trace-report' : 'lot-report', path, fullPath: path, query: {}, params: publicReport ? { traceCode: 'code' } : { lotId: 'lot-a' } })
+  const path = '/lots/lot-a/report'
+  const route = reactive({ name: 'lot-report', path, fullPath: path, query: {}, params: { lotId: 'lot-a' } })
   globalThis.reportRoute = route
   const root = node('root'), app = renderer.createApp(Report)
   app.component('RouterLink', { props: ['to'], setup(props, {slots}) { return () => h('a', { to: props.to }, slots.default?.()) } })
@@ -103,31 +103,15 @@ test('farmer report restores allowed filters and section navigation does not rel
     assert.equal(calls.length, 1)
   } finally { view.close(); globalThis.reportUser = undefined }
 })
-test('public report requests without login and never includes private history', async () => {
-  const response = fixture()
-  response.trace.logs = [{ date: '2026-11-01', type: 'MEDICINE', details: { medicineName: 'Vitamin C', dose: '2000l' },
-    blockchainStatus: 'SUCCESS', verificationStatus: 'MISMATCH' }]
-  const calls = [], view = mount(async (...args) => { calls.push(args); return { ...response, status: 'ACTIVE' } }, true)
+test('failed internal report requests cannot print or display a dossier', async () => {
+  const view = mount(async () => { throw new Error('Khong tai duoc bao cao') })
   try {
     await settle()
-    assert.deepEqual(calls, [['/public/trace/code/report', false]])
-    assert.match(text(view.root), /Bản công khai/)
-    assert.match(text(view.root), /2000l/)
-    assert.match(text(view.root), /Dữ liệu hiện tại không khớp với hồ sơ đã xác nhận/)
-    assert.doesNotMatch(text(view.root), /Đính chính nguồn giống|Lịch sử cập nhật vụ nuôi/)
+    assert.equal(printButton(view.root).props.disabled, true)
+    assert.equal(nodes(view.root).some(item => item.props.class === 'report-document'), false)
+    printButton(view.root).props.onClick()
+    assert.equal(view.prints(), 0)
   } finally { view.close() }
-})
-test('revoked public QR and failed requests cannot print or display a dossier', async () => {
-  for (const api of [async () => ({ status: 'REVOKED' }), async () => { throw new Error('Không tải được hồ sơ') }]) {
-    const view = mount(api, true)
-    try {
-      await settle()
-      assert.equal(printButton(view.root).props.disabled, true)
-      assert.equal(nodes(view.root).some(item => item.props.class === 'report-document'), false)
-      printButton(view.root).props.onClick()
-      assert.equal(view.prints(), 0)
-    } finally { view.close() }
-  }
 })
 test('a late response for a previous lot cannot replace the current report', async () => {
   let resolveOld

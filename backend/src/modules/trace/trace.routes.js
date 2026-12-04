@@ -4,6 +4,8 @@ const { createPublicRouter } = require('./trace.public-routes')
 const { createTraceService } = require('./trace.service')
 const { createTraceRepository } = require('./trace.repository')
 const { createTraceHandlers } = require('./trace.handlers')
+const { createTraceQuestionsService } = require('./trace-questions.service')
+const { configuredAiService } = require('../ai/ai.service')
 const blockchain = require('../blockchain/blockchain.service')
 const db = require('../../config/supabase')
 const { receivingQr, revokeLegacy } = require('../transports/receiving.service')
@@ -22,4 +24,5 @@ const service = createTraceService({ ...createTraceRepository(db), receivingQr, 
     } finally { provider.destroy() }
   },
 })
-module.exports = { ...createTraceHandlers(service), dossier: service.dossier, publicRouter:createPublicRouter(service) }
+const questions = createTraceQuestionsService(service, configuredAiService(env))
+module.exports = { ...createTraceHandlers(service), dossier: service.dossier, publicRouter: createPublicRouter(service, questions) }

@@ -68,6 +68,60 @@ function mount(api, path = '/transports/trip-a/qr') {
 }
 const button = (root, label) => nodes(root).find(n => n.type === 'button' && text(n).includes(label))
 
+test('public assistant waits for a question, then displays evidence or a local error', async () => {
+  const Assistant = await loadSfc('../src/pages/trace/TraceAssistant.vue', {
+    '../../api/client': stubs['../api/client'],
+  })
+  const calls = []
+  let finish
+  const root = node('root')
+  const app = renderer.createApp({ render: () => h(Assistant, { traceCode: 'public-code' }) })
+  const previousDocument = globalThis.Document
+  const previousShadowRoot = globalThis.ShadowRoot
+  globalThis.Document ??= class {}
+  globalThis.ShadowRoot ??= class {}
+  globalThis.qrTestApi = { post: (...args) => {
+    calls.push(args)
+    return new Promise((resolve, reject) => { finish = { resolve, reject } })
+  } }
+  app.mount(root)
+  try {
+    await settle()
+    assert.equal(calls.length, 0)
+    assert.match(text(root), /Hỏi AI về sản phẩm/)
+    const suggestion = 'Lô này được nuôi ở đâu?'
+    const pending = button(root, suggestion).props.onClick()
+    await nextTick()
+    assert.deepEqual(calls, [['/public/trace/public-code/questions', { question: suggestion }, false]])
+    assert.match(text(root), /Đang tìm thông tin/)
+    finish.resolve({ status: 'ACTIVE', outcome: 'ANSWERED',
+      references: [{ section: 'origin', label: 'Nguồn gốc nuôi', text: 'Cơ sở: Farm A' }] })
+    await pending
+    await settle()
+    assert.match(text(root), /Cơ sở: Farm A/)
+    assert.ok(nodes(root).some(n => n.type === 'a' && n.props.href === '#origin'))
+    const entered = '  Vitamin  c là gì?  '
+    nodes(root).find(n => n.props.id === 'trace-question').props['onUpdate:modelValue'](entered)
+    const submission = nodes(root).find(n => n.type === 'form').props.onSubmit({ preventDefault() {} })
+    assert.deepEqual(calls.at(-1), ['/public/trace/public-code/questions', { question: entered }, false])
+    finish.resolve({ status: 'ACTIVE', outcome: 'INSUFFICIENT_EVIDENCE', references: [] })
+    await submission
+    await settle()
+    assert.equal(text(nodes(root).find(n => n.type === 'h3')), entered)
+    const failure = button(root, suggestion).props.onClick()
+    finish.reject(new Error('provider failure'))
+    await failure
+    await settle()
+    assert.doesNotMatch(text(root), /Farm A/)
+    assert.match(text(root), /Tạm thời chưa thể trả lời/)
+    assert.ok(button(root, suggestion))
+  } finally {
+    app.unmount()
+    globalThis.Document = previousDocument
+    globalThis.ShadowRoot = previousShadowRoot
+  }
+})
+
 test('farm view cannot issue and uses its provided API path', async () => {
   const paths = []
   const view = mount({ get: async path => { paths.push(path); return result() } }, '/farms/f/ponds/p/batches/b/lots/l/qr')

@@ -38,4 +38,8 @@ module.exports = Object.freeze({
   blockchainRpcUrl: process.env.BLOCKCHAIN_RPC_URL,
   blockchainContractAddress: process.env.BLOCKCHAIN_CONTRACT_ADDRESS,
   blockchainPrivateKey: process.env.BLOCKCHAIN_PRIVATE_KEY,
+  aiProvider: process.env.AI_PROVIDER?.trim(),
+  aiBaseUrl: process.env.AI_BASE_URL?.trim(),
+  aiModel: process.env.AI_MODEL?.trim(),
+  aiApiKey: process.env.AI_API_KEY?.trim(),
 })

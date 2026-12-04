@@ -5,6 +5,9 @@ import vue from '@vitejs/plugin-vue'
 
 // https://vite.dev/config/
 export default defineConfig({
+  optimizeDeps: {
+    include: ['@pdf-lib/fontkit', 'pdf-lib'],
+  },
   plugins: [
     vue(),
   ],

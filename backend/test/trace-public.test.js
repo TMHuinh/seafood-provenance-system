@@ -82,6 +82,72 @@ test('public QR and report flag a modified confirmed log while retaining the cur
 test('revoked legacy or distributor QR never returns a dossier', async () => {
   assert.deepEqual(await setup(async () => ({ lot_id: lotId, status: 'REVOKED' })).publicTrace(traceCode), { status: 'REVOKED' })
 })
+
+test('public journal history exposes only eligible numeric changes and verifies each version independently', async () => {
+  const { hashData, hashLegacyData } = require('../src/modules/blockchain/blockchain.service')
+  const { blockchainPayload } = require('../src/modules/farming-logs/farming-log-proof')
+  const seen = new Map()
+  const chainReads = []
+  function row(number, amount, status = 'SUPERSEDED') {
+    const version = {
+      id: `PRIVATE_V${number}`, farming_log_id: 'PRIVATE_JOURNAL', version_number: number,
+      supersedes_version_id: number > 1 ? `PRIVATE_V${number - 1}` : null, status,
+      log_date: '2026-11-08T22:00:00+07:00', log_type: 'FEEDING', confirmed_at: '2026-11-10T09:00:00+07:00',
+      details: { feedAmount: amount, feedType: number === 3 ? 'Public feed' : 'PRIVATE_OLD_FEED', note: 'PRIVATE_NOTE' },
+      image_url: 'PRIVATE_IMAGE', correction_reason: 'PRIVATE_REASON', confirmed_by: 'PRIVATE_USER',
+      blockchain_event_id: `PRIVATE_EVENT_${number}`,
+    }
+    const data_hash = hashData(blockchainPayload({ ...version, batch_id: 'batch' }))
+    const record = number === 1 ? undefined : { status: 'SUCCESS', data_hash, contract_address: 'contract' }
+    seen.set(version.blockchain_event_id, number === 2 ? 'different-hash' : data_hash)
+    return { version, record }
+  }
+  const old = row(1, 2)
+  const middle = row(2, 3)
+  const current = row(3, 4, 'ACTIVE')
+  const log = { id: 'PRIVATE_JOURNAL', batch_id: 'batch', lifecycle_status: 'CONFIRMED',
+    current_version_id: current.version.id, ...current, previousVersions: [old, middle] }
+  const service = setup(async () => ({ lot_id: lotId, status: 'ACTIVE', issuance_transport_id: 'same-trip' }), {
+    packaging: async (id, trip) => {
+      assert.equal(id, lotId)
+      assert.equal(trip, 'same-trip')
+      return []
+    },
+    logs: async (batch, before, options) => {
+      assert.equal(batch, 'batch')
+      assert.equal(before, '2026-11-08T17:00:00.000Z')
+      assert.ok(options.history)
+      return [log, { ...log, batch_id: 'other-batch' }, { ...log, lifecycle_status: 'DRAFT' },
+        { ...log, lifecycle_status: 'REVOKED' }]
+    },
+  }, { hash: hashData, hashLegacy: hashLegacyData, read: async id => { chainReads.push(id); return seen.get(id) } })
+
+  const trace = (await service.publicTrace(traceCode)).trace
+  assert.equal(trace.logs.length, 1)
+  assert.doesNotMatch(JSON.stringify(trace), /PRIVATE_/)
+  assert.deepEqual(trace.logs[0].details, { feedAmount: 4, feedType: 'Public feed' })
+  assert.equal(trace.logs[0].history.complete, true)
+  const versions = trace.logs[0].history.versions
+  assert.deepEqual(versions.map(item => [item.number, item.status, item.verificationStatus]), [
+    [3, 'ACTIVE', 'MATCH'], [2, 'SUPERSEDED', 'MISMATCH'], [1, 'SUPERSEDED', 'MISSING'],
+  ])
+  assert.equal(versions[0].confirmedAt, current.version.confirmed_at)
+  assert.deepEqual(versions[0].changes, [{ field: 'feedAmount', before: 3, after: 4 }])
+  assert.deepEqual(versions[1].changes, [{ field: 'feedAmount', before: 2, after: 3 }])
+  assert.deepEqual(versions[2].measurements, { feedAmount: 2 })
+  assert.equal(chainReads.length, 2)
+
+  for (const excluded of [
+    { status: 'REVOKED' }, { log_date: '2026-11-09T00:00:00+07:00' },
+    { farming_log_id: 'different-journal' }, { confirmed_at: null },
+  ]) {
+    log.previousVersions = [old, { ...middle, version: { ...middle.version, ...excluded } }]
+    const history = (await service.publicTrace(traceCode)).trace.logs[0].history
+    assert.equal(history.complete, false)
+    assert.deepEqual(history.versions.map(item => item.number), [3])
+    assert.deepEqual(history.versions[0].changes, [])
+  }
+})
 test('revocation during trace assembly prevents returning an active dossier', async () => {
   let reads = 0
   const service = setup(async () => ({ lot_id: lotId, status: ++reads === 1 ? 'ACTIVE' : 'REVOKED' }))

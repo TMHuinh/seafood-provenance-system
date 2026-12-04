@@ -22,6 +22,9 @@ export default defineConfig(({ mode }) => {
   }
 
   return {
+    optimizeDeps: {
+      include: ['@pdf-lib/fontkit', 'pdf-lib'],
+    },
     plugins: [vue()],
     build: mode === 'android' ? { outDir: 'dist-android' } : undefined,
     resolve: {

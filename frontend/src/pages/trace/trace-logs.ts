@@ -13,22 +13,19 @@ export function summarizeLogs(logs: Logs) {
     for (const log of logs) {
       if (log.type !== type) continue
       recordCount++
-      const value = log.details[field]
-      const name =
-        typeof value === 'string' ? value.normalize('NFC').trim().replace(/\s+/g, ' ') : ''
-      if (!name) {
+      const name = log.details[field]
+      if (typeof name !== 'string' || !name.trim()) {
         unnamedCount++
         continue
       }
-      const key = name.toLocaleLowerCase('vi-VN')
       const mismatchCount = log.verificationStatus === 'MISMATCH' ? 1 : 0
-      const product = products.get(key)
+      const product = products.get(name)
       if (product) {
         product.count++
         product.mismatchCount += mismatchCount
         if (new Date(log.date) < new Date(product.firstUsed)) product.firstUsed = log.date
         if (new Date(log.date) > new Date(product.lastUsed)) product.lastUsed = log.date
-      } else products.set(key, { name, count: 1, mismatchCount, firstUsed: log.date, lastUsed: log.date })
+      } else products.set(name, { name, count: 1, mismatchCount, firstUsed: log.date, lastUsed: log.date })
     }
     return {
       recordCount,

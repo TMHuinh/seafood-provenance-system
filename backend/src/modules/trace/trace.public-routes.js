@@ -1,6 +1,9 @@
 const express = require('express')
-function createPublicRouter(service) {
+const { mountQuestions } = require('./trace-questions.route')
+
+function createPublicRouter(service, questions, questionOptions) {
   const router = express.Router()
+  if (questions) mountQuestions(router, questions, questionOptions)
   // Bounded process-wide budget; gateway limits are needed for multiple replicas.
   let started=Date.now(), requests=0, active=0
   router.get(['/:traceCode', '/:traceCode/report'],async(req,res)=>{

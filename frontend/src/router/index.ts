@@ -15,8 +15,7 @@ const router = createRouter({
   routes: [
     {
       path: '/trace/:traceCode/report',
-      name: 'trace-report',
-      component: () => import('../pages/lots/LotReportPage.vue'),
+      redirect: (to) => ({ name: 'trace', params: { traceCode: to.params.traceCode } }),
     },
     {
       path: '/lots',

@@ -381,6 +381,12 @@ Trợ lý QR chỉ dùng dữ liệu công khai. Hash khớp xác nhận tính t
 phiên bản được đối soát. API tải lại hồ sơ sau khi model phản hồi và bỏ câu trả
 lời khi bằng chứng được chọn đã thay đổi hoặc bị thu hồi.
 
+Để gọi Gemini trực tiếp, đặt `AI_PROVIDER=gemini`, chọn `AI_MODEL` là
+`gemini-3.1-flash-lite` hoặc `gemini-3.5-flash-lite` và cấu hình `AI_API_KEY`
+ở backend. Model ngoài danh sách sẽ tắt trợ lý. Với 9Router, dùng
+`AI_PROVIDER=9router`, `AI_MODEL=gemini/gemini-3.5-flash-lite` và `AI_BASE_URL`
+trỏ đến endpoint `/v1` của 9Router.
+
 API hỏi đáp giới hạn 6 lượt/phút theo IP kết nối trực tiếp, 30 lượt/phút và
 2 lượt đồng thời trên mỗi tiến trình. Express tắt `trust proxy` và giới hạn
 này bỏ qua `X-Forwarded-For`. Compose hiện công bố backend trên loopback và

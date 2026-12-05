@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const { once } = require('node:events')
 const express = require('express')
 const { configuredAiService, createAiService } = require('../src/modules/ai/ai.service')
-const { createGeminiProvider, GEMINI_MODEL } = require('../src/modules/ai/gemini.provider')
+const { createGeminiProvider } = require('../src/modules/ai/gemini.provider')
 const { create9RouterProvider, ROUTER_MODEL } = require('../src/modules/ai/9router.provider')
 const { createTraceService } = require('../src/modules/trace/trace.service')
 const { createPublicRouter } = require('../src/modules/trace/trace.public-routes')
@@ -599,8 +599,8 @@ test('times out and aborts provider work, then rechecks the QR', async () => {
 test('Gemini adapter requests JSON Schema without tools and rejects blocked, incomplete and large responses', async () => {
   const request = { schema: { type: 'object', additionalProperties: false }, instructions: 'system', content: '{}',
     signal: new AbortController().signal }
-  const makeProvider = payload => createGeminiProvider({ apiKey: 'test-key', fetchResponse: async (url, options) => {
-    assert.equal(url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent')
+  const makeProvider = (payload, model = 'gemini-3.1-flash-lite') => createGeminiProvider({ apiKey: 'test-key', model, fetchResponse: async (url, options) => {
+    assert.equal(url, `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`)
     assert.equal(options.redirect, 'error')
     assert.equal(options.signal, request.signal)
     assert.equal(options.headers['x-goog-api-key'], 'test-key')
@@ -617,6 +617,7 @@ test('Gemini adapter requests JSON Schema without tools and rejects blocked, inc
     { thought: true, text: 'PRIVATE_THINKING' }, { text: '{' }, { text: '}' },
   ] } }
   assert.equal(await makeProvider({ candidates: [candidate] })(request), '{}')
+  assert.equal(await makeProvider({ candidates: [candidate] }, 'gemini-3.5-flash-lite')(request), '{}')
   await assert.rejects(makeProvider({ promptFeedback: { blockReason: 'SAFETY' } })(request))
   await assert.rejects(makeProvider({ candidates: [{ ...candidate, finishReason: 'MAX_TOKENS' }] })(request))
   await assert.rejects(makeProvider('x'.repeat(33_000))(request))
@@ -625,7 +626,7 @@ test('Gemini adapter requests JSON Schema without tools and rejects blocked, inc
 test('Gemini rate limits and exhausted quota return the existing 503 error shape without retrying', async () => {
   for (const reason of ['rateLimitExceeded', 'quotaExceeded']) {
     let calls = 0
-    const provider = createGeminiProvider({ apiKey: 'test-key', fetchResponse: async () => {
+    const provider = createGeminiProvider({ apiKey: 'test-key', model: 'gemini-3.1-flash-lite', fetchResponse: async () => {
       calls++
       return new Response(JSON.stringify({ error: { status: 'RESOURCE_EXHAUSTED', reason, message: 'PRIVATE_UPSTREAM' } }),
         { status: 429 })
@@ -645,10 +646,13 @@ test('Gemini rate limits and exhausted quota return the existing 503 error shape
 })
 
 test('AI configuration enables each direct model only with its required settings', () => {
-  const config = { aiProvider: 'gemini', aiModel: GEMINI_MODEL, aiApiKey: 'test-key' }
+  const config = { aiProvider: 'gemini', aiModel: 'gemini-3.1-flash-lite', aiApiKey: 'test-key' }
   assert.equal(configuredAiService(config).enabled, true)
+  assert.equal(configuredAiService({ ...config, aiModel: 'gemini-3.5-flash-lite' }).enabled, true)
   assert.equal(configuredAiService({ ...config, aiProvider: 'openai' }).enabled, false)
   assert.equal(configuredAiService({ ...config, aiModel: 'gemini-other' }).enabled, false)
+  assert.equal(configuredAiService({ ...config, aiModel: undefined }).enabled, false)
+  assert.equal(configuredAiService({ ...config, aiModel: ROUTER_MODEL }).enabled, false)
   assert.equal(configuredAiService({ ...config, aiApiKey: '' }).enabled, false)
   const router = { aiProvider: '9router', aiModel: ROUTER_MODEL, aiApiKey: 'test-key',
     aiBaseUrl: 'http://host.docker.internal:20128/v1' }

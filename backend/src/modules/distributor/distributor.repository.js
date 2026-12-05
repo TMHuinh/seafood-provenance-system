@@ -1,5 +1,6 @@
 const db = require('../../config/postgres')
 const { UUID_PATTERN } = require('../farming-logs/farming-logs.validation')
+const { publicTraceUrl } = require('../trace/public-trace-url')
 
 const fail = (message, status = 400) => { throw Object.assign(new Error(message), { status }) }
 
@@ -202,7 +203,7 @@ async function qrDetail(org, code) {
     WHERE entity_type = 'QR_PUBLICATION' AND entity_id = $1
     ORDER BY a.created_at DESC,a.id DESC LIMIT 100
   `, [code])
-  return { qr, history }
+  return { qr: { ...qr, publicUrl: publicTraceUrl(qr.trace_code) }, history }
 }
 
 module.exports = { db, scope, identifier, fail, collection, receipt, overview, qrDetail }

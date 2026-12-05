@@ -141,12 +141,19 @@ test('single and batch PDFs rasterize with visible Vietnamese text and scannable
       const prepared = await print.prepareLabels([document])
       const art = prepared.art[0]
       assert.equal(art.overflow, false, `${art.width}x${art.height} mm sample should fit`)
+      if (art.width === 80) {
+        assert.ok(art.shapes.some(shape => 'd' in shape), '80 mm classic labels use the vector artwork')
+        assert.ok(art.texts.some(line => line.value === 'Truy xuất nguồn gốc'))
+        assert.ok(art.texts.every(line => line.y < art.qr.y || line.y - line.size > art.qr.y + art.qr.size ||
+          line.x + prepared.fonts[line.bold ? 1 : 0].widthOfTextAtSize(line.value, line.size) <= art.qr.x),
+        'label text leaves the QR and quiet zone clear')
+      }
       assert.equal(art.texts.some(line => line.value.includes('≈')), false)
-      assert.ok(art.texts.some(line => line.value.includes('KHỐI LƯỢNG TỊNH')))
+      assert.ok(art.texts.some(line => line.value.toLocaleUpperCase('vi').includes('KHỐI LƯỢNG TỊNH')))
       assert.ok(art.texts.some(line => line.value.includes('Tôm sú tươi sống')))
       assert.ok(art.qr.module >= 0.38, `${art.width} mm QR modules stay large enough for print`)
       const logoRight = art.logo.x + art.logo.size
-      const brand = art.texts.find(line => line.value === snapshot.brandName)
+      const brand = art.texts.find(line => line.value.toLocaleLowerCase('vi') === snapshot.brandName.toLocaleLowerCase('vi'))
       assert.ok(brand && logoRight < brand.x, 'logo does not overlap the brand name')
 
       const bytes = await print.labelPdf([document], prepared)
@@ -286,8 +293,8 @@ test('browser print emits the same art and preserves counts for uniform and mixe
     const text = svg.children.find(child => child.name === 'text')
     assert.equal(text.textContent, prepared.art[0].texts[0].value)
     assert.ok(svg.children.some(child => child.name === 'image'), 'official brand logo image is included')
-    const brandLine = prepared.art[0].texts.find(line => line.value === snapshot.brandName)
-    const brandText = svg.children.find(child => child.name === 'text' && child.textContent === snapshot.brandName)
+    const brandLine = prepared.art[0].texts.find(line => line.value.toLocaleLowerCase('vi') === snapshot.brandName.toLocaleLowerCase('vi'))
+    const brandText = svg.children.find(child => child.name === 'text' && child.textContent === brandLine.value)
     const logo = svg.children.find(child => child.name === 'image')
     assert.equal(Number(brandText.attrs.x), brandLine.x)
     assert.equal(logo.attrs.href, 'https://seafood.example/logo.png')

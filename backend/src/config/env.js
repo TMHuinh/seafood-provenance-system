@@ -23,10 +23,25 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
   throw new Error('PORT must be an integer between 1 and 65535')
 }
 
+const nodeEnv = process.env.NODE_ENV ?? 'development'
+const frontendValue = process.env.FRONTEND_URL?.trim() ?? (nodeEnv === 'production' ? '' : 'http://localhost:5173')
+const frontend = URL.parse(frontendValue)
+const hostname = frontend?.hostname.replace(/\.$/, '') ?? ''
+if (!frontend || !/^https?:\/\/[^/?#\\\s@]+\/?$/i.test(frontendValue) ||
+    (!hostname.startsWith('[') && !hostname.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)))) {
+  throw new Error('FRONTEND_URL must be an absolute HTTP(S) origin')
+}
+const localHost = /(?:^|\.)localhost(?:\.localdomain)?$/.test(hostname) ||
+  /^(127\.|0\.0\.0\.0$)/.test(hostname) ||
+  /^\[::(?:1?\]|(?:ffff:)?7f[0-9a-f]{2}:|ffff:0:0\])/.test(hostname)
+if (nodeEnv === 'production' && localHost) {
+  throw new Error('FRONTEND_URL must use a public host in production')
+}
+
 module.exports = Object.freeze({
-  nodeEnv: process.env.NODE_ENV ?? 'development',
+  nodeEnv,
   port,
-  frontendUrl: process.env.FRONTEND_URL ?? 'http://localhost:5173',
+  frontendUrl: frontend.origin,
   enableCapacitorAndroid: process.env.ENABLE_CAPACITOR_ANDROID === 'true',
   supabaseUrl: process.env.SUPABASE_URL,
   supabaseSecretKey: process.env.SUPABASE_SECRET_KEY,

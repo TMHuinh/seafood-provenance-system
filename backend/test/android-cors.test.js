@@ -2,7 +2,8 @@ const assert = require('node:assert/strict')
 const { once } = require('node:events')
 const { test } = require('node:test')
 
-process.env.FRONTEND_URL = 'https://web.example.test'
+process.env.NODE_ENV = 'production'
+process.env.FRONTEND_URL = 'https://web.example.test/'
 process.env.ENABLE_CAPACITOR_ANDROID = 'true'
 process.env.SUPABASE_URL = 'https://supabase.example.test'
 process.env.SUPABASE_SECRET_KEY = 'test-secret'

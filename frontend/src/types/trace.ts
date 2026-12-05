@@ -1,5 +1,6 @@
 export interface LotQr {
   trace_code: string
+  publicUrl: string
   status: 'ACTIVE' | 'REVOKED'
   created_at: string
   revoked_at: string | null

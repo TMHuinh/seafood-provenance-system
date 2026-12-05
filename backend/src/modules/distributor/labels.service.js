@@ -1,4 +1,5 @@
 const { isDeepStrictEqual } = require('node:util')
+const { createHash } = require('node:crypto')
 const { db, identifier, fail, scope } = require('./distributor.repository')
 const { publicStatus } = require('../trace/qr-publication')
 const { publicTraceUrl } = require('../trace/public-trace-url')
@@ -46,15 +47,18 @@ function configuration(input, source) {
   }
 }
 
-async function sourceFor(tx, organization, code, lock = false) {
-  const { rows: [row] } = await tx.query(`
-    SELECT q.trace_code,l.lot_code,l.provenance,t.transport_code,p.snapshot
+function readSources(tx, organization, codes, lock = false) {
+  return tx.query(`
+    SELECT q.trace_code,l.lot_code,l.provenance,t.transport_code,p.snapshot,
+      q.status,q.public_closed_at,to_jsonb(q.public_expires_at) AS public_expires_at
     FROM public.lot_trace_codes q JOIN public.transport_logs t ON t.id = q.issuance_transport_id
     JOIN public.harvest_lots l ON l.id = q.lot_id JOIN public.lot_packaging p ON p.transport_id = t.id
-    WHERE q.trace_code = $1 AND q.issuer_organization_id = $2 AND t.recipient_organization_id = $2
-    ${lock ? 'FOR SHARE OF t, q' : ''}
-  `, [identifier(code), organization])
-  if (!row) fail('Không tìm thấy hồ sơ nhãn trong phạm vi quản lý', 404)
+    WHERE q.trace_code = ANY($1::uuid[]) AND q.issuer_organization_id = $2 AND t.recipient_organization_id = $2
+    ${lock ? 'ORDER BY q.trace_code FOR SHARE OF t, q' : ''}
+  `, [codes, organization])
+}
+
+function labelSource(row) {
   const { provenance, snapshot } = row
   return {
     traceCode: row.trace_code,
@@ -63,6 +67,20 @@ async function sourceFor(tx, organization, code, lock = false) {
     origin: provenance?.farm?.name || '', distributor: snapshot.distributorName || '',
     harvestDate: provenance?.harvest?.harvest_date || null, packagedDate: snapshot.packagedDate || null,
     totalKg: Number(snapshot.quantity), specification: snapshot.specification || '',
+  }
+}
+
+async function sourceFor(tx, organization, code, lock = false) {
+  const { rows: [row] } = await readSources(tx, organization, [identifier(code)], lock)
+  if (!row) fail('Không tìm thấy hồ sơ nhãn trong phạm vi quản lý', 404)
+  return labelSource(row)
+}
+
+function makeSnapshot(source, config) {
+  return {
+    source, templateVersion: 1, brandName: 'Thủy sản Xanh',
+    scanText: 'Quét QR để xem nguồn gốc',
+    groups: quantityGroups(source.totalKg, config.netKg),
   }
 }
 
@@ -97,11 +115,7 @@ async function saveVersion(profile, code, body) {
       if (!isDeepStrictEqual(existing.configuration, config)) fail('Yêu cầu lưu đã được sử dụng với nội dung khác', 409)
       return forRendering(existing, source.publicUrl)
     }
-    const snapshot = {
-      source, templateVersion: 1, brandName: 'Thủy sản Xanh',
-      scanText: 'Quét QR để xem nguồn gốc',
-      groups: quantityGroups(source.totalKg, config.netKg),
-    }
+    const snapshot = makeSnapshot(source, config)
     const { rows: [saved] } = await tx.query(`
       INSERT INTO public.product_label_versions(label_id,version,request_id,configuration,snapshot,width_mm,height_mm,created_by)
       SELECT $1,COALESCE(max(version),0) + 1,$2,$3,$4,$5,$6,$7 FROM public.product_label_versions WHERE label_id = $1
@@ -117,65 +131,133 @@ async function printHistory(org, pageInput) {
   const { rows } = await db.query(`
     SELECT r.id,r.operation,r.pdf_mode AS "pdfMode",r.created_at,p.full_name AS actor,COALESCE(jsonb_agg(
       jsonb_build_object('versionId', i.version_id, 'version', v.version, 'group', i.group_name,
-        'copies', i.copies, 'code', l.trace_code, 'lotCode', v.snapshot #>> '{source,lotCode}')
+        'copies', i.copies, 'position', i.position, 'code', COALESCE(l.trace_code, i.draft_trace_code),
+        'lotCode', COALESCE(v.snapshot #>> '{source,lotCode}', i.draft #>> '{snapshot,source,lotCode}'), 'draft', i.draft)
         ORDER BY i.position), '[]') AS items
     FROM (SELECT * FROM public.product_label_print_requests WHERE organization_id = $1
       ORDER BY created_at DESC,id DESC LIMIT 16 OFFSET $2) r
     JOIN public.product_label_print_items i ON i.print_request_id = r.id
-    JOIN public.product_label_versions v ON v.id = i.version_id JOIN public.product_labels l ON l.id = v.label_id
+    LEFT JOIN public.product_label_versions v ON v.id = i.version_id LEFT JOIN public.product_labels l ON l.id = v.label_id
     LEFT JOIN public.user_profiles p ON p.id = r.created_by
     GROUP BY r.id,r.operation,r.pdf_mode,r.created_at,p.full_name ORDER BY r.created_at DESC,r.id DESC
   `, [org, (page - 1) * 15])
-  return { items: rows.slice(0, 15), page, hasMore: rows.length > 15 }
+  const items = rows.slice(0, 15).map(row => ({ ...row, items: row.items.map(refreshDraftUrl) }))
+  return { items, page, hasMore: rows.length > 15 }
+}
+
+function refreshDraftUrl(item) {
+  return item.draft ? { ...item, draft: forRendering(item.draft, publicTraceUrl(item.code)) } : item
+}
+
+async function resolveDraftReferences(tx, org, requested) {
+  const references = requested.flatMap(item => item.draftFrom ? [item.draftFrom] : [])
+  if (!references.length) return requested
+  const { rows } = await tx.query(`
+    SELECT r.id AS "requestId",i.position,i.draft_trace_code AS code,i.draft
+    FROM public.product_label_print_requests r JOIN public.product_label_print_items i ON i.print_request_id = r.id
+    JOIN jsonb_to_recordset($2::jsonb) AS ref("requestId" uuid, position integer)
+      ON ref."requestId" = r.id AND ref.position = i.position
+    WHERE r.organization_id = $1 AND i.version_id IS NULL
+  `, [org, JSON.stringify(references)])
+  const byReference = new Map(rows.map(row => [row.requestId + '/' + row.position, row]))
+  return requested.map(item => {
+    if (!item.draftFrom) return item
+    const { requestId, position } = item.draftFrom
+    const row = byReference.get(requestId + '/' + position)
+    if (!row) fail('Không tìm thấy bản nháp trong lịch sử in', 404)
+    return { ...item, code: row.code, draft: row.draft }
+  })
+}
+
+function freshDraft(row, item) {
+  const source = labelSource(row)
+  if (item.sourceHash !== undefined) {
+    const hash = createHash('sha256').update(JSON.stringify(source, Object.keys(source).sort())).digest('hex')
+    if (item.sourceHash !== hash) fail('Thông tin lô hàng đã thay đổi. Tải lại trang rồi thêm lại bản nháp.', 409)
+  }
+  const config = configuration(item.configuration, source)
+  return { configuration: config, snapshot: makeSnapshot(source, config) }
 }
 
 async function printRequest(profile, body) {
   const requestId = identifier(body?.requestId)
   const { operation, items } = body
-  if (!['PDF', 'PRINT'].includes(operation) || !Array.isArray(items) || !items.length || items.length > 50) fail('Chọn phiên bản và số lượng nhãn cần in')
+  if (!['PDF', 'PRINT'].includes(operation) || !Array.isArray(items) || !items.length || items.length > 50) fail('Chọn mẫu và số lượng nhãn cần in')
   const pdfMode = body.pdfMode ?? null
   if (pdfMode !== null && (operation !== 'PDF' || !['templates', 'all-copies'].includes(pdfMode))) fail('Chế độ xuất PDF không hợp lệ')
   const requested = items.map(item => {
     if (!['STANDARD', 'REMAINDER'].includes(item?.group) || !Number.isInteger(item.copies) || item.copies < 1 || item.copies > 5000) fail('Nhóm hoặc số lượng nhãn không hợp lệ')
-    return { versionId: identifier(item.versionId), group: item.group, copies: item.copies }
+    const { group, copies } = item
+    if (item.versionId != null) {
+      if (item.draftFrom !== undefined || item.configuration !== undefined) fail('Chọn một thiết kế cho mỗi dòng in')
+      return { versionId: identifier(item.versionId).toLowerCase(), group, copies }
+    }
+    if (item.draftFrom !== undefined) {
+      const { requestId, position } = item.draftFrom ?? {}
+      if (item.configuration !== undefined || item.code !== undefined || !Number.isInteger(position) || position < 0 || position >= 50) {
+        fail('Tham chiếu bản nháp trong lịch sử in không hợp lệ')
+      }
+      return { versionId: null, group, copies, draftFrom: { requestId: identifier(requestId).toLowerCase(), position } }
+    }
+    const { sourceHash } = item
+    if (sourceHash !== undefined && (typeof sourceHash !== 'string' || !/^[0-9a-f]{64}$/.test(sourceHash))) fail('Thông tin lô hàng không hợp lệ')
+    return { versionId: null, group, copies, code: identifier(item.code).toLowerCase(), configuration: item.configuration, sourceHash }
   })
-  const keys = new Set(requested.map(item => item.versionId + '/' + item.group))
-  if (keys.size !== items.length || requested.reduce((sum, item) => sum + item.copies, 0) > 5000) fail('Chọn tối đa 5.000 nhãn và một dòng cho mỗi nhóm trong mỗi yêu cầu')
+  if (requested.reduce((sum, item) => sum + item.copies, 0) > 5000) fail('Chọn tối đa 5.000 nhãn trong mỗi yêu cầu')
   return db.withTransaction(async tx => {
     const org = await scope(profile, tx, true)
-    const { rows } = await tx.query(`
-      SELECT v.id,v.snapshot,q.status,q.public_closed_at,to_jsonb(q.public_expires_at) AS public_expires_at
+    const prepared = await resolveDraftReferences(tx, org, requested)
+    const versionIds = [...new Set(prepared.flatMap(item => item.versionId ? [item.versionId] : []))]
+    const draftCodes = [...new Set(prepared.flatMap(item => item.code ? [item.code] : []))]
+    const { rows: versions } = versionIds.length ? await tx.query(`
+      SELECT v.id,v.configuration,v.snapshot,q.trace_code,q.status,q.public_closed_at,to_jsonb(q.public_expires_at) AS public_expires_at
       FROM public.product_label_versions v JOIN public.product_labels l ON l.id = v.label_id
       JOIN public.lot_trace_codes q ON q.trace_code = l.trace_code JOIN public.transport_logs t ON t.id = q.issuance_transport_id
       WHERE v.id = ANY($1::uuid[]) AND q.issuer_organization_id = $2 AND t.recipient_organization_id = $2
-      ORDER BY v.id FOR SHARE OF t, q
-    `, [requested.map(item => item.versionId), org])
-    const byId = new Map(rows.map(version => [version.id, version]))
+      ORDER BY q.trace_code, v.id FOR SHARE OF t, q
+    `, [versionIds, org]) : { rows: [] }
+    const { rows: sources } = draftCodes.length ? await readSources(tx, org, draftCodes, true) : { rows: [] }
+    const byId = new Map(versions.map(version => [version.id, version]))
+    const byCode = new Map(sources.map(row => [row.trace_code, row]))
     const now = Date.now()
-    for (const item of requested) {
-      const version = byId.get(item.versionId)
-      if (!version) fail('Không tìm thấy phiên bản nhãn trong phạm vi quản lý', 404)
-      if (publicStatus(version, now) !== 'ACTIVE') fail('Chỉ có thể in hoặc xuất PDF khi mã QR đang công khai', 409)
-      if (!version.snapshot.groups.some(group => group.name === item.group)) fail('Nhóm không có trong phiên bản này')
+    const records = []
+    const documents = []
+    for (const item of prepared) {
+      const row = item.versionId ? byId.get(item.versionId) : byCode.get(item.code)
+      if (!row) fail('Không tìm thấy thiết kế nhãn trong phạm vi quản lý', 404)
+      if (publicStatus(row, now) !== 'ACTIVE') fail('Chỉ có thể in hoặc xuất PDF khi mã QR đang công khai', 409)
+      const { configuration, snapshot } = item.versionId ? row : item.draft ?? freshDraft(row, item)
+      const design = forRendering({ configuration, snapshot }, publicTraceUrl(row.trace_code))
+      const group = design.snapshot.groups.find(group => group.name === item.group)
+      if (!group) fail('Nhóm không có trong thiết kế này')
+      const record = { versionId: item.versionId, group: item.group, copies: item.copies,
+        code: item.versionId ? null : row.trace_code, draft: item.versionId ? null : design }
+      if (records.some(other => other.versionId === record.versionId && other.code === record.code &&
+        other.group === record.group && isDeepStrictEqual(other.draft, record.draft))) fail('Chọn một dòng cho mỗi nhóm trong mỗi thiết kế')
+      records.push(record)
+      documents.push({ template: { ...design, group }, copies: item.copies })
     }
     const { rows: [created] } = await tx.query(`
       INSERT INTO public.product_label_print_requests(organization_id,request_id,operation,created_by,pdf_mode)
       VALUES ($1,$2,$3,$4,$5) ON CONFLICT (organization_id,request_id) DO NOTHING RETURNING id
     `, [org, requestId, operation, profile.id, pdfMode])
     if (created) {
-      await tx.query(`INSERT INTO public.product_label_print_items(print_request_id,position,version_id,group_name,copies)
-        SELECT $1,(ord - 1)::int,(item->>'versionId')::uuid,item->>'group',(item->>'copies')::int
-        FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS rows(item,ord)`, [created.id, JSON.stringify(requested)])
-      return { id: created.id }
+      await tx.query(`INSERT INTO public.product_label_print_items(print_request_id,position,version_id,group_name,copies,draft_trace_code,draft)
+        SELECT $1,(ord - 1)::int,(item->>'versionId')::uuid,item->>'group',(item->>'copies')::int,
+          (item->>'code')::uuid,NULLIF(item->'draft','null'::jsonb)
+        FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS rows(item,ord)`, [created.id, JSON.stringify(records)])
+      return { id: created.id, documents }
     }
     const { rows: [existing] } = await tx.query(`
-      SELECT r.id,r.operation,r.pdf_mode,jsonb_agg(jsonb_build_object('versionId', i.version_id, 'group', i.group_name, 'copies', i.copies)
+      SELECT r.id,r.operation,r.pdf_mode,jsonb_agg(jsonb_build_object('versionId', i.version_id, 'group', i.group_name, 'copies', i.copies,
+        'code', i.draft_trace_code, 'draft', i.draft)
         ORDER BY i.position) AS items FROM public.product_label_print_requests r
       JOIN public.product_label_print_items i ON i.print_request_id = r.id
       WHERE r.organization_id = $1 AND r.request_id = $2 GROUP BY r.id,r.operation
     `, [org, requestId])
-    if (existing.operation !== operation || existing.pdf_mode !== pdfMode || !isDeepStrictEqual(existing.items, requested)) fail('Yêu cầu in đã được sử dụng với nội dung khác', 409)
-    return { id: existing.id }
+    if (!existing || existing.operation !== operation || existing.pdf_mode !== pdfMode ||
+      !isDeepStrictEqual(existing.items.map(refreshDraftUrl), records)) fail('Yêu cầu in đã được sử dụng với nội dung khác', 409)
+    return { id: existing.id, documents }
   })
 }
 

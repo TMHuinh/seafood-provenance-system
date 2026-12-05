@@ -64,8 +64,13 @@ export async function labelPdf(documents: LabelDocument[], prepared: Awaited<Ret
   for (const design of art) {
     const page = source.addPage([design.width * pt, design.height * pt])
     if (design.classic) page.drawRectangle({ x: 0, y: (design.height - 1.3) * pt, width: design.width * pt, height: 1.3 * pt, color: pdfColor('#08766b') })
-    for (const shape of design.shapes) page.drawRectangle({ x: shape.x * pt, y: (design.height - shape.y - shape.height) * pt,
-      width: shape.width * pt, height: shape.height * pt, color: pdfColor(shape.fill) })
+    for (const shape of design.shapes) {
+      if ('d' in shape) page.drawSvgPath(shape.d, {
+        x: shape.x * pt, y: (design.height - shape.y) * pt, scale: shape.scale * pt, color: pdfColor(shape.fill),
+      })
+      else page.drawRectangle({ x: shape.x * pt, y: (design.height - shape.y - shape.height) * pt,
+        width: shape.width * pt, height: shape.height * pt, color: pdfColor(shape.fill) })
+    }
     page.drawImage(logo, { x: design.logo.x * pt, y: (design.height - design.logo.y - design.logo.size) * pt,
       width: design.logo.size * pt, height: design.logo.size * pt })
     for (const line of design.texts) {
@@ -76,6 +81,9 @@ export async function labelPdf(documents: LabelDocument[], prepared: Awaited<Ret
         x += run.font.widthOfTextAtSize(run.text, size)
       }
     }
+    const { qr } = design
+    page.drawRectangle({ x: qr.x * pt, y: (design.height - qr.y - qr.size) * pt,
+      width: qr.size * pt, height: qr.size * pt, color: rgb(1, 1, 1) })
     page.drawSvgPath(qrPath(design), { x: 0, y: design.height * pt, scale: pt, color: rgb(.04, .04, .04) })
   }
   if (mode === 'templates' || documents.every(doc => doc.copies === 1)) return source.save()
@@ -124,7 +132,11 @@ export async function printLabels(documents: LabelDocument[], prepared: Awaited<
     section.className = 'label' + index
     const svg = element('svg', { width: '100%', height: '100%', viewBox: `0 0 ${design.width} ${design.height}` })
     if (design.classic) svg.append(element('rect', { x: 0, y: 0, width: '100%', height: 1.3, fill: '#08766b' }))
-    for (const shape of design.shapes) svg.append(element('rect', { x: shape.x, y: shape.y, width: shape.width, height: shape.height, fill: shape.fill }))
+    for (const shape of design.shapes) {
+      svg.append('d' in shape
+        ? element('path', { d: shape.d, fill: shape.fill, transform: `translate(${shape.x} ${shape.y}) scale(${shape.scale})` })
+        : element('rect', { x: shape.x, y: shape.y, width: shape.width, height: shape.height, fill: shape.fill }))
+    }
     svg.append(element('image', { href: new URL(brandLogoUrl, location.href).href,
       x: design.logo.x, y: design.logo.y, width: design.logo.size, height: design.logo.size, preserveAspectRatio: 'xMidYMid meet' }))
     for (const line of design.texts) {
@@ -133,6 +145,8 @@ export async function printLabels(documents: LabelDocument[], prepared: Awaited<
       text.textContent = line.value
       svg.append(text)
     }
+    const { qr } = design
+    svg.append(element('rect', { x: qr.x, y: qr.y, width: qr.size, height: qr.size, fill: '#fff' }))
     svg.append(element('path', { d: qrPath(design), fill: '#111', 'shape-rendering': 'crispEdges' }))
     section.append(svg)
     for (let copy = 1; copy < pagesPerTemplate[index]!; copy++) doc.body.append(section.cloneNode(true))

@@ -1,4 +1,4 @@
-const { createGeminiProvider, GEMINI_MODEL } = require('./gemini.provider')
+const { createGeminiProvider } = require('./gemini.provider')
 const { create9RouterProvider, ROUTER_MODEL } = require('./9router.provider')
 const { providerError, PROVIDER_QUOTA_EXHAUSTED } = require('./provider-response')
 const { setTimeout: delay } = require('node:timers/promises')
@@ -92,8 +92,8 @@ function createAiService({ provider, timeoutMs = 12_000 } = {}) {
 
 function configuredAiService(env) {
   let provider
-  if (env.aiApiKey && env.aiProvider === 'gemini' && env.aiModel === GEMINI_MODEL) {
-    provider = createGeminiProvider({ apiKey: env.aiApiKey })
+  if (env.aiApiKey && env.aiProvider === 'gemini') {
+    provider = createGeminiProvider({ apiKey: env.aiApiKey, model: env.aiModel })
   } else if (env.aiApiKey && env.aiProvider === '9router' && env.aiModel === ROUTER_MODEL) {
     provider = create9RouterProvider({ baseUrl: env.aiBaseUrl, apiKey: env.aiApiKey })
   }

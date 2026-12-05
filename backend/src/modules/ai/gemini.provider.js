@@ -1,10 +1,11 @@
 const { readProviderResponse, providerError } = require('./provider-response')
-const GEMINI_MODEL = 'gemini-3.1-flash-lite'
+const GEMINI_MODELS = new Set(['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite'])
 
-function createGeminiProvider({ apiKey, fetchResponse = fetch }) {
+function createGeminiProvider({ apiKey, model, fetchResponse = fetch }) {
+  if (!GEMINI_MODELS.has(model)) return undefined
   return async ({ instructions, content, schema, signal, received }) => {
     const response = await fetchResponse(
-      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
       {
         method: 'POST',
         redirect: 'error',
@@ -39,4 +40,4 @@ function createGeminiProvider({ apiKey, fetchResponse = fetch }) {
   }
 }
 
-module.exports = { createGeminiProvider, GEMINI_MODEL }
+module.exports = { createGeminiProvider }

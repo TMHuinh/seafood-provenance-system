@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
 import QRCode from 'qrcode'
 import { VaAlert, VaButton, VaTextarea } from 'vuestic-ui'
 import { api } from '../api/client'
@@ -10,7 +9,6 @@ import PublicationFields from '../pages/distributor/PublicationFields.vue'
 const props = defineProps<{ apiPath: string; lotCode: string; publication?: boolean }>()
 const emit = defineEmits<{ issued: [] }>()
 const policy = ref<{ mode: string; vietnamTime?: string }>({ mode: 'UNLIMITED' })
-const router = useRouter()
 const qr = ref<LotQr | null>(null)
 const loading = ref(false)
 const loaded = ref(false)
@@ -25,17 +23,9 @@ const canReissue = ref<boolean>()
 let requestVersion = 0
 let imageVersion = 0
 const path = computed(() => props.apiPath)
-const publicOrigin = (import.meta.env?.MODE === 'android' && import.meta.env.VITE_PUBLIC_WEB_ORIGIN)
-  || window.location.origin
-const publicUrl = computed(() =>
-  qr.value
-    ? new URL(
-        router.resolve({ name: 'trace', params: { traceCode: qr.value.trace_code } }).href,
-        publicOrigin,
-      ).href
-    : '',
-)
-const localHost = ['localhost', '127.0.0.1', '[::1]'].includes(new URL(publicOrigin).hostname)
+const publicUrl = computed(() => qr.value?.publicUrl ?? '')
+const localHost = computed(() => publicUrl.value &&
+  ['localhost', '127.0.0.1', '[::1]'].includes(new URL(publicUrl.value).hostname))
 
 function clearImage() {
   if (imageUrl.value) URL.revokeObjectURL(imageUrl.value)
@@ -181,8 +171,8 @@ onBeforeUnmount(() => {
         <p v-if="qr.issuer">Tổ chức phát hành: {{ qr.issuer.name }}</p>
         <p v-else>QR cũ do cơ sở nuôi phát hành.</p>
         <va-alert v-if="localHost" color="warning"
-          >Đây là địa chỉ localhost, thiết bị khác không thể mở. Chỉ in QR khi ứng dụng được mở tại
-          địa chỉ công khai ổn định.</va-alert
+          >Đây là địa chỉ localhost, thiết bị khác không thể mở. Chỉ in QR khi backend đã được cấu hình
+          với địa chỉ công khai ổn định.</va-alert
         >
         <p>Trước khi in, mở đường dẫn trên một thiết bị khác để kiểm tra hồ sơ truy xuất.</p>
         <div class="qr-preview">

@@ -16,7 +16,7 @@ import { SPECIES_LABELS } from '../../types'
 import type { LotQrResponse } from '../../types/trace'
 
 interface Audit { id: string; created_at: string; actor: string | null; old_data: { expiresAt: string | null } | null; new_data: { operation: string; expiresAt: string | null } }
-interface Detail { qr: DistributorQr; history: Audit[] }
+interface Detail { qr: DistributorQr & { publicUrl: string }; history: Audit[] }
 type Action = 'SET' | 'EXTEND' | 'CLOSE' | 'REOPEN' | 'REVOKE' | 'REISSUE'
 const actionLabels = { SET: 'Thiết lập thời hạn', EXTEND: 'Gia hạn', CLOSE: 'Đóng mã QR', REOPEN: 'Mở lại', ISSUE: 'Phát hành', REVOKE: 'Thu hồi QR', REISSUE: 'Phát hành mã mới' }
 const route = useRoute()
@@ -36,9 +36,9 @@ const reason = ref('')
 const validReason = computed(() => reason.value.trim().length >= 3 && reason.value.trim().length <= 500)
 const keep = ref(false)
 const policy = ref<{ mode: string; vietnamTime?: string }>({ mode: 'UNLIMITED' })
-const url = computed(() => new URL(router.resolve({ name: 'trace', params: { traceCode: code.value } }).href, window.location.origin).href)
 let version = 0
 const qr = computed(() => data.value?.qr)
+const url = computed(() => qr.value?.publicUrl ?? '')
 const canRevoke = computed(() => receiving.value?.qr?.trace_code === code.value && receiving.value?.canRevoke === true)
 const canReissue = computed(() => receiving.value?.qr?.trace_code === code.value && receiving.value?.canReissue === true)
 const now = useClock()
@@ -69,10 +69,10 @@ async function load() {
   finally { if (current === version) loading.value = false }
 }
 watch(code, () => { data.value = undefined; feedback.value = ''; dialog.value?.close(); void load() }, { immediate: true })
-watch([url, qr], async ([value, row], _, cleanup) => {
+watch(url, async (value, _, cleanup) => {
   let current = true
   cleanup(() => { current = false; if (image.value) URL.revokeObjectURL(image.value); image.value = '' })
-  if (!row) return
+  if (!value) return
   try {
     const svg = await QRCode.toString(value, { type: 'svg', margin: 4, errorCorrectionLevel: 'M' })
     if (current) image.value = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }))

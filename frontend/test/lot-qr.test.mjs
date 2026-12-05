@@ -57,7 +57,7 @@ const renderer = createRenderer({
 const nodes = el => [el, ...el.children.flatMap(nodes)]
 const text = el => el.type === 'comment' ? '' : el.text + el.children.map(text).join('')
 const settle = async () => { await new Promise(resolve => setImmediate(resolve)); await nextTick() }
-const code = { trace_code: 'code-a', status: 'ACTIVE', created_at: '2026-11-08', revoked_at: null, revocation_reason: null, issuer_organization_id: 'org-a', issuer: { name: 'Phân phối A' } }
+const code = { trace_code: 'code-a', publicUrl: 'https://seafood.example.test/trace/code-a', status: 'ACTIVE', created_at: '2026-11-08', revoked_at: null, revocation_reason: null, issuer_organization_id: 'org-a', issuer: { name: 'Phân phối A' } }
 const result = (qr = null, canIssue = false, canRevoke = false) => ({ success: true, qr, canIssue, canRevoke })
 function mount(api, path = '/transports/trip-a/qr', component = Panel, origin = 'https://example.test') {
   globalThis.window = { location: { hostname: new URL(origin).hostname, origin }, confirm: () => true, setInterval: () => 1, clearInterval() {} }
@@ -126,13 +126,13 @@ test('public assistant waits for a question, then displays evidence or a local e
 test('Android links to the public trace website from its local WebView', async () => {
   const { default: AndroidPanel } = await import(await compileSfc('../src/components/LotQrPanel.vue', {}, {
     MODE: 'android',
-    VITE_PUBLIC_WEB_ORIGIN: 'https://seafood.example.test',
+    VITE_PUBLIC_WEB_ORIGIN: 'https://other.example.test',
   }))
   const view = mount({ get: async () => result(code) }, undefined, AndroidPanel, 'https://localhost')
   try {
     await settle()
     const link = nodes(view.root).find(n => n.type === 'a' && n.props.class === 'trace-url')
-    assert.equal(link.props.href, 'https://seafood.example.test/trace/code-a')
+    assert.equal(link.props.href, code.publicUrl)
   } finally { view.close() }
 })
 
@@ -158,7 +158,10 @@ test('confirmed distributor issues and downloads real SVG, then revokes with rea
     await settle()
     const download = nodes(view.root).find(n => n.type === 'a' && n.props.download)
     assert.equal(download.props.download, 'lot-code-a.svg')
-    assert.match(await (await fetch(download.props.href)).text(), /<svg/)
+    const QRCode = (await import('qrcode')).default
+    assert.equal(await (await fetch(download.props.href)).text(), await QRCode.toString(code.publicUrl, {
+      type: 'svg', margin: 4, errorCorrectionLevel: 'M', width: 320,
+    }))
     assert.match(text(view.root), /Phân phối A/)
     const textarea = nodes(view.root).find(n => n.type === 'textarea')
     textarea.props.onInput({ target: { value: '  Sai thông tin  ' } })
@@ -197,7 +200,7 @@ test('failed load offers retry and a failed issue keeps current QR state', async
 })
 test('late issue response cannot replace QR or permissions after switching lot', async () => {
   let finishIssue
-  const view = mount({ get: async path => path.includes('trip-b') ? result({ ...code, trace_code: 'code-b' }) : result(null, true),
+  const view = mount({ get: async path => path.includes('trip-b') ? result({ ...code, trace_code: 'code-b', publicUrl: 'https://seafood.example.test/trace/code-b' }) : result(null, true),
     post: () => new Promise(resolve => { finishIssue = resolve }) })
   try {
     await settle(); const pending = button(view.root, 'Phát hành').props.onClick()

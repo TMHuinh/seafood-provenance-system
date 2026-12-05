@@ -1,7 +1,7 @@
 const { isDeepStrictEqual } = require('node:util')
-const env = require('../../config/env')
 const { db, identifier, fail, scope } = require('./distributor.repository')
 const { publicStatus } = require('../trace/qr-publication')
+const { publicTraceUrl } = require('../trace/public-trace-url')
 
 const measurement = (value, min, max, scale) => {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max ||
@@ -48,7 +48,7 @@ function configuration(input, source) {
 
 async function sourceFor(tx, organization, code, lock = false) {
   const { rows: [row] } = await tx.query(`
-    SELECT l.lot_code,l.provenance,t.transport_code,p.snapshot
+    SELECT q.trace_code,l.lot_code,l.provenance,t.transport_code,p.snapshot
     FROM public.lot_trace_codes q JOIN public.transport_logs t ON t.id = q.issuance_transport_id
     JOIN public.harvest_lots l ON l.id = q.lot_id JOIN public.lot_packaging p ON p.transport_id = t.id
     WHERE q.trace_code = $1 AND q.issuer_organization_id = $2 AND t.recipient_organization_id = $2
@@ -57,13 +57,18 @@ async function sourceFor(tx, organization, code, lock = false) {
   if (!row) fail('Không tìm thấy hồ sơ nhãn trong phạm vi quản lý', 404)
   const { provenance, snapshot } = row
   return {
-    traceCode: code,
-    publicUrl: new URL('/trace/' + code, env.frontendUrl).href,
+    traceCode: row.trace_code,
+    publicUrl: publicTraceUrl(row.trace_code),
     lotCode: row.lot_code, transportCode: row.transport_code, species: provenance?.batch?.species || '',
     origin: provenance?.farm?.name || '', distributor: snapshot.distributorName || '',
     harvestDate: provenance?.harvest?.harvest_date || null, packagedDate: snapshot.packagedDate || null,
     totalKg: Number(snapshot.quantity), specification: snapshot.specification || '',
   }
+}
+
+function forRendering(version, publicUrl) {
+  const { snapshot } = version
+  return { ...version, snapshot: { ...snapshot, source: { ...snapshot.source, publicUrl } } }
 }
 
 async function versions(organization, code) {
@@ -74,7 +79,7 @@ async function versions(organization, code) {
     LEFT JOIN public.user_profiles p ON p.id = v.created_by
     WHERE l.trace_code = $1 ORDER BY v.version DESC
   `, [code])
-  return { source, versions: rows }
+  return { source, versions: rows.map(version => forRendering(version, source.publicUrl)) }
 }
 
 async function saveVersion(profile, code, body) {
@@ -90,7 +95,7 @@ async function saveVersion(profile, code, body) {
       FROM public.product_label_versions WHERE label_id = $1 AND request_id = $2`, [id, requestId])
     if (existing) {
       if (!isDeepStrictEqual(existing.configuration, config)) fail('Yêu cầu lưu đã được sử dụng với nội dung khác', 409)
-      return existing
+      return forRendering(existing, source.publicUrl)
     }
     const snapshot = {
       source, templateVersion: 1, brandName: 'Thủy sản Xanh',

@@ -112,12 +112,12 @@ Android dùng Capacitor 8 và cùng mã Vue với bản web. Cần Node theo
 1. Trong `frontend/`, chạy `npm ci` và sao chép `.env.android.example` thành
    `.env.android.local`. Đặt `VITE_API_URL` thành origin HTTPS của backend và
    `VITE_PUBLIC_WEB_ORIGIN` thành origin HTTPS công khai của web (dùng cho
-   đường dẫn truy xuất trong QR và báo cáo). Nhập origin không có đường dẫn
+   đường dẫn hồ sơ quản lý trong báo cáo). Nhập origin không có đường dẫn
    hoặc dấu `/` ở cuối.
 2. Trên backend mà Android sẽ gọi, đặt `ENABLE_CAPACITOR_ANDROID=true` rồi
    khởi động lại backend. CORS sẽ cho phép origin WebView `https://localhost`
-   bên cạnh `FRONTEND_URL`. Giữ `FRONTEND_URL` là địa chỉ web dùng trong liên
-   kết đặt lại mật khẩu và kích hoạt nhân viên.
+   bên cạnh `FRONTEND_URL`. Backend dùng `FRONTEND_URL` cho URL QR công khai,
+   liên kết đặt lại mật khẩu và kích hoạt nhân viên.
 3. Chạy `npm run android:sync` từ `frontend/` sau khi sửa Vue hoặc thay đổi
    cấu hình build. Lệnh kiểm tra TypeScript, build và đồng bộ vào `android/`.
    Có thể chạy riêng `npm run android:build` để chỉ tạo bundle.
@@ -326,9 +326,9 @@ lý do 3–500 ký tự và có hiệu lực với lần đọc tiếp theo. T�
 thể tạo mã thay thế sau khi thu hồi. Mã cũ vẫn dẫn đến thông báo thu hồi.
 Hồ sơ đã được tải/chụp trước đó không thể thu hồi khỏi thiết bị người xem.
 
-QR chứa URL frontend `/trace/:traceCode`. Bản web dùng origin/base path đang
-mở, còn bản Android dùng `VITE_PUBLIC_WEB_ORIGIN`. Trước khi in, dùng địa chỉ
-HTTPS công khai ổn định. `localhost` không dùng được từ điện thoại khác. Hosting cần chuyển các
+Backend tạo URL `/trace/:traceCode` từ `FRONTEND_URL` cho cả web và Android.
+Đặt `FRONTEND_URL` thành origin công khai ổn định khi triển khai production.
+Hosting cần chuyển các
 đường dẫn `/trace/*` về `index.html` để mở trực tiếp; không đổi tên miền sau khi in
 nếu chưa duy trì chuyển hướng. Cấu hình API và CORS hiện có phải phù hợp deployment.
 Tính năng này không tự deploy hay thay đổi hosting/network.

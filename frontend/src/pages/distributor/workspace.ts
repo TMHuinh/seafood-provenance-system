@@ -19,7 +19,7 @@ export interface DistributorTrip extends LotTransport {
   trace_code?: string
 }
 
-export interface DistributorQr extends Omit<LotQr, 'issuer' | 'issuer_organization_id'> {
+export interface DistributorQr extends Omit<LotQr, 'issuer' | 'issuer_organization_id' | 'publicUrl'> {
   transport_id: string; transport_code: string; lot_code: string
   species: Species; origin: string; packaging: LotPackaging | null; display_status: string
 }

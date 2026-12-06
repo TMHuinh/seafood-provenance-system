@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import { notify } from '../../components/feedback'
 import { draftDismiss } from '../../components/overlay-dismiss'
+import { useFeedbackDialog } from '../../components/feedback'
 import DecimalField from '../../components/DecimalField.vue'
 import EmptyState from '../../components/EmptyState.vue'
 import { computed, onMounted, onUnmounted, reactive, ref, nextTick } from 'vue'
@@ -14,6 +16,7 @@ import { SPECIES_LABELS, type BatchItem, type HarvestDraft, type HarvestLot, typ
 const props = defineProps<{ batch: BatchItem; farmId: string; pondId: string; permissions: string[]; initialSection?: 'harvest' | 'lots' }>()
 const emit = defineEmits<{ close: []; updated: [batch: BatchItem] }>()
 const auth = useAuthStore()
+const { askConfirmation } = useFeedbackDialog()
 const farmer = computed(() => auth.user?.role === 'FARMER')
 const route = useRoute(); const router = useRouter()
 const selectedDraftId = ref('')
@@ -26,7 +29,6 @@ const canCreateTransport = ref(false)
 const harvestable = computed(() => ['GROWING', 'READY_FOR_HARVEST'].includes(props.batch.status))
 const section = ref<'harvest' | 'lots'>(props.initialSection ?? 'harvest')
 const loading = ref(false); const saving = ref(false); const error = ref('')
-const notice = ref('')
 const savedLot = ref<HarvestLot | null>(null)
 const editingDraft = ref<HarvestDraft | null>(null)
 const confirmTarget = ref<HarvestDraft | null>(null)
@@ -56,7 +58,9 @@ async function closeTransport() {
     document.getElementById('lot-transport-trigger-' + selectedLotId.value)?.focus()
   }
 }
-const harvestDismiss = draftDismiss(() => form, () => saving.value || transportSaving.value)
+const harvestDismiss = draftDismiss(() => form, () => saving.value || transportSaving.value, {
+  context: () => [{ label: 'Biểu mẫu', value: 'Thu hoạch' }, { label: 'Mã vụ nuôi', value: props.batch.batch_code, code: true }],
+})
 function closeHarvest() { emit('close') }
 function beforeClose(close: () => void) { if (farmer.value && transportLot.value) { transportPanel.value?.requestBack(); return } harvestDismiss.dismiss(close) }
 
@@ -80,7 +84,7 @@ async function load() {
           selectedDraftId.value = draft.id
           await nextTick()
           document.getElementById('selected-harvest-draft')?.scrollIntoView({ block: 'nearest' })
-        } else notice.value = 'Không tìm thấy bản nháp trong vụ nuôi này.'
+        } else notify('warning', 'Không tìm thấy bản nháp trong vụ nuôi này.')
         const { draftId: _requested, ...query } = route.query
         void router.replace({ query })
       }
@@ -102,7 +106,6 @@ function editHarvestDraft(draft: HarvestDraft) {
     conflict.value = false
     currentDraft.value = null
     error.value = ''
-    notice.value = ''
     Object.assign(form, { harvestDate: draft.harvest_date, quantity: draft.quantity, isFinal: draft.is_final, note: draft.note ?? '' })
     harvestDismiss.markClean()
   })
@@ -115,12 +118,13 @@ function confirmed(result: HarvestCreateResponse) {
     } }
   lots.value = [lot, ...lots.value.filter((item) => item.id !== lot.id)]
   savedLot.value = lot
+  notify('success', `Đã tạo lô ${lot.lot_code}.`)
 }
 async function submit(immediate: boolean) {
   const editing = editingDraft.value
   if (saving.value || loading.value || conflict.value || !harvestable.value || (editing ? !canEdit.value || immediate : !canCreate.value)) return
   if (immediate && !canConfirm.value) return
-  error.value = ''; notice.value = ''; savedLot.value = null
+  error.value = ''; savedLot.value = null
   if (!form.harvestDate || !Number.isFinite(Number(form.quantity)) || Number(form.quantity) <= 0) {
     error.value = 'Vui lòng nhập ngày thu hoạch và khối lượng lớn hơn 0.'; return
   }
@@ -139,18 +143,33 @@ async function submit(immediate: boolean) {
       if (!active) return
       const draft = { ...editing, ...result.draft }
       drafts.value = [draft, ...drafts.value.filter(item => item.id !== draft.id)]
-      notice.value = editing ? 'Đã cập nhật bản nháp thu hoạch.' : 'Đã lưu bản nháp thu hoạch để chờ xác nhận.'
+      notify('success', editing ? 'Đã cập nhật bản nháp thu hoạch.' : 'Đã lưu bản nháp thu hoạch để chờ xác nhận.')
     }
     if (!editing) requestId.value = crypto.randomUUID()
     resetHarvestForm()
-  } catch (e) { error.value = e instanceof Error ? e.message : 'Không lưu được thu hoạch'; if (farmer.value && e instanceof ApiError && e.status === 409) conflict.value = true }
+  } catch (e) {
+    const message = e instanceof Error ? e.message : 'Không lưu được thu hoạch'
+    if (farmer.value && e instanceof ApiError && e.status === 409) {
+      conflict.value = true
+      error.value = message
+    } else notify('error', message)
+  }
   finally { saving.value = false }
 }
 async function requestHarvestConfirmation(draft: HarvestDraft) {
   if (!farmer.value) {
-    if (window.confirm('Xác nhận thu hoạch và tạo lô truy xuất? Dữ liệu thu hoạch sau khi xác nhận sẽ được đưa vào hồ sơ lô.')) {
-      await confirmHarvest(draft)
-    }
+    await askConfirmation({
+      title: 'Xác nhận thu hoạch?',
+      message: 'Xác nhận sẽ tạo lô truy xuất và đưa dữ liệu thu hoạch vào hồ sơ lô.',
+      icon: 'agriculture',
+      context: [
+        { label: 'Mã vụ nuôi', value: props.batch.batch_code, code: true },
+        { label: 'Ngày thu hoạch', value: harvestDay(draft.harvest_date) },
+        { label: 'Khối lượng', value: `${Number(draft.quantity).toLocaleString('vi-VN')} kg` },
+      ],
+      confirmLabel: 'Xác nhận thu hoạch',
+      onConfirm: () => confirmHarvest(draft),
+    })
     return
   }
   confirmTarget.value = draft
@@ -161,14 +180,19 @@ async function confirmHarvest(draft: HarvestDraft) {
   if (!canConfirm.value || !harvestable.value || saving.value || loading.value || editingDraft.value) return
   confirmTarget.value = null
   saving.value = true
-  error.value = ''; notice.value = ''; savedLot.value = null
+  error.value = ''; savedLot.value = null
   try {
     const result = await api.post<HarvestCreateResponse>(`${base}/drafts/${draft.id}/confirm`, { expectedVersion: draft.version })
     if (!active) return
     drafts.value = drafts.value.filter(item => item.id !== draft.id)
     confirmed(result)
     await load()
-  } catch (e) { error.value = e instanceof Error ? e.message : 'Không xác nhận được thu hoạch'; if (e instanceof ApiError && e.status === 409) error.value += ' Vui lòng tải lại danh sách trước khi xác nhận.' }
+  } catch (e) {
+    const message = e instanceof Error ? e.message : 'Không xác nhận được thu hoạch'
+    notify('error', e instanceof ApiError && e.status === 409
+      ? message + ' Vui lòng tải lại danh sách trước khi xác nhận.'
+      : message)
+  }
   finally { saving.value = false }
 }
 async function reloadConflict() {
@@ -181,7 +205,7 @@ async function reloadConflict() {
     editingDraft.value = latest; currentDraft.value = latest
   }
   conflict.value = false
-  notice.value = 'Đã tải dữ liệu hiện hành. Hãy so sánh trước khi lưu bản nhập của bạn.'
+  notify('info', 'Đã tải dữ liệu hiện hành. Hãy so sánh trước khi lưu bản nhập của bạn.')
 }
 onMounted(load)
 </script>
@@ -193,7 +217,6 @@ onMounted(load)
     <template v-if="!transportLot || !farmer">
     <p>Mỗi lần thu hoạch được xác nhận tạo một lô riêng. Tổng sản lượng: {{ batch.yield_quantity ?? 0 }} kg.</p>
     <va-alert v-if="error" color="danger" class="message" role="alert">{{ error }}</va-alert>
-    <va-alert v-if="notice" color="success" class="message" role="status">{{ notice }}</va-alert>
     <va-button v-if="error && !saving" preset="secondary" size="small" :loading="loading" @click="conflict ? reloadConflict() : load()">{{ conflict ? 'Tải phiên bản hiện hành' : 'Tải lại danh sách' }}</va-button>
     <p v-if="currentDraft">Bản hiện hành: {{ harvestDay(currentDraft.harvest_date) }} · {{ Number(currentDraft.quantity).toLocaleString('vi-VN') }} kg · {{ currentDraft.is_final ? 'Kết thúc thu hoạch' : 'Thu một phần' }} · {{ currentDraft.note || 'Không có ghi chú' }}</p>
     <div class="harvest-tabs" role="group" aria-label="Thu hoạch và lô hàng">
@@ -202,7 +225,7 @@ onMounted(load)
     </div>
     <template v-if="section === 'harvest'">
     <div v-if="savedLot" class="saved-lot">
-      <p role="status"><strong>Đã tạo lô {{ savedLot.lot_code }}</strong>
+      <p><strong>Lô {{ savedLot.lot_code }}</strong>
         <span>{{ savedLot.quantity.toLocaleString('vi-VN') }} kg · {{ labels[savedLot.blockchain?.status ?? 'UNKNOWN'] }}</span>
       </p>
       <va-button v-if="canCreateTransport" type="button" icon="local_shipping" @click="openTransport(savedLot)">Tạo yêu cầu vận chuyển</va-button>

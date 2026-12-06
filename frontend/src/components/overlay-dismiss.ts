@@ -1,13 +1,30 @@
 import { watch, type WatchSource } from 'vue'
+import { activeDialog, useFeedbackDialog, type DialogContext } from './feedback'
 
-export function draftDismiss(readDraft: () => unknown, busy: () => boolean, opened?: WatchSource<boolean>) {
+export function draftDismiss(readDraft: () => unknown, busy: () => boolean, options: {
+  opened?: WatchSource<boolean>
+  context?: () => DialogContext[]
+} = {}) {
+  const { askConfirmation } = useFeedbackDialog()
   let baseline = JSON.stringify(readDraft())
-  const markClean = () => { baseline = JSON.stringify(readDraft()) }
-  if (opened) watch(opened, (visible) => { if (visible) markClean() }, { flush: 'sync' })
-  function dismiss(close: () => void) {
-    if (busy()) return
-    if (baseline !== JSON.stringify(readDraft()) &&
-      !window.confirm('Bạn có thay đổi chưa lưu. Bạn có muốn bỏ thay đổi và đóng biểu mẫu không?')) return
+  let revision = 0
+  const markClean = () => { baseline = JSON.stringify(readDraft()); revision++ }
+  if (options.opened) watch(options.opened, markClean, { flush: 'sync' })
+  async function dismiss(close: () => void) {
+    if (busy() || activeDialog.value) return
+    if (baseline !== JSON.stringify(readDraft())) {
+      const snapshot = revision
+      const discard = await askConfirmation({
+        title: 'Bỏ thay đổi chưa lưu?',
+        message: 'Nếu tiếp tục, các thay đổi chưa lưu sẽ bị mất.',
+        variant: 'danger',
+        icon: 'edit_off',
+        context: options.context?.(),
+        confirmLabel: 'Bỏ thay đổi',
+        cancelLabel: 'Tiếp tục chỉnh sửa',
+      })
+      if (!discard || busy() || snapshot !== revision) return
+    }
     close()
   }
   return { dismiss, markClean }

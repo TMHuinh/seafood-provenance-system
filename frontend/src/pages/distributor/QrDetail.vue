@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { notify } from '../../components/feedback'
 import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { VaButton, VaTextarea } from 'vuestic-ui'
@@ -27,8 +28,6 @@ const receiving = ref<LotQrResponse>()
 const loading = ref(true)
 const saving = ref(false)
 const error = ref('')
-const feedback = ref('')
-const actionError = ref('')
 const image = ref('')
 const dialog = ref<HTMLDialogElement>()
 const action = ref<Action>('SET')
@@ -68,7 +67,7 @@ async function load() {
   } catch (cause) { if (current === version) error.value = errorMessage(cause) }
   finally { if (current === version) loading.value = false }
 }
-watch(code, () => { data.value = undefined; feedback.value = ''; dialog.value?.close(); void load() }, { immediate: true })
+watch(code, () => { data.value = undefined; dialog.value?.close(); void load() }, { immediate: true })
 watch(url, async (value, _, cleanup) => {
   let current = true
   cleanup(() => { current = false; if (image.value) URL.revokeObjectURL(image.value); image.value = '' })
@@ -76,17 +75,16 @@ watch(url, async (value, _, cleanup) => {
   try {
     const svg = await QRCode.toString(value, { type: 'svg', margin: 4, errorCorrectionLevel: 'M' })
     if (current) image.value = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }))
-  } catch { if (current) feedback.value = 'Không tạo được ảnh QR.' }
+  } catch { if (current) notify('error', 'Không tạo được ảnh QR.') }
 }, { immediate: true })
 onScopeDispose(() => { version++ })
 async function copy() {
-  try { await navigator.clipboard.writeText(url.value); feedback.value = 'Đã sao chép đường dẫn truy xuất.' }
-  catch { feedback.value = 'Hãy chọn và sao chép đường dẫn hiển thị bên dưới.' }
+  try { await navigator.clipboard.writeText(url.value); notify('success', 'Đã sao chép đường dẫn truy xuất.') }
+  catch { notify('info', 'Hãy chọn và sao chép đường dẫn hiển thị bên dưới.') }
 }
 async function open(which: Action) {
   action.value = which; keep.value = which === 'REOPEN' && canKeep.value
   policy.value = { mode: which === 'EXTEND' ? '7' : 'UNLIMITED' }
-  actionError.value = ''
   reason.value = ''
   await nextTick()
   dialog.value?.showModal()
@@ -97,13 +95,13 @@ async function save() {
     (action.value === 'REISSUE' && !canReissue.value)) return
   const current = code.value
   const path = `/transports/${qr.value.transport_id}/qr`
-  saving.value = true; actionError.value = ''
+  saving.value = true
   try {
     if (action.value === 'REVOKE') {
       await api.post(`${path}/revoke`, { traceCode: current, reason: reason.value.trim() })
       if (current === code.value) {
         dialog.value?.close()
-        feedback.value = 'Đã thu hồi mã QR.'
+        notify('success', 'Đã thu hồi mã QR.')
         await load()
       }
       return
@@ -113,7 +111,7 @@ async function save() {
       if (current === code.value && result.qr) {
         dialog.value?.close()
         await router.push({ name: 'distributor-qr-detail', params: { traceCode: result.qr.trace_code } })
-        feedback.value = 'Đã phát hành mã QR mới.'
+        notify('success', 'Đã phát hành mã QR mới.')
       }
       return
     }
@@ -121,10 +119,10 @@ async function save() {
       action: action.value, version: qr.value.publication_version, transportId: qr.value.transport_id,
       ...(action.value === 'CLOSE' || keep.value ? {} : { policy: policy.value }),
     })
-    if (current === code.value) { data.value = result; dialog.value?.close(); feedback.value = 'Đã cập nhật thời hạn và trạng thái công khai.' }
+    if (current === code.value) { data.value = result; dialog.value?.close(); notify('success', 'Đã cập nhật thời hạn và trạng thái công khai.') }
   } catch (cause) {
     if (current !== code.value) return
-    actionError.value = errorMessage(cause)
+    notify('error', errorMessage(cause))
     if (cause instanceof ApiError && cause.status === 409) await load()
   } finally { saving.value = false }
 }
@@ -138,7 +136,6 @@ async function save() {
     <p v-if="error" class="dist-error" role="alert">{{ error }} <va-button preset="secondary" @click="load">Thử lại</va-button></p>
     <LoadingState v-else-if="loading && !qr" />
     <div v-if="qr" class="dist-stack">
-      <p v-if="feedback" class="dist-card dist-pad" role="status">{{ feedback }}</p>
       <div class="qr-grid">
         <section class="dist-card dist-pad dist-stack qr-image">
           <SectionHeading icon="qr_code_2" title="Mã truy xuất công khai" description="Quét mã để mở hồ sơ truy xuất của chuyến." />
@@ -230,7 +227,6 @@ async function save() {
           <label v-if="action === 'REOPEN' && canKeep"><input v-model="keep" type="checkbox" /> Giữ thời hạn hiện tại</label>
           <PublicationFields v-if="!keep" v-model="policy" :anchor="action === 'EXTEND' ? qr?.public_expires_at : undefined" />
         </template>
-        <p v-if="actionError" role="alert" class="dist-error">{{ actionError }}</p>
         <div class="dist-row"><va-button type="button" preset="secondary" :disabled="saving" @click="close">Hủy</va-button><va-button type="submit" :color="['CLOSE', 'REVOKE'].includes(action) ? 'danger' : 'primary'" :loading="saving" :disabled="action === 'REVOKE' && (!validReason || !canRevoke) || action === 'REISSUE' && !canReissue">{{ action === 'CLOSE' ? 'Xác nhận đóng' : action === 'REVOKE' ? 'Xác nhận thu hồi' : action === 'REISSUE' ? 'Xác nhận phát hành' : 'Lưu thay đổi' }}</va-button></div>
       </form>
     </dialog>

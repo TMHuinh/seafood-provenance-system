@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { notify } from '../../components/feedback'
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { VaButton } from 'vuestic-ui'
@@ -21,8 +22,6 @@ const trip = ref<DistributorTrip>()
 const loading = ref(true)
 const saving = ref(false)
 const error = ref('')
-const receiptError = ref('')
-const notice = ref('')
 let version = 0
 const id = computed(() => String(route.params.transportId))
 const tabs = [
@@ -75,18 +74,18 @@ async function load() {
 }
 async function confirm(input: ReceiptInput) {
   if (saving.value) return
-  saving.value = true; receiptError.value = ''; notice.value = ''
+  saving.value = true
   const transport = id.value
   try {
     await api.post(`/transports/${transport}/confirm-delivery`, input)
-    if (id.value === transport) { notice.value = 'Đã lưu phiếu thực nhận.'; await load() }
+    if (id.value === transport) { notify('success', 'Đã lưu phiếu thực nhận.'); await load() }
   } catch (cause) {
     if (id.value !== transport) return
     if (cause instanceof ApiError && cause.status === 409) await load()
-    receiptError.value = errorMessage(cause)
+    notify('error', errorMessage(cause))
   } finally { saving.value = false }
 }
-watch(id, () => { trip.value = undefined; notice.value = ''; receiptError.value = ''; void load() }, { immediate: true })
+watch(id, () => { trip.value = undefined; void load() }, { immediate: true })
 onScopeDispose(() => { version++ })
 </script>
 
@@ -95,7 +94,6 @@ onScopeDispose(() => { version++ })
     <PageHeader title="Chi tiết chuyến hàng" :description="trip ? `${trip.lot?.lot_code || 'Chưa gắn mã lô'} · ${date(trip.transport_date)}` : undefined">
       <template #actions><RouterLink class="dist-button" :to="back"><span class="material-icons" aria-hidden="true">arrow_back</span>{{ back.name === 'receipts' ? 'Hàng nhận' : 'Đóng gói & kiểm định' }}</RouterLink><CopyCode v-if="trip" :code="trip.transport_code" /><span v-if="trip" class="dist-badge" :data-state="outcomes">{{ labels[outcomes] }}</span></template>
     </PageHeader>
-    <p v-if="notice" role="status" class="notice">{{ notice }}</p>
     <p v-if="error" class="dist-error" role="alert">{{ error }} <va-button preset="secondary" @click="load">Thử lại</va-button></p>
     <LoadingState v-else-if="loading && !trip" />
     <div v-if="trip" class="dist-stack" :aria-busy="loading">
@@ -124,8 +122,7 @@ onScopeDispose(() => { version++ })
               <div><dt>Khối lượng gửi</dt><dd>{{ kg.format(trip.quantity) }} kg</dd></div>
             </dl>
             <ReceiptSummary :trip="trip" />
-            <ReceiptForm v-if="trip.display_status === 'PENDING'" :key="trip.id" :trip="trip" :busy="saving" :error="receiptError" @confirm="confirm" />
-            <p v-else-if="receiptError" class="dist-error" role="alert">{{ receiptError }}</p>
+            <ReceiptForm v-if="trip.display_status === 'PENDING'" :key="trip.id" :trip="trip" :busy="saving" @confirm="confirm" />
           </template>
           <template v-else-if="tab === 'lots'">
             <SectionHeading icon="inventory_2" title="Thông tin lô thu hoạch" />

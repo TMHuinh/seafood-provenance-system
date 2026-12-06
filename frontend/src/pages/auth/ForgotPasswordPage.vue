@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { notify } from '../../components/feedback'
 import { ref } from 'vue'
 import { VaAlert, VaButton, VaInput } from 'vuestic-ui'
 
@@ -6,15 +7,12 @@ import { ApiError, api } from '../../api/client'
 
 const email = ref('')
 const errorMessage = ref('')
-const successMessage = ref('')
 const isRegistered = ref<boolean | null>(null)
 const isSubmitting = ref(false)
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 async function handleSubmit() {
   errorMessage.value = ''
-  successMessage.value = ''
-  isRegistered.value = null
   const normalizedEmail = email.value.trim()
   if (!EMAIL_PATTERN.test(normalizedEmail)) {
     errorMessage.value = 'Vui lòng nhập địa chỉ email hợp lệ'
@@ -28,10 +26,9 @@ async function handleSubmit() {
       { email: normalizedEmail },
       false,
     )
-    successMessage.value = result.message
-    isRegistered.value = result.registered
+    notify(result.registered ? 'success' : 'warning', result.message)
   } catch (error) {
-    errorMessage.value = error instanceof ApiError ? error.message : 'Không thể gửi yêu cầu. Vui lòng thử lại'
+    notify('error', error instanceof ApiError ? error.message : 'Không thể gửi yêu cầu. Vui lòng thử lại')
   } finally {
     isSubmitting.value = false
   }
@@ -58,9 +55,6 @@ async function handleSubmit() {
         <form novalidate @submit.prevent="handleSubmit">
           <va-alert v-if="errorMessage" color="danger" class="mb-4" role="alert">
             {{ errorMessage }}
-          </va-alert>
-          <va-alert v-if="successMessage" :color="isRegistered ? 'success' : 'warning'" class="mb-4" role="status">
-            {{ successMessage }}
           </va-alert>
           <div class="input-group mb-5">
             <span class="form-label" id="forgot-email-label">Địa chỉ Email</span>

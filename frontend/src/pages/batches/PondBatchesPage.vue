@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { draftDismiss } from '../../components/overlay-dismiss'
+import { notify, useFeedbackDialog } from '../../components/feedback'
 import LoadingState from '../../components/LoadingState.vue'
 import DecimalField from '../../components/DecimalField.vue'
 import PageHeader from '../../components/PageHeader.vue'
@@ -25,6 +26,7 @@ const route = useRoute(); const router = useRouter(); const store = usePondBatch
 const auth = useAuthStore()
 const farmer = computed(() => auth.user?.role === 'FARMER')
 const { items, loading, saving, error } = storeToRefs(store)
+const { askConfirmation } = useFeedbackDialog()
 const farmId = computed(() => String(route.params.farmId)); const pondId = computed(() => String(route.params.pondId))
 const pond = computed(() => pondsStore.scope === farmId.value ? pondsStore.items.find((item) => item.id === pondId.value) : undefined)
 const pondName = computed(() => pond.value?.pond_name ?? '')
@@ -32,7 +34,8 @@ const permissions = computed(() => pond.value?.permissions ?? [])
 const canCreateBatch = computed(() => permissions.value.includes('BATCH_CREATE'))
 const canEditBatch = computed(() => permissions.value.includes('BATCH_EDIT'))
 const canRemoveBatch = computed(() => permissions.value.includes('MANAGE'))
-const showForm = ref(false); const editingId = ref<string | null>(null); const formError = ref(''); const success = ref(''); const warning = ref('')
+const showForm = ref(false); const editingId = ref<string | null>(null); const formError = ref('')
+const loadError = ref('')
 const correctionReason = ref(''); const expectedVersion = ref(1)
 const editingBatch = computed(() => items.value.find((item) => item.id === editingId.value) ?? null)
 const historyItems = ref<BatchVersion[]>([]); const historyTitle = ref(''); const historyLoading = ref(false)
@@ -148,7 +151,10 @@ async function openEdit(item: BatchItem) {
     if (version === correctionVersion) checkingHarvest.value = false
   }
 }
-const formDismiss = draftDismiss(() => [form, correctionReason.value], () => saving.value, showForm).dismiss
+const formDismiss = draftDismiss(() => [form, correctionReason.value], () => saving.value, {
+  opened: showForm,
+  context: () => [{ label: 'Biểu mẫu', value: editingId.value ? 'Đính chính vụ nuôi' : 'Tạo vụ nuôi mới' }],
+}).dismiss
 function close() { showForm.value = false; reset() }
 
 function openHarvestFromCorrection() {
@@ -163,7 +169,7 @@ function openHarvestFromCorrection() {
 async function submit() {
   if (!(editingId.value ? canEditBatch.value : canCreateBatch.value) || saving.value || loading.value) return
   const version = contextVersion
-  formError.value = ''; success.value = ''; warning.value = ''
+  formError.value = ''
   if (!form.stockingDate || numeric(form.seedQuantity) === null) { formError.value = 'Vui lòng nhập số lượng giống và ngày thả giống.'; return }
   if (editingId.value && !correctionStatusOptions.value.some(option => option.value === form.status)) {
     formError.value = 'Chọn trạng thái phù hợp với dữ liệu thu hoạch.'
@@ -189,15 +195,19 @@ async function submit() {
     if (version !== contextVersion) return
     const action = editing ? 'đính chính' : 'tạo'
     if (result.blockchain.status === 'SUCCESS') {
-      success.value = `Đã ${action} vụ nuôi và ghi blockchain thành công.`
+      notify('success', `Đã ${action} vụ nuôi và ghi blockchain thành công.`)
     } else {
-      warning.value = result.blockchain.status === 'UNKNOWN'
+      notify('warning', result.blockchain.status === 'UNKNOWN'
         ? `Đã lưu ${action} vụ nuôi, nhưng chưa xác định được kết quả ghi blockchain. Không cần gửi lại.`
-        : `Đã lưu ${action} vụ nuôi, nhưng chưa ghi blockchain thành công. Không cần gửi lại.`
+        : `Đã lưu ${action} vụ nuôi, nhưng chưa ghi blockchain thành công. Không cần gửi lại.`)
     }
     close()
   } catch {
-    if (version === contextVersion) formError.value = error.value
+    if (version === contextVersion) {
+      const message = error.value || 'Không thể lưu vụ nuôi.'
+      if (editingId.value) formError.value = message
+      else notify('error', message)
+    }
   }
 }
 
@@ -212,7 +222,7 @@ async function openHistory(item: BatchItem) {
   } catch {
     if (version !== historyVersion) return
     historyTitle.value = ''
-    warning.value = 'Không thể tải lịch sử vụ nuôi. Vui lòng thử lại.'
+    notify('warning', 'Không thể tải lịch sử vụ nuôi. Vui lòng thử lại.')
   } finally {
     if (version === historyVersion) historyLoading.value = false
   }
@@ -225,19 +235,31 @@ function toggleHistory(value: boolean) {
 async function remove(item: BatchItem) {
   if (!canRemoveBatch.value || saving.value || loading.value) return
   const version = contextVersion
-  if (!confirm(`Bạn có chắc chắn muốn xóa vụ “${item.batch_code}”? Mọi dữ liệu nhật ký liên quan có thể bị mất.`)) return;
-  try {
-    await store.remove(farmId.value, pondId.value, item.id);
-    if (version !== contextVersion) return
-    success.value = 'Đã xóa vụ nuôi khỏi hệ thống.'
-  } catch { }
+  await askConfirmation({
+    title: 'Xóa vụ nuôi?',
+    message: 'Xóa vụ nuôi có thể làm mất các nhật ký liên quan.',
+    variant: 'danger',
+    icon: 'delete_outline',
+    context: [{ label: 'Mã vụ nuôi', value: item.batch_code, code: true }],
+    confirmLabel: 'Xóa vụ nuôi',
+    async onConfirm() {
+      if (version !== contextVersion || !canRemoveBatch.value || saving.value || loading.value) return
+      try {
+        await store.remove(farmId.value, pondId.value, item.id)
+        if (version !== contextVersion) return
+        notify('success', { title: 'Đã xóa vụ nuôi', description: `Vụ ${item.batch_code} đã được xóa khỏi hệ thống.` })
+      } catch { if (version === contextVersion) notify('error', error.value || 'Không thể xóa vụ nuôi.') }
+    },
+  })
 }
 
 async function loadContext() {
-  ++contextVersion; ++historyVersion
+  const version = ++contextVersion; ++historyVersion
+  loadError.value = ''
   const farm = farmId.value; const pond = pondId.value
-  detailId.value = ''; showForm.value = false; reset(); historyTitle.value = ''; historyItems.value = []; historyLoading.value = false; harvestBatchId.value = null; success.value = ''; warning.value = ''; query.value = ''; filterStatus.value = ''; filterSpecies.value = ''
+  detailId.value = ''; showForm.value = false; reset(); historyTitle.value = ''; historyItems.value = []; historyLoading.value = false; harvestBatchId.value = null; query.value = ''; filterStatus.value = ''; filterSpecies.value = ''
   await Promise.all([store.load(farm, pond), pondsStore.load(farm)])
+  if (version === contextVersion) loadError.value = error.value
 }
 watch(() => `${farmId.value}/${pondId.value}`, loadContext, { immediate: true })
 
@@ -254,14 +276,8 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
     </PageHeader>
 
     <!-- Alerts -->
-    <va-alert v-if="success" color="success" class="mb-4" icon="check_circle" outline closeable role="status">
-      {{ success }}
-    </va-alert>
-    <va-alert v-if="warning" color="warning" class="mb-4" icon="warning" outline closeable>
-      {{ warning }}
-    </va-alert>
-    <va-alert v-if="error" color="danger" class="mb-4" icon="warning" outline closeable role="alert">
-      {{ error }} <va-button preset="secondary" size="small" @click="loadContext()">Thử lại</va-button>
+    <va-alert v-if="loadError" color="danger" class="mb-4" icon="warning" outline closeable role="alert">
+      {{ loadError }} <va-button preset="secondary" size="small" @click="loadContext()">Thử lại</va-button>
     </va-alert>
 
     <div v-if="farmer && !loading && !error" class="batch-summary" aria-label="Tóm tắt vụ nuôi đã tải">
@@ -289,10 +305,10 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
     <LoadingState v-else-if="loading" />
     <template v-else>
       <!-- Empty State -->
-      <EmptyState v-if="!loading && !error && !items.length" title="Chưa có vụ nuôi nào" :description="canCreateBatch ? 'Tạo vụ nuôi đầu tiên để theo dõi quá trình nuôi trong ao này.' : undefined" icon="set_meal">
+      <EmptyState v-if="!loading && !loadError && !items.length" title="Chưa có vụ nuôi nào" :description="canCreateBatch ? 'Tạo vụ nuôi đầu tiên để theo dõi quá trình nuôi trong ao này.' : undefined" icon="set_meal">
         <va-button v-if="canCreateBatch" icon="add" @click="openCreate">Tạo vụ nuôi mới</va-button>
       </EmptyState>
-      <EmptyState v-else-if="!loading && !error && !filteredItems.length" title="Không có vụ nuôi phù hợp" description="Thử đổi từ khóa hoặc trạng thái." />
+      <EmptyState v-else-if="!loading && !loadError && !filteredItems.length" title="Không có vụ nuôi phù hợp" description="Thử đổi từ khóa hoặc trạng thái." />
 
       <ul v-else-if="farmer && visibleItems.length" class="batch-rows" aria-label="Danh sách vụ nuôi">
         <li v-for="item in visibleItems" :key="item.id" class="batch-row">

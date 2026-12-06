@@ -1,9 +1,12 @@
-import { test } from 'node:test'
+import { afterEach, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { parse, compileScript } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import { createRenderer, h, nextTick, ref } from 'vue'
+import { activeDialog, cancelDialog, submitDialog, toasts } from '../src/components/feedback.ts'
+
+afterEach(() => toasts.value.forEach(toast => toast.dismiss()))
 
 // Execute the real SFC; replace only browser routing, API I/O and UI wrappers.
 const dataModule = source => `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`
@@ -11,10 +14,15 @@ const vueUrl = import.meta.resolve('vue')
 const typesSource = await readFile(new URL('../src/types/index.ts', import.meta.url), 'utf8')
 const typesModule = dataModule(ts.transpileModule(typesSource, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText)
 const overlaySource = await readFile(new URL('../src/components/overlay-dismiss.ts', import.meta.url), 'utf8')
-const overlay = dataModule(ts.transpileModule(overlaySource, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText.replace("from 'vue'", `from ${JSON.stringify(vueUrl)}`))
+const feedbackUrl = new URL('../src/components/feedback.ts', import.meta.url).href
+const overlay = dataModule(ts.transpileModule(overlaySource, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
+  .replace("from 'vue'", `from ${JSON.stringify(vueUrl)}`)
+  .replace("from './feedback'", `from ${JSON.stringify(feedbackUrl)}`))
 const stubs = {
+  './feedback': feedbackUrl,
   '../../types': typesModule,
   '../../components/overlay-dismiss': overlay,
+  '../../components/feedback': feedbackUrl,
   'vue-router': dataModule('export const useRouter = () => ({resolve: ({params}) => ({href: `/trace/${params.traceCode}`})})'),
   '../api/client': dataModule('export class ApiError extends Error {}; export const api = {get: (...a) => globalThis.qrTestApi.get(...a), post: (...a) => globalThis.qrTestApi.post(...a)}'),
   'vuestic-ui': dataModule(`import {h,defineComponent} from ${JSON.stringify(vueUrl)};
@@ -60,7 +68,7 @@ const settle = async () => { await new Promise(resolve => setImmediate(resolve))
 const code = { trace_code: 'code-a', publicUrl: 'https://seafood.example.test/trace/code-a', status: 'ACTIVE', created_at: '2026-11-08', revoked_at: null, revocation_reason: null, issuer_organization_id: 'org-a', issuer: { name: 'Phân phối A' } }
 const result = (qr = null, canIssue = false, canRevoke = false) => ({ success: true, qr, canIssue, canRevoke })
 function mount(api, path = '/transports/trip-a/qr', component = Panel, origin = 'https://example.test') {
-  globalThis.window = { location: { hostname: new URL(origin).hostname, origin }, confirm: () => true, setInterval: () => 1, clearInterval() {} }
+  globalThis.window = { location: { hostname: new URL(origin).hostname, origin }, setInterval: () => 1, clearInterval() {} }
   globalThis.qrTestApi = api
   const apiPath = ref(path), root = node('root')
   const app = renderer.createApp({ render: () => h(component, { apiPath: apiPath.value, lotCode: 'LOT-A' }) })
@@ -69,7 +77,7 @@ function mount(api, path = '/transports/trip-a/qr', component = Panel, origin = 
 }
 const button = (root, label) => nodes(root).find(n => n.type === 'button' && text(n).includes(label))
 
-test('public assistant waits for a question, then displays evidence or a local error', async () => {
+test('public assistant waits for a question, then displays evidence or one error toast', async () => {
   const Assistant = await loadSfc('../src/pages/trace/TraceAssistant.vue', {
     '../../api/client': stubs['../api/client'],
   })
@@ -114,7 +122,10 @@ test('public assistant waits for a question, then displays evidence or a local e
     await failure
     await settle()
     assert.doesNotMatch(text(root), /Farm A/)
-    assert.match(text(root), /Tạm thời chưa thể trả lời/)
+    assert.doesNotMatch(text(root), /Tạm thời chưa thể trả lời/)
+    assert.deepEqual(toasts.value.map(({ kind, message }) => [kind, message]), [
+      ['error', 'Tạm thời chưa thể trả lời. Vui lòng thử lại.'],
+    ])
     assert.ok(button(root, suggestion))
   } finally {
     app.unmount()
@@ -194,7 +205,8 @@ test('failed load offers retry and a failed issue keeps current QR state', async
     await settle(); assert.match(text(view.root), /Mất kết nối/)
     await button(view.root, 'Thử lại').props.onClick(); await settle()
     await button(view.root, 'Phát hành').props.onClick(); await settle()
-    assert.match(text(view.root), /Chưa xác nhận/)
+    assert.doesNotMatch(text(view.root), /Chưa xác nhận/)
+    assert.deepEqual(toasts.value.map(({ kind, message }) => [kind, message]), [['error', 'Chưa xác nhận']])
     assert.ok(button(view.root, 'Phát hành'))
   } finally { view.close() }
 })
@@ -354,26 +366,33 @@ test('transport UI distinguishes reported delivery from confirmed receipt', asyn
 test('overlay dismissal compares the current draft with the opening snapshot and blocks while busy', async () => {
   const { draftDismiss } = await import(overlay)
   const opened = ref(false), draft = ref({ name: '', enabled: true })
-  let busy = false, prompts = 0, closes = 0, discard = false
-  const confirm = globalThis.window.confirm
-  globalThis.window.confirm = () => { prompts++; return discard }
+  let busy = false, closes = 0
   try {
-    const { dismiss, markClean } = draftDismiss(() => draft.value, () => busy, opened)
+    const context = [{ label: 'Biểu mẫu', value: 'Cập nhật ao nuôi' }]
+    const { dismiss, markClean } = draftDismiss(() => draft.value, () => busy, { opened, context: () => context })
     opened.value = true
     const close = () => { closes++ }
-    dismiss(close)
+    await dismiss(close)
     draft.value.enabled = false
-    dismiss(close)
-    assert.deepEqual([prompts, closes], [1, 1])
-    discard = true
+    const cancelled = dismiss(close)
+    const confirmation = activeDialog.value
+    assert.equal(confirmation?.variant, 'danger')
+    assert.deepEqual(confirmation?.context, context)
+    await dismiss(close)
+    assert.equal(activeDialog.value, confirmation)
+    cancelDialog()
+    await cancelled
+    assert.equal(closes, 1)
     busy = true
-    dismiss(close)
-    assert.deepEqual([prompts, closes], [1, 1])
+    await dismiss(close)
+    assert.equal(activeDialog.value, null)
     busy = false
-    dismiss(close)
-    assert.deepEqual([prompts, closes], [2, 2])
+    const accepted = dismiss(close)
+    await submitDialog('')
+    await accepted
+    assert.equal(closes, 2)
     markClean()
-    dismiss(close)
-    assert.deepEqual([prompts, closes], [2, 3])
-  } finally { globalThis.window.confirm = confirm }
+    await dismiss(close)
+    assert.equal(closes, 3)
+  } finally { cancelDialog() }
 })

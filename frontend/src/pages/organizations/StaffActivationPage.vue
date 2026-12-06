@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { VaAlert, VaButton, VaIcon, VaInput } from 'vuestic-ui'
 import { api, ApiError } from '../../api/client'
 import LoadingState from '../../components/LoadingState.vue'
+import { notify } from '../../components/feedback'
 import { useAuthStore } from '../../stores/auth.store'
 import { useOrganizationsStore } from '../../stores/organizations.store'
 import { errorText } from './model'
@@ -110,11 +111,12 @@ async function confirm() {
   saving.value = true
   try {
     await api.post('/organizations/staff-activation/confirm', { token })
+    notify('success', 'Đã xác nhận nơi làm việc.')
     clearStaffActivation()
     await organizations.load()
     await router.replace({ name: 'home' })
   } catch (cause) {
-    error.value = errorText(cause)
+    notify('error', errorText(cause))
   } finally {
     saving.value = false
   }

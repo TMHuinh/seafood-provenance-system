@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { VaButton } from 'vuestic-ui'
 import { RECEIPT_LABELS, type LotTransport, type ReceiptInput, type ReceiptOutcome } from '../../types'
 
-const props = defineProps<{ trip: LotTransport; busy: boolean; error: string }>()
+const props = defineProps<{ trip: LotTransport; busy: boolean }>()
 const emit = defineEmits<{ confirm: [receipt: ReceiptInput] }>()
 const outcome = ref<ReceiptOutcome | null>(null)
 const measured = ref('')
@@ -67,7 +67,7 @@ function save() {
           :aria-invalid="!!localError && received !== null && !note.trim()" />
       </label>
     </fieldset>
-    <p v-if="localError || error" role="alert" class="form-error">{{ localError || error }}</p>
+    <p v-if="localError" role="alert" class="form-error">{{ localError }}</p>
     <div class="actions"><va-button type="submit" :loading="busy" :disabled="busy"
       :color="outcome === 'REJECTED' ? 'danger' : 'primary'">
       {{ outcome === 'REJECTED' ? 'Xác nhận từ chối nhận' : 'Lưu phiếu thực nhận' }}

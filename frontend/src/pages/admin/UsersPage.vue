@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { notify } from '../../components/feedback'
 import { computed, onMounted, ref } from 'vue'
 import { VaAlert, VaButton, VaIcon, VaInput, VaSelect } from 'vuestic-ui'
 
@@ -8,9 +9,7 @@ import { useAuthStore } from '../../stores/auth.store'
 import type { Role, UserProfile } from '../../types'
 import { ROLE_LABELS } from '../../types'
 
-type EditableUser = UserProfile & { saveError?: string; saved?: boolean }
-
-const users = ref<EditableUser[]>([])
+const users = ref<UserProfile[]>([])
 const authStore = useAuthStore()
 const search = ref('')
 const loading = ref(false)
@@ -47,7 +46,7 @@ async function loadUsers() {
   loadError.value = ''
   try {
     const result = await api.get<{ users: UserProfile[] }>('/auth/users')
-    users.value = result.users.map((user) => ({ ...user, saved: false, saveError: '' }))
+    users.value = result.users
   } catch (error) {
     loadError.value = error instanceof ApiError ? error.message : 'Không tải được danh sách người dùng'
   } finally {
@@ -55,9 +54,7 @@ async function loadUsers() {
   }
 }
 
-async function saveUser(user: EditableUser) {
-  user.saveError = ''
-  user.saved = false
+async function saveUser(user: UserProfile) {
   savingIds.value = [...savingIds.value, user.id]
   try {
     const result = await api.patch<{ user: UserProfile }>(`/auth/users/${user.id}`, {
@@ -66,9 +63,10 @@ async function saveUser(user: EditableUser) {
       role: user.role,
       status: user.status,
     })
-    Object.assign(user, result.user, { saved: true })
+    Object.assign(user, result.user)
+    notify('success', 'Đã lưu thay đổi tài khoản.')
   } catch (error) {
-    user.saveError = error instanceof ApiError ? error.message : 'Không lưu được thay đổi'
+    notify('error', error instanceof ApiError ? error.message : 'Không lưu được thay đổi')
   } finally {
     savingIds.value = savingIds.value.filter((id) => id !== user.id)
   }
@@ -218,14 +216,9 @@ onMounted(loadUsers)
                 </td>
                 <td class="user-action-cell">
                   <va-button size="small" :loading="isSaving(user.id)" :disabled="isSaving(user.id)" @click="saveUser(user)">
-                    <va-icon v-if="!isSaving(user.id)" :name="user.saved ? 'check' : 'save'" size="16px" />
-                    {{ user.saved ? 'Đã lưu' : 'Lưu' }}
+                    <va-icon v-if="!isSaving(user.id)" name="save" size="16px" />
+                    Lưu
                   </va-button>
-                </td>
-              </tr>
-              <tr v-if="user.saveError" class="user-error-row">
-                <td colspan="6">
-                  <va-alert color="danger" role="alert">{{ user.saveError }}</va-alert>
                 </td>
               </tr>
             </template>
@@ -395,10 +388,10 @@ onMounted(loadUsers)
   border-top: 1px solid var(--app-line);
   vertical-align: middle;
 }
-.users-table tbody tr:not(.user-error-row) {
+.users-table tbody tr {
   transition: background-color .16s ease;
 }
-.users-table tbody tr:not(.user-error-row):hover {
+.users-table tbody tr:hover {
   background: #fbfdfd;
 }
 .users-table th:first-child,
@@ -531,9 +524,6 @@ onMounted(loadUsers)
 .user-action-cell {
   text-align: right;
   white-space: nowrap;
-}
-.user-error-row td {
-  padding-top: 0;
 }
 .users-state {
   padding: 32px 16px;

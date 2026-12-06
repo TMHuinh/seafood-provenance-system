@@ -2,6 +2,7 @@
 import { onMounted, reactive, ref } from 'vue'
 import { VaButton } from 'vuestic-ui'
 import { api } from '../../api/client'
+import { notify } from '../../components/feedback'
 import LotPackagingDetails from '../../components/LotPackagingDetails.vue'
 import type { LotPackaging } from '../../types/trace'
 
@@ -31,9 +32,10 @@ async function submit() {
   error.value = ''
   try {
     packaging.value = (await api.post<{ packaging: LotPackaging }>(path, form)).packaging
+    notify('success', 'Đã xác nhận đóng gói và kiểm định.')
     emit('confirmed')
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : 'Không thể xác nhận đóng gói'
+    notify('error', cause instanceof Error ? cause.message : 'Không thể xác nhận đóng gói')
   } finally {
     busy.value = false
   }

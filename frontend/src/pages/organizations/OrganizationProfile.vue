@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import { notify } from '../../components/feedback'
 import { computed, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { VaAlert, VaButton } from 'vuestic-ui'
+import { VaButton } from 'vuestic-ui'
 import PageHeader from '../../components/PageHeader.vue'
 import EmptyState from '../../components/EmptyState.vue'
 import { api } from '../../api/client'
@@ -17,7 +18,6 @@ const form = reactive({
   representative: '', address: '', phone: '', email: '', taxCode: '',
 })
 const saving = ref(false)
-const error = ref('')
 watch(member, value => {
   form.name = value?.organizationName ?? ''
   form.representative = value?.organizationProfile?.representative ?? ''
@@ -31,7 +31,6 @@ async function save() {
   if (saving.value || member.value?.role !== 'OWNER') return
   const orgId = props.orgId
   saving.value = true
-  error.value = ''
   try {
     const profile = {
       name: form.name.trim(), representative: form.representative.trim() || null,
@@ -42,7 +41,7 @@ async function save() {
     await organizations.load()
     await router.push({ name: 'organizations' })
   } catch (cause) {
-    error.value = errorText(cause)
+    notify('error', errorText(cause))
   } finally {
     saving.value = false
   }
@@ -54,7 +53,6 @@ async function save() {
     <PageHeader title="Chỉnh sửa hồ sơ đơn vị" />
     <EmptyState v-if="member?.role !== 'OWNER'" title="Chỉ chủ đơn vị được chỉnh sửa hồ sơ" />
     <form v-else class="org-panel org-stack" @submit.prevent="save">
-      <VaAlert v-if="error" color="danger" role="alert">{{ error }}</VaAlert>
       <h2>Thông tin đơn vị</h2>
       <div class="org-form-grid">
         <label class="org-select">Tên đơn vị

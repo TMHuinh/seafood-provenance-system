@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { notify } from '../../components/feedback'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { VaAlert, VaButton, VaIcon } from 'vuestic-ui'
@@ -27,10 +28,8 @@ const farmFilter = ref('')
 const creating = ref(false)
 const change = ref<{ kind: 'end'; member: StaffMembership } | { kind: 'cancel'; item: StaffActivation }>()
 const busy = ref(false)
-const feedback = ref('')
 const actionError = ref('')
 const createError = ref('')
-const confirmationError = ref('')
 const fullName = ref('')
 const email = ref('')
 const farmId = ref('')
@@ -74,7 +73,7 @@ function resetGrants() {
 
 watch(member, resetGrants, { immediate: true })
 watch(() => route.query.farm, (farm) => { farmFilter.value = typeof farm === 'string' ? farm : '' }, { immediate: true })
-watch(() => route.fullPath, () => { feedback.value = ''; actionError.value = '' })
+watch(() => route.fullPath, () => { actionError.value = '' })
 
 function beginCreate() {
   fullName.value = ''
@@ -99,15 +98,14 @@ async function create() {
   try {
     const activation = await api.post<StaffActivation>(path.value, payload, true, { 'Idempotency-Key': createAttempt.key })
     creating.value = false
-    feedback.value = activation.status === 'DELIVERY_RETRY'
-      ? 'Đã lưu yêu cầu. Bạn có thể gửi lại email xác nhận.'
-      : 'Đã thêm nhân viên và gửi email xác nhận.'
+    if (activation.status === 'DELIVERY_RETRY') notify('warning', 'Đã lưu yêu cầu. Bạn có thể gửi lại email xác nhận.')
+    else notify('success', 'Đã thêm nhân viên và gửi email xác nhận.')
     search.value = ''
     status.value = 'all'
     farmFilter.value = payload.farmId
     await load()
   } catch (cause) {
-    createError.value = errorText(cause)
+    notify('error', errorText(cause))
   } finally {
     busy.value = false
   }
@@ -116,39 +114,38 @@ async function create() {
 async function saveGrants() {
   if (!member.value?.active || !dirty.value || busy.value) return
   busy.value = true
-  feedback.value = actionError.value = ''
+  actionError.value = ''
   try {
     await api.put(`${path.value}/${member.value.id}/ponds`, { grants: grants.value })
     await load()
-    feedback.value = 'Đã cập nhật quyền theo ao.'
+    notify('success', 'Đã cập nhật quyền theo ao.')
   } catch (cause) {
-    actionError.value = errorText(cause)
+    if (dirty.value) actionError.value = errorText(cause)
+    else notify('error', errorText(cause))
   } finally {
     busy.value = false
   }
 }
 
 function beginChange(value: NonNullable<typeof change.value>) {
-  confirmationError.value = feedback.value = ''
   change.value = value
 }
 
 async function confirmChange() {
   if (!change.value || busy.value) return
   busy.value = true
-  confirmationError.value = ''
   try {
     if (change.value.kind === 'end') {
       await api.patch(`${path.value}/${change.value.member.id}`, { active: false })
-      feedback.value = 'Đã kết thúc việc làm và thu hồi toàn bộ quyền ao.'
+      notify('success', 'Đã kết thúc việc làm và thu hồi toàn bộ quyền ao.')
     } else {
       await api.delete(`${path.value}/activations/${change.value.item.id}`)
-      feedback.value = 'Đã hủy yêu cầu xác nhận.'
+      notify('success', 'Đã hủy yêu cầu xác nhận.')
     }
     change.value = undefined
     await load()
   } catch (cause) {
-    confirmationError.value = errorText(cause)
+    notify('error', errorText(cause))
   } finally {
     busy.value = false
   }
@@ -157,14 +154,14 @@ async function confirmChange() {
 async function resend(item: StaffActivation) {
   if (busy.value) return
   busy.value = true
-  feedback.value = actionError.value = ''
+  actionError.value = ''
   try {
     const activation = await api.post<StaffActivation>(`${path.value}/activations/${item.id}/resend`)
-    if (activation.status === 'DELIVERY_RETRY') actionError.value = 'Chưa gửi được email. Vui lòng thử lại.'
-    else feedback.value = 'Đã gửi liên kết xác nhận mới.'
+    if (activation.status === 'DELIVERY_RETRY') notify('warning', 'Chưa gửi được email. Vui lòng thử lại.')
+    else notify('success', 'Đã gửi liên kết xác nhận mới.')
     await load()
   } catch (cause) {
-    actionError.value = errorText(cause)
+    notify('error', errorText(cause))
   } finally {
     busy.value = false
   }
@@ -190,8 +187,7 @@ function openMember(id: string) {
       </template>
     </PageHeader>
 
-    <VaAlert v-if="feedback" color="success" role="status">{{ feedback }}</VaAlert>
-    <VaAlert v-if="actionError" color="danger" role="alert">
+    <VaAlert v-if="actionError && dirty" color="danger" role="alert">
       {{ actionError }}
       <template v-if="memberId && dirty"> Bản nháp vẫn được giữ. Nếu dữ liệu đã thay đổi, tải lại sẽ bỏ bản nháp hiện tại.
         <VaButton preset="secondary" :disabled="busy" @click="load">Tải lại dữ liệu</VaButton>
@@ -312,7 +308,6 @@ function openMember(id: string) {
     <FarmingDialog :model-value="Boolean(change)" :title="change?.kind === 'end' ? 'Kết thúc việc làm' : 'Hủy yêu cầu xác nhận'"
       :busy="busy" @update:model-value="value => { if (!value) change = undefined }">
       <div class="staff-modal">
-        <VaAlert v-if="confirmationError" color="danger" role="alert">{{ confirmationError }}</VaAlert>
         <p v-if="change?.kind === 'end'">
           <strong>{{ change.member.fullName }}</strong> sẽ mất toàn bộ quyền truy cập các ao của đơn vị ngay khi xác nhận.
         </p>

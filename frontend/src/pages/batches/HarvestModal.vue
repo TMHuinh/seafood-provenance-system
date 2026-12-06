@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import VietnamDateField from '../../components/VietnamDateField.vue'
+import { formatVietnamDate as harvestDay, vietnamDay } from '../../utils/vietnam-date'
 import { notify } from '../../components/feedback'
 import { draftDismiss } from '../../components/overlay-dismiss'
 import { useFeedbackDialog } from '../../components/feedback'
@@ -6,7 +8,7 @@ import DecimalField from '../../components/DecimalField.vue'
 import EmptyState from '../../components/EmptyState.vue'
 import { computed, onMounted, onUnmounted, reactive, ref, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { VaModal, VaButton, VaInput, VaTextarea, VaSelect, VaAlert, VaInnerLoading, VaCard, VaCardContent, VaBadge } from 'vuestic-ui'
+import { VaModal, VaButton, VaTextarea, VaSelect, VaAlert, VaInnerLoading, VaCard, VaCardContent, VaBadge } from 'vuestic-ui'
 import { api, ApiError } from '../../api/client'
 import { useAuthStore } from '../../stores/auth.store'
 import LotTransportPanel from './LotTransportPanel.vue'
@@ -33,7 +35,7 @@ const savedLot = ref<HarvestLot | null>(null)
 const editingDraft = ref<HarvestDraft | null>(null)
 const confirmTarget = ref<HarvestDraft | null>(null)
 const conflict = ref(false); const currentDraft = ref<HarvestDraft | null>(null)
-const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+const today = vietnamDay()
 const form = reactive({ harvestDate: today, quantity: '' as string | number, isFinal: false, note: '' })
 const requestId = ref(crypto.randomUUID())
 const transportLot = ref<HarvestLot | null>(null)
@@ -67,7 +69,6 @@ function beforeClose(close: () => void) { if (farmer.value && transportLot.value
 const options = [{ value: false, label: 'Thu hoạch một phần, tiếp tục nuôi' }, { value: true, label: 'Kết thúc thu hoạch vụ này' }]
 const base = `/farms/${props.farmId}/ponds/${props.pondId}/batches/${props.batch.id}/harvests`
 const labels: Record<string, string> = { SUCCESS: 'Đã ghi blockchain', PENDING: 'Chưa gửi blockchain', FAILED: 'Ghi blockchain thất bại', UNKNOWN: 'Chưa xác định kết quả' }
-const harvestDay = (value: string) => new Intl.DateTimeFormat('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date(value))
 async function load() {
   loading.value = true; error.value = ''; canCreateTransport.value = false
   try {
@@ -232,7 +233,7 @@ onMounted(load)
     </div>
     <form v-if="harvestable && (editingDraft ? canEdit : canCreate)" class="harvest-form" @submit.prevent="submit(false)">
       <h3 class="form-section-heading">{{ editingDraft ? 'Chỉnh sửa bản nháp' : 'Ghi nhận lần thu hoạch' }}</h3>
-      <va-input v-model="form.harvestDate" type="date" label="Ngày thu hoạch *" :min="batch.stocking_date.slice(0, 10)" :max="today" :disabled="saving" />
+      <VietnamDateField v-model="form.harvestDate" required label="Ngày thu hoạch *" :min="vietnamDay(batch.stocking_date)" :max="today" :disabled="saving" />
       <DecimalField v-model="form.quantity" label="Khối lượng (kg) *" :disabled="saving" />
       <va-select v-model="form.isFinal" :options="options" value-by="value" text-by="label" label="Loại thu hoạch" :disabled="saving" />
       <va-textarea v-model="form.note" label="Ghi chú" maxlength="5000" class="wide" :disabled="saving" />

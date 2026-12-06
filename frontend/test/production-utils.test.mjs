@@ -4,9 +4,11 @@ import { readFile } from 'node:fs/promises'
 import ts from 'typescript'
 const source = await readFile(new URL('../src/pages/lots/lot-utils.ts', import.meta.url), 'utf8')
 const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
+  .replace('../../utils/vietnam-date', new URL('../src/utils/vietnam-date.ts', import.meta.url).href)
 const utils = await import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`)
 test('dates follow Vietnam even across a UTC month boundary', () => {
   assert.equal(utils.date('2026-10-31T17:00:00Z'), '01/11/2026')
+  assert.equal(utils.date('2026-10-31T17:05:00Z', true), '01/11/2026 00:05')
   assert.equal(utils.date('invalid'), '—')
 })
 test('CSV preserves Vietnamese, quotes and newlines while neutralizing spreadsheet formulas', async () => {

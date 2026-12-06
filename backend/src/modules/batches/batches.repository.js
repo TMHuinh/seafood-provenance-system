@@ -1,13 +1,21 @@
 const supabase = require('../../config/supabase')
 const db = require('../../config/postgres')
 const { productionScope, lockPondAction, scopeMissing } = require('../ponds/pond-access')
-const BATCH_FIELDS = 'id, pond_id, batch_code, species, seed_source, seed_quantity, stocking_date, expected_harvest_date, actual_harvest_date, yield_quantity, status, note, created_at, updated_at, current_version'
+const { batchPeriod, assertPondPeriod, assertConfirmedLogPeriod, toVietnamDay } = require('./batch-period')
+const { validateBatchDates } = require('./batches.validation')
+const BATCH_FIELDS = 'id, pond_id, batch_code, species, seed_source, seed_quantity, stocking_date, expected_harvest_date, actual_harvest_date, cancelled_end_date, yield_quantity, status, note, created_at, updated_at, current_version'
 
 async function create(pondId, batch, actorId) {
   return db.withTransaction(async tx => {
     const scope = await lockPondAction(tx, actorId, pondId, 'BATCH_CREATE')
     if (batch.actual_harvest_date != null || batch.yield_quantity != null ||
       !['PREPARING', 'GROWING'].includes(batch.status ?? 'PREPARING')) throw invalidCorrection()
+    const occupied = await tx.query(`SELECT 1 FROM public.batches WHERE pond_id = $1
+      AND status IN ('PREPARING','GROWING','READY_FOR_HARVEST') LIMIT 1`, [pondId])
+    if (occupied.rows.length) throw occupancyConflict('Ao đang có vụ nuôi hoạt động. Vui lòng tải lại danh sách vụ nuôi')
+    const candidate = { ...batch, status: batch.status ?? 'PREPARING' }
+    const plan = validateBatchDates(candidate)
+    await assertPondPeriod(tx, pondId, null, batchPeriod(candidate), plan)
     const { rows } = await tx.query(`INSERT INTO public.batches AS batch
       (pond_id, batch_code, species, seed_source, seed_quantity, stocking_date, expected_harvest_date, status, note)
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING to_jsonb(batch) AS batch`, [pondId,
@@ -25,17 +33,41 @@ async function findAllByPond(pondId) {
   return data ?? []
 }
 
-async function correctByPond(id, pondId, changes, expectedVersion, reason, actorId) {
+async function correctByPond(id, pondId, changes, expectedVersion, reason, actorId, cancelledEndDate) {
   return db.withTransaction(async tx => {
     await lockPondAction(tx, actorId, pondId, 'BATCH_EDIT')
-    const { rows: batches } = await tx.query(
-      'SELECT status, current_version FROM public.batches WHERE id = $1 AND pond_id = $2 FOR UPDATE', [id, pondId])
-    const batch = batches[0]
+    const { rows: [locked] } = await tx.query(
+      'SELECT to_jsonb(b) AS batch FROM public.batches b WHERE id = $1 AND pond_id = $2 FOR UPDATE', [id, pondId])
+    const batch = locked?.batch
     if (!batch) throw scopeMissing()
     if (expectedVersion !== batch.current_version) {
       throw Object.assign(new Error('Vụ nuôi đã có phiên bản mới'), { code: 'PT409' })
     }
     if (Object.hasOwn(changes, 'actual_harvest_date') || Object.hasOwn(changes, 'yield_quantity')) throw invalidCorrection()
+    if ((batch.status === 'CANCELLED' && changes.status && changes.status !== 'CANCELLED') ||
+      (['GROWING', 'READY_FOR_HARVEST'].includes(batch.status) && changes.status === 'PREPARING')) {
+      throw occupancyConflict('Không thể mở lại vụ đã hủy hoặc chuyển vụ đã thả giống về chuẩn bị')
+    }
+    const cancelling = changes.status === 'CANCELLED' && batch.status !== 'CANCELLED'
+    if (cancelledEndDate && (!cancelling || batch.status === 'PREPARING')) {
+      throw Object.assign(new Error('Chỉ nhập ngày ao trống khi hủy vụ đã thả giống'), { status: 400 })
+    }
+    if (cancelling && ['PREPARING', 'GROWING', 'READY_FOR_HARVEST'].includes(batch.status)) {
+      const beforeStocking = batch.status === 'PREPARING'
+      if (!beforeStocking && !cancelledEndDate) {
+        throw Object.assign(new Error('Cần xác nhận ao đã trống và nhập ngày kết thúc khi hủy vụ đã thả giống'), { status: 400 })
+      }
+      const { rows: [state] } = await tx.query(`SELECT
+        EXISTS (SELECT 1 FROM public.harvests WHERE batch_id=$1) AS has_harvest,
+        $2::date BETWEEN (COALESCE($3::timestamptz, stocking_date) AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+          AND (statement_timestamp() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS valid_end
+        FROM public.batches WHERE id=$1`, [id, cancelledEndDate ?? null, changes.stocking_date ?? null])
+      if (state.has_harvest) throw occupancyConflict('Vụ đã có thu hoạch. Cần ghi nhận lần thu cuối để giải phóng ao')
+      if (!beforeStocking && !state.valid_end) {
+        throw Object.assign(new Error('Ngày ao trống phải từ ngày thả giống đến hôm nay'), { status: 400 })
+      }
+      changes = { ...changes, cancelled_before_stocking: beforeStocking, cancelled_end_date: cancelledEndDate ?? null }
+    }
     const terminal = ['HARVESTED', 'COMPLETED']
     if (changes.status && changes.status !== batch.status) {
       if (!terminal.includes(batch.status) || !terminal.includes(changes.status)) {
@@ -49,9 +81,34 @@ async function correctByPond(id, pondId, changes, expectedVersion, reason, actor
         if (!rows.length) throw invalidCorrection()
       }
     }
+    const revised = { ...batch, ...changes }
+    const plan = validateBatchDates(revised)
+    const { rows: [harvest] } = await tx.query(`SELECT
+      MIN((harvest_date AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::text AS first_day,
+      MAX(harvest_date) FILTER (WHERE is_final) IS NOT NULL AS has_final,
+      SUM(quantity) IS NOT DISTINCT FROM $2::numeric
+        AND MAX(harvest_date) FILTER (WHERE is_final) IS NOT DISTINCT FROM $3::timestamptz AS totals_match
+      FROM public.harvests WHERE batch_id = $1
+      HAVING EXISTS (SELECT 1 FROM public.harvest_lots WHERE batch_id = $1)`,
+    [id, batch.yield_quantity, batch.actual_harvest_date])
+    if (harvest && (!harvest.totals_match || (harvest.first_day && toVietnamDay(revised.stocking_date) > harvest.first_day)
+      || !(harvest.has_final ? terminal : ['GROWING', 'READY_FOR_HARVEST']).includes(revised.status))) {
+      throw invalidCorrection()
+    }
+    const period = batchPeriod(revised)
+    if (!period && revised.status !== 'PREPARING' &&
+      !(revised.status === 'CANCELLED' && revised.cancelled_before_stocking)) {
+      throw Object.assign(new Error('Mốc thời gian nuôi thực tế không hợp lệ'), { status: 400 })
+    }
+    await assertPondPeriod(tx, pondId, id, period, plan)
+    const prior = batchPeriod(batch)
+    if (prior?.start !== period?.start || prior?.end !== period?.end) {
+      await assertConfirmedLogPeriod(tx, id, period, 'Mốc nuôi mới làm nhật ký đã xác nhận nằm ngoài kỳ nuôi')
+    }
     const { rows } = await tx.query(`UPDATE public.batches AS batch SET species = revised.species,
       seed_source = revised.seed_source, seed_quantity = revised.seed_quantity, stocking_date = revised.stocking_date,
       expected_harvest_date = revised.expected_harvest_date, status = revised.status, note = revised.note,
+      cancelled_end_date = revised.cancelled_end_date, cancelled_before_stocking = revised.cancelled_before_stocking,
       current_version = batch.current_version + 1, updated_at = statement_timestamp()
       FROM jsonb_populate_record(NULL::public.batches, (
         SELECT to_jsonb(existing) FROM public.batches existing WHERE id = $1
@@ -66,7 +123,9 @@ async function correctByPond(id, pondId, changes, expectedVersion, reason, actor
 async function storeVersion(tx, batch, eventId, eventType, farmId, reason = null, actor = null) {
   await tx.query(`INSERT INTO public.batch_versions
     (batch_id, version_number, snapshot, correction_reason, corrected_by, blockchain_event_id)
-    SELECT id, current_version, to_jsonb(batch), $2, $3, $4 FROM public.batches batch WHERE id = $1
+    SELECT id, current_version, CASE WHEN status = 'CANCELLED' THEN to_jsonb(batch)
+      ELSE to_jsonb(batch) - ARRAY['cancelled_end_date','cancelled_before_stocking'] END,
+      $2, $3, $4 FROM public.batches batch WHERE id = $1
     ON CONFLICT (blockchain_event_id) DO NOTHING`, [batch.id, reason, actor, eventId])
   await tx.query(`INSERT INTO public.blockchain_outbox (event_id,batch_id,entity_type,entity_id,event_type,payload)
     SELECT blockchain_event_id,batch_id,'BATCH',batch_id,$2,jsonb_build_object(
@@ -78,6 +137,10 @@ async function storeVersion(tx, batch, eventId, eventType, farmId, reason = null
 
 function invalidCorrection() {
   return Object.assign(new Error('Thông tin thu hoạch được quản lý theo lần thu'), { code: '22023' })
+}
+
+function occupancyConflict(message) {
+  return Object.assign(new Error(message), { status: 409 })
 }
 
 async function findVersions(batchId) {

@@ -54,12 +54,12 @@ const speciesOptions = [
           <option v-for="option in speciesOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
         </select>
       </label>
-      <label class="dist-field">{{ dateLabel || 'Ngày chuyển' }} từ
-        <input :value="collection.query.value.from || ''" type="date" @change="collection.update('from', ($event.target as HTMLInputElement).value)" />
-      </label>
-      <label class="dist-field">Đến ngày
-        <input :value="collection.query.value.to || ''" type="date" @change="collection.update('to', ($event.target as HTMLInputElement).value)" />
-      </label>
+      <VietnamDateField class="dist-field" :label="`${dateLabel || 'Ngày chuyển'} từ`"
+        :max="collection.query.value.to" :model-value="collection.query.value.from || ''"
+        @update:model-value="collection.update('from', $event)" />
+      <VietnamDateField class="dist-field" label="Đến ngày"
+        :min="collection.query.value.from" :model-value="collection.query.value.to || ''"
+        @update:model-value="collection.update('to', $event)" />
     </template>
     <slot />
   </CollectionToolbar>

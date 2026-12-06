@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import VietnamDateField from '../../components/VietnamDateField.vue'
+import { formatVietnamDate } from '../../utils/vietnam-date'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { VaAlert, VaButton } from 'vuestic-ui'
@@ -63,34 +65,16 @@ watch(
 )
 let requestVersion = 0
 let sourceVersion = 0
-const metricDate = new Intl.DateTimeFormat('vi-VN', {
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  timeZone: 'Asia/Ho_Chi_Minh',
-})
 function compactDate(value: string | null) {
   return value && Number.isFinite(Date.parse(value))
-    ? metricDate.format(new Date(value)).replaceAll('/', '.')
+    ? formatVietnamDate(value)
     : 'Chưa ghi nhận'
 }
 const date = (value: string | null | undefined) => {
-  if (!value) return 'Chưa có thông tin'
-  const parsed = new Date(value)
-  return Number.isNaN(parsed.getTime())
-    ? 'Chưa có thông tin'
-    : new Intl.DateTimeFormat('vi-VN', {
-        dateStyle: 'medium',
-        timeZone: 'Asia/Ho_Chi_Minh',
-      }).format(parsed)
+  return value && Number.isFinite(Date.parse(value)) ? formatVietnamDate(value) : 'Chưa có thông tin'
 }
 const time = (value: string | null | undefined) => {
-  if (!value || Number.isNaN(new Date(value).getTime())) return 'Chưa có thông tin'
-  return new Intl.DateTimeFormat('vi-VN', {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-    timeZone: 'Asia/Ho_Chi_Minh',
-  }).format(new Date(value))
+  return value && Number.isFinite(Date.parse(value)) ? formatVietnamDate(value, true) : 'Chưa có thông tin'
 }
 const labels: Record<string, string> = {
   ...FARMING_LOG_TYPE_LABELS,
@@ -577,18 +561,10 @@ onBeforeUnmount(() => {
                           </option>
                         </select></label
                       >
-                      <label
-                        >Từ ngày (giờ Việt Nam)<input
-                          v-model="filters.from"
-                          type="date"
-                          :max="filters.to || undefined"
-                      /></label>
-                      <label
-                        >Đến ngày (giờ Việt Nam)<input
-                          v-model="filters.to"
-                          type="date"
-                          :min="filters.from || undefined"
-                      /></label>
+                      <VietnamDateField v-model="filters.from" label="Từ ngày (giờ Việt Nam)"
+                        :max="filters.to || undefined" />
+                      <VietnamDateField v-model="filters.to" label="Đến ngày (giờ Việt Nam)"
+                        :min="filters.from || undefined" />
                     </div>
                     <CollectionToolbar
                       v-model:query="filters.query"

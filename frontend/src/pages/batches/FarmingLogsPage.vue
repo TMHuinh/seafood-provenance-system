@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import VietnamDateField from '../../components/VietnamDateField.vue'
+import { formatVietnamDate, vietnamDateTime as toDatetimeLocal, vietnamDay } from '../../utils/vietnam-date'
 import { notify } from '../../components/feedback'
 import { draftDismiss, dismissOnBackdrop } from '../../components/overlay-dismiss'
 import { detailsRows } from './farming-log-details'
@@ -59,26 +61,26 @@ const query = ref(''); const filterStatus = ref(''); const listPage = ref(1); co
 const filterType = ref('')
 const fromDate = ref('')
 const toDate = ref('')
-const logDay = new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh' })
+const logDay = vietnamDay
 const invalidLogs = computed(() => items.value.filter(log => log.validation_issue && log.lifecycle_status !== 'REVOKED'))
 const overdueLogs = computed(() => {
   const batch = batchInfo.value
   if (!batch || !['GROWING', 'READY_FOR_HARVEST'].includes(batch.status)) return false
-  let latest = logDay.format(new Date(batch.stocking_date))
+  let latest = logDay(new Date(batch.stocking_date))
   for (const log of items.value) {
     if (log.lifecycle_status === 'CONFIRMED' && !log.validation_issue) {
-      const day = logDay.format(new Date(log.log_date))
+      const day = logDay(new Date(log.log_date))
       if (day > latest) latest = day
     }
   }
-  return Date.parse(logDay.format(new Date())) - Date.parse(latest) >= 3 * 86400000
+  return Date.parse(logDay(new Date())) - Date.parse(latest) >= 3 * 86400000
 })
 const filterOptions = [{ value: 'DRAFT', label: 'Bản nháp' }, { value: 'CONFIRMED', label: 'Đã xác nhận' }, { value: 'REVOKED', label: 'Đã thu hồi' }]
 const filteredLogs = computed(() => items.value.filter((log) => {
   if (filterType.value && log.log_type !== filterType.value) return false
   if (filterStatus.value && log.lifecycle_status !== filterStatus.value) return false
   if (fromDate.value || toDate.value) {
-    const date = logDay.format(new Date(log.log_date))
+    const date = logDay(new Date(log.log_date))
     if ((fromDate.value && date < fromDate.value) || (toDate.value && date > toDate.value)) return false
   }
   const text = `${FARMING_LOG_TYPE_LABELS[log.log_type]} ${Object.values(log.details ?? {}).join(' ')}`
@@ -124,7 +126,7 @@ const groupedHistoryItems = computed(() => {
   const sorted = [...historyResult.value.items].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
   const groups: { date: string, items: typeof sorted }[] = []
   sorted.forEach(item => {
-    const dateStr = new Date(item.created_at).toLocaleDateString('vi-VN')
+    const dateStr = formatVietnamDate(item.created_at)
     let group = groups.find(g => g.date === dateStr)
     if (!group) { group = { date: dateStr, items: [] }; groups.push(group) }
     group.items.push(item)
@@ -137,7 +139,7 @@ const groupedVerifyDetails = computed(() => {
   const sorted = [...verifyResults.value.details].sort((a, b) => new Date(b.logDate).getTime() - new Date(a.logDate).getTime())
   const groups: { date: string, items: typeof sorted }[] = []
   sorted.forEach(item => {
-    const dateStr = new Date(item.logDate).toLocaleDateString('vi-VN')
+    const dateStr = formatVietnamDate(item.logDate)
     let group = groups.find(g => g.date === dateStr)
     if (!group) { group = { date: dateStr, items: [] }; groups.push(group) }
     group.items.push(item)
@@ -147,20 +149,7 @@ const groupedVerifyDetails = computed(() => {
 
 // --------------------------------------------------
 
-function formatDateTime(value: string) { 
-  const d = new Date(value); 
-  if (isNaN(d.getTime())) return value;
-  const pad = (n: number) => n.toString().padStart(2, '0');
-  return `${pad(d.getHours())}:${pad(d.getMinutes())} - ${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`;
-}
-
-function toDatetimeLocal(value: string | Date | null | undefined) {
-  if (!value) return ''
-  const d = value instanceof Date ? value : new Date(value)
-  if (isNaN(d.getTime())) return ''
-  const pad = (n: number) => n.toString().padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
-}
+const formatDateTime = (value: string) => formatVietnamDate(value, true)
 
 function reset() { formConflict.value = false; reloadedLog.value = null; Object.assign(form, { logType: 'FEEDING', logDate: '', feedType: '', feedAmount: '', temperature: '', salinity: '', ph: '', dissolvedOxygen: '', medicineName: '', dose: '', mortalityCount: '', cause: '', description: '', imageUrl: '', correctionReason: '' }); formError.value = ''; imageError.value = ''; imageUploading.value = false }
 
@@ -254,7 +243,7 @@ async function submit() {
   if (required) { formError.value = required; return }
   if (editingId.value && editingMode.value === 'CORRECTION' && form.correctionReason.trim().length < 3) { formError.value = 'Vui lòng nhập lý do đính chính (tối thiểu 3 ký tự)'; return }
 
-  const parsedDate = new Date(form.logDate)
+  const parsedDate = new Date(form.logDate + '+07:00')
   if (Number.isNaN(parsedDate.getTime())) { formError.value = 'Thời gian nhật ký không hợp lệ'; return }
   const isoLogDate = parsedDate.toISOString()
 
@@ -491,9 +480,9 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
         <fieldset class="log-range">
           <legend>Khoảng ngày ghi nhận</legend>
           <div>
-            <input v-model="fromDate" aria-label="Từ ngày" type="date" :max="toDate || undefined" />
+            <VietnamDateField v-model="fromDate" label="Từ ngày" :max="toDate || undefined" />
             <span aria-hidden="true">–</span>
-            <input v-model="toDate" aria-label="Đến ngày" type="date" :min="fromDate || undefined" />
+            <VietnamDateField v-model="toDate" label="Đến ngày" :min="fromDate || undefined" />
           </div>
         </fieldset>
       </template>
@@ -510,7 +499,7 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
         </thead>
         <tbody role="rowgroup">
           <template v-for="(log, index) in visibleLogs" :key="log.id">
-          <tr v-if="farmer && (index === 0 || logDay.format(new Date(log.log_date)) !== logDay.format(new Date(visibleLogs[index - 1]!.log_date)))" class="log-day-row"><th colspan="6" scope="colgroup">{{ new Date(log.log_date).toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', dateStyle: 'full' }) }}</th></tr>
+          <tr v-if="farmer && (index === 0 || logDay(new Date(log.log_date)) !== logDay(new Date(visibleLogs[index - 1]!.log_date)))" class="log-day-row"><th colspan="6" scope="colgroup">{{ formatVietnamDate(log.log_date) }}</th></tr>
           <tr role="row">
             <td class="record-time" role="cell"><time :datetime="log.log_date">{{ formatDateTime(log.log_date) }}</time></td>
             <td class="record-type" role="cell"><strong>{{ FARMING_LOG_TYPE_LABELS[log.log_type] }}</strong></td>
@@ -632,7 +621,7 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
         <p v-if="batchInfo" class="form-context col-span-2">{{ [farmName, pondName, batchInfo.batch_code].filter(Boolean).join(' / ') }}</p>
         <va-select v-model="form.logType" :options="logTypes" value-by="value" text-by="label" label="Loại nhật ký *" class="col-span-1" />
         
-        <va-input v-model="form.logDate" type="datetime-local" label="Thời gian ghi (Ngày & Giờ) *" :max="toDatetimeLocal(new Date())" class="col-span-1" />
+        <VietnamDateField v-model="form.logDate" datetime required label="Thời gian ghi (Ngày & Giờ) *" :max="toDatetimeLocal(new Date())" class="col-span-1" />
 
         <h3 class="form-section-heading">Nội dung nhật ký</h3>
         <template v-if="form.logType === 'FEEDING'">

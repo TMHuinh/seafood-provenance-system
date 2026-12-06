@@ -41,6 +41,7 @@ async function api(method, endpoint, token, body, expected = 200, headers = {}) 
     method,
     headers: {
       'content-type': 'application/json',
+      connection: 'close',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...headers,
     },
@@ -48,7 +49,8 @@ async function api(method, endpoint, token, body, expected = 200, headers = {}) 
     signal: AbortSignal.timeout(120000),
   })
   const value = response.status === 204 ? null : await response.json()
-  assert.equal(response.status, expected, `${method} ${endpoint}: ${JSON.stringify(value)}`)
+  assert.ok([expected].flat().includes(response.status),
+    `${method} ${endpoint}: expected ${expected}, got ${response.status}: ${JSON.stringify(value)}`)
   return value
 }
 
@@ -1144,6 +1146,58 @@ async function main() {
   await publicPage.getByRole('heading', { name: 'QR đã được thu hồi' }).waitFor()
   assert.deepEqual(errors, [])
   pass('QR reissue keeps the old URL revoked, publishes a new code and rejects stale mutations')
+
+  const occupancyPond = (await api('POST', `/farms/${farm.id}/ponds`, farmer.token, {
+    pondCode: 'AO-OCCUPANCY', pondName: 'Ao kiểm tra lượt nuôi',
+  }, 201)).pond
+  const occupancyPath = `/farms/${farm.id}/ponds/${occupancyPond.id}/batches`
+  const stock = { species: 'SHRIMP', seedQuantity: 100, stockingDate: '2026-01-01', status: 'GROWING' }
+  const createBatch = (input, expected = 201) => api('POST', occupancyPath, farmer.token, input, expected)
+  const correctBatch = (target, changes, expected = 200) => api('PATCH', `${occupancyPath}/${target.id}`, farmer.token, {
+    expectedVersion: target.current_version, correctionReason: 'Kiểm tra nghiệp vụ ao', ...changes,
+  }, expected)
+  const harvestBatch = (target, fields) => api('POST', `${occupancyPath}/${target.id}/harvests`, farmer.token, {
+    requestId: randomUUID(), quantity: 5, ...fields,
+  }, 201)
+  const competing = await Promise.all([createBatch(stock, [201, 409]), createBatch(stock, [201, 409])])
+  assert.equal(competing.filter(result => result.batch).length, 1)
+  const activeBatch = competing.find(result => result.batch).batch
+  assert.match((await createBatch(stock, 409)).message, /Ao đang có vụ nuôi/)
+  // The original pond remains usable while the test pond is occupied.
+  await api('POST', batchPath, farmer.token, { ...stock, status: 'PREPARING' }, 201)
+  const partial = await harvestBatch(activeBatch, { harvestDate: '2026-02-01', isFinal: false })
+  assert.equal(partial.batch.status, 'GROWING')
+  await createBatch(stock, 409)
+  await correctBatch(partial.batch, {
+    status: 'CANCELLED', cancelledEndDate: '2026-02-02', pondEmptyConfirmed: true,
+  }, 409)
+
+  const nextStock = { ...stock, stockingDate: '2026-02-03' }
+  const [closed, competingCreate] = await Promise.all([
+    harvestBatch(activeBatch, { harvestDate: '2026-02-02', isFinal: true }),
+    createBatch(nextStock, [201, 409]),
+  ])
+  assert.equal(closed.batch.status, 'HARVESTED')
+  const nextBatch = competingCreate.batch ?? (await createBatch(nextStock)).batch
+  await correctBatch(closed.batch, { status: 'COMPLETED' })
+  await correctBatch(nextBatch, { stockingDate: '2026-02-02T23:59:59+07:00' }, 409)
+  await correctBatch(nextBatch, { status: 'CANCELLED' }, 400)
+  const cancelled = (await correctBatch(nextBatch, {
+    status: 'CANCELLED', cancelledEndDate: '2026-02-03', pondEmptyConfirmed: true,
+  })).batch
+  assert.equal(cancelled.cancelled_end_date, '2026-02-03')
+  await correctBatch(cancelled, { status: 'GROWING' }, 409)
+  assert.match((await createBatch(nextStock, 409)).message, /chồng lấn/)
+  const preparing = (await createBatch({ ...nextStock, status: 'PREPARING' })).batch
+  const neverStocked = (await correctBatch(preparing, { status: 'CANCELLED' })).batch
+  assert.equal(neverStocked.cancelled_end_date, null)
+  await correctBatch(neverStocked, { status: 'PREPARING' }, 409)
+  const following = (await createBatch({ ...stock, stockingDate: '2026-02-04' })).batch
+  await page.goto(webUrl + occupancyPath)
+  await page.getByText(new RegExp(`Ao đang có vụ ${following.batch_code}`)).waitFor()
+  assert.equal(await page.getByRole('button', { name: 'Thêm vụ nuôi', exact: true }).isDisabled(), true)
+  pass('one batch per pond, concurrent create and final harvest, cancellation and inclusive Vietnam calendar days')
+
   console.log(`\n${checks.length} system checks passed (real local PostgreSQL/Auth/PostgREST/EVM/browser).`)
 }
 let runFinished = false

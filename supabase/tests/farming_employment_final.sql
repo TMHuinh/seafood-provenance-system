@@ -5,6 +5,10 @@ DECLARE
   actual text[];
   types text[];
 BEGIN
+  IF to_regprocedure('private.batch_occupancy_days(public.batch_status,timestamptz,timestamptz,date)') IS NOT NULL
+    AND to_regclass('public.batches_one_open_per_pond') IS NOT NULL THEN
+    allowed := array_remove(allowed,'protect_batch_harvest_totals');
+  END IF;
   SELECT array_agg(p.proname::text ORDER BY p.proname) INTO actual
   FROM pg_proc p WHERE p.pronamespace='public'::regnamespace
     AND NOT EXISTS(SELECT FROM pg_depend d WHERE d.classid='pg_proc'::regclass AND d.objid=p.oid AND d.deptype='e');

@@ -59,7 +59,8 @@ async function write(operation) {
     return await operation()
   } catch (error) {
     if (error.code === 'P0002') fail('Không tìm thấy dữ liệu thu hoạch', 404)
-    if (error.code === '40001' || error.code === 'PT409') fail('Dữ liệu thu hoạch đã thay đổi hoặc vụ chưa thể thu hoạch. Vui lòng tải lại', 409)
+    if (error.constraint === 'batches_occupancy_days_excl') fail('Thời gian nuôi thực tế chồng lấn với vụ khác trong ao', 409)
+    if (['40001', 'PT409', '55P03'].includes(error.code)) fail('Dữ liệu thu hoạch đã thay đổi hoặc vụ chưa thể thu hoạch. Vui lòng tải lại', 409)
     if (error.code === '23505') fail('Mã yêu cầu đã được dùng. Vui lòng tải lại các lô hàng', 409)
     if (error.code === '22023') fail('Ngày thu hoạch hoặc dữ liệu không hợp lệ', 400)
     throw error

@@ -1,10 +1,9 @@
 <script setup lang="ts">
+import { formatVietnamDate as dateOnly } from '../../utils/vietnam-date'
 import { VaBadge, VaCard, VaCardContent } from 'vuestic-ui'
 import { SPECIES_LABELS, STATUS_LABELS, type BatchVersion } from '../../types'
 
 defineProps<{ versions: BatchVersion[]; loading?: boolean }>()
-const day = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh' })
-const dateOnly = (value: string | null | undefined) => value ? day.format(new Date(value)) : '—'
 </script>
 
 <template>

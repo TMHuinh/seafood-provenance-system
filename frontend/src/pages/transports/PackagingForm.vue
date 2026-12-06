@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import VietnamDateField from '../../components/VietnamDateField.vue'
+import { vietnamDay } from '../../utils/vietnam-date'
 import { onMounted, reactive, ref } from 'vue'
 import { VaButton } from 'vuestic-ui'
 import { api } from '../../api/client'
@@ -9,7 +11,7 @@ import type { LotPackaging } from '../../types/trace'
 const props = defineProps<{ transportId: string; receivedQuantity: number }>()
 const emit = defineEmits<{ confirmed: [] }>()
 const path = `/transports/${props.transportId}/packaging`
-const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+const today = vietnamDay()
 const form = reactive({ packagedDate: today, quantity: props.receivedQuantity, specification: '', inspectionDate: today, inspectionUnit: '', inspectionResult: '' })
 const packaging = ref<LotPackaging | null>(null)
 const loaded = ref(false)
@@ -52,10 +54,10 @@ onMounted(load)
     <p v-else-if="!loaded" role="status">Đang tải hồ sơ đóng gói…</p>
     <LotPackagingDetails v-else-if="packaging" :items="[packaging]" />
     <form v-else @submit.prevent="submit">
-      <label>Ngày đóng gói <input v-model="form.packagedDate" type="date" :max="today" required /></label>
+      <VietnamDateField v-model="form.packagedDate" label="Ngày đóng gói" :max="today" required />
       <label>Khối lượng đóng gói (kg) <input v-model.number="form.quantity" type="number" min="0.01" :max="receivedQuantity" step="0.01" required /></label>
       <label>Quy cách đóng gói <input v-model.trim="form.specification" maxlength="200" required /></label>
-      <label>Ngày kiểm định <input v-model="form.inspectionDate" type="date" :max="today" required /></label>
+      <VietnamDateField v-model="form.inspectionDate" label="Ngày kiểm định" :max="today" required />
       <label>Đơn vị kiểm định <input v-model.trim="form.inspectionUnit" maxlength="200" required /></label>
       <label>Chỉ tiêu và kết quả kiểm định <textarea v-model.trim="form.inspectionResult" maxlength="1000" required /></label>
       <p>Sau khi xác nhận, hệ thống gửi mã băm lên Blockchain. Thông tin trên sẽ hiển thị cho khách khi quét QR của chuyến phát hành.</p>

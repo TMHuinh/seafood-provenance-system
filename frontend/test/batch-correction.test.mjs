@@ -13,14 +13,16 @@ const transpile = code => ts.transpileModule(code, { compilerOptions: {
 const typesUrl = moduleUrl(transpile(await readFile(new URL('../src/types/index.ts', import.meta.url), 'utf8')))
 const stub = moduleUrl('export default { render() {} }')
 const collection = moduleUrl('export default { setup(_, { slots }) { return () => slots.default?.() } }')
+const pageHeader = moduleUrl('export default { inheritAttrs: false, setup(_, { slots }) { return () => slots.actions?.() } }')
 const harvestModal = moduleUrl(`import { h } from '${import.meta.resolve('vue')}';
   export default { props: ['batch'], render() { return h('section', { 'data-harvest-batch': this.batch.id }) } }`)
 const wrappers = moduleUrl(`
   import { h } from '${import.meta.resolve('vue')}'
   const wrap = type => ({ setup(_, { attrs, slots }) { return () => h(type, attrs, slots.default?.()) } })
   export const VaButton = wrap('button'), VaInput = wrap('input'), VaSelect = wrap('select'),
+    VaDateInput = wrap('date-picker'), VaTimeInput = wrap('time-picker'),
     VaAlert = wrap('aside'), VaTextarea = wrap('textarea'), VaCard = wrap('article'),
-    VaBadge = wrap('span'), VaIcon = wrap('span'), VaInnerLoading = wrap('section'), VaCardContent = wrap('div')
+    VaBadge = wrap('span'), VaCheckbox = wrap('input'), VaIcon = wrap('span'), VaInnerLoading = wrap('section'), VaCardContent = wrap('div')
   export const VaModal = { props: ['modelValue'], setup(props, { slots }) {
     return () => props.modelValue && h('dialog', [slots.header?.(), slots.default?.()])
   } }
@@ -35,15 +37,19 @@ const data = moduleUrl(`
     { id: 'pond', permissions: globalThis.batchCorrectionFixture.permissions ?? ['BATCH_EDIT', 'HARVEST_CREATE'] },
   ], load: async () => {} })
   export const api = { get: (...args) => globalThis.batchCorrectionFixture.readHarvests(...args) }
+  export class ApiError extends Error { constructor(message, status) { super(message); this.status = status } }
   export const draftDismiss = () => ({ dismiss: close => close() })
 `)
 const source = await readFile(new URL('../src/pages/batches/PondBatchesPage.vue', import.meta.url), 'utf8')
 const compiled = compileScript(parse(source).descriptor, { id: 'batch-correction', inlineTemplate: true })
 const js = transpile(compiled.content).replace(/from (['"])([^'"]+)\1/g, (_, _quote, specifier) => {
   const resolved = specifier === './HarvestModal.vue' ? harvestModal
+    : specifier.endsWith('/VietnamDateField.vue') ? moduleUrl(`import {h} from '${import.meta.resolve('vue')}'; export default {setup(_, {attrs}) { return () => h('input', attrs) }}`)
     : specifier.endsWith('/CollectionToolbar.vue') ? collection
+    : specifier.endsWith('/PageHeader.vue') ? pageHeader
     : specifier.endsWith('.vue') ? stub
     : specifier === '../../types' ? typesUrl
+    : specifier === '../../utils/vietnam-date' ? new URL('../src/utils/vietnam-date.ts', import.meta.url).href
     : specifier === '../../components/feedback' ? new URL('../src/components/feedback.ts', import.meta.url).href
     : specifier === 'vuestic-ui' ? wrappers
     : specifier.startsWith('.') || ['vue-router', 'pinia'].includes(specifier) ? data
@@ -71,6 +77,31 @@ const renderer = createRenderer({
 const nodes = el => [el, ...el.children.flatMap(nodes)]
 const content = el => el.text + el.children.map(content).join('')
 const settle = () => new Promise(resolve => setImmediate(resolve))
+
+test('Vietnam date field preserves ISO and blocks calendar selections outside its bounds', async () => {
+  const source = await readFile(new URL('../src/components/VietnamDateField.vue', import.meta.url), 'utf8')
+  const compiled = compileScript(parse(source).descriptor, { id: 'vn-date-field', inlineTemplate: true })
+  const component = (await import(moduleUrl(transpile(compiled.content)
+    .replace(/from ['"]vue['"]/g, `from '${import.meta.resolve('vue')}'`)
+    .replace('vuestic-ui', wrappers)
+    .replace('../utils/vietnam-date', new URL('../src/utils/vietnam-date.ts', import.meta.url).href)))).default
+  const root = node('root')
+  const changes = []
+  const app = renderer.createApp(component, {
+    modelValue: '2026-12-06T05:04', datetime: true, min: '2026-12-05', max: '2026-12-06',
+    'onUpdate:modelValue': value => changes.push(value),
+  })
+  try {
+    app.mount(root)
+    const picker = nodes(root).find(el => el.type === 'date-picker')
+    const clock = nodes(root).find(el => el.type === 'time-picker')
+    assert.equal(picker.props['format-date'](picker.props['model-value']), '06/12/2026')
+    assert.equal(clock.props.format(clock.props['model-value']), '05:04')
+    picker.props['onUpdate:modelValue'](new Date(2026, 11, 7, 12))
+    picker.props['onUpdate:modelValue'](new Date(2026, 11, 5, 12))
+    assert.deepEqual(changes, ['2026-12-05T05:04'])
+  } finally { app.unmount() }
+})
 
 const finalDate = '2026-11-29T01:00:00+00:00'
 const finalLot = { batch_id: 'batch', quantity: 8,
@@ -109,7 +140,7 @@ async function withCorrection(status, readHarvests, verify) {
 
 test('correction preserves operating choices and routes harvest through its own workflow', async () => {
   await withCorrection('GROWING', async () => ({ items: [] }), async ({ dialog, root, statuses }) => {
-    assert.deepEqual(statuses(), ['PREPARING', 'GROWING', 'READY_FOR_HARVEST', 'CANCELLED'])
+    assert.deepEqual(statuses(), ['GROWING', 'READY_FOR_HARVEST', 'CANCELLED'])
     assert.match(content(dialog), /Thu hoạch & Lô/)
     const reason = nodes(dialog).find(el => el.props.label === 'Lý do đính chính *')
     reason.props['onUpdate:modelValue']('Sửa thông tin')
@@ -121,6 +152,77 @@ test('correction preserves operating choices and routes harvest through its own 
     await settle()
     assert.ok(nodes(root).some(el => el.props['data-harvest-batch'] === 'batch'))
     assert.ok(!nodes(root).some(el => el.type === 'dialog'))
+  })
+})
+
+test('cancelled batches cannot reopen and stocked cancellation requires empty-pond fields', async () => {
+  await withCorrection('CANCELLED', async () => ({ items: [] }), ({ statuses }) => {
+    assert.deepEqual(statuses(), ['CANCELLED'])
+  })
+  await withCorrection('GROWING', async () => ({ items: [] }), async ({ dialog }) => {
+    const fields = () => nodes(dialog)
+    fields().find(el => el.props.label === 'Trạng thái').props['onUpdate:modelValue']('CANCELLED')
+    await settle()
+    assert.ok(fields().some(el => el.props.label === 'Xác nhận ao đã trống'))
+    await fields().find(el => el.type === 'form').props.onSubmit({ preventDefault() {} })
+    await settle()
+    assert.match(content(dialog), /Nhập ngày ao trống và xác nhận ao đã trống/)
+  })
+})
+
+test('create disables after a conflict refresh finds the occupying batch', async () => {
+  const { ApiError } = await import(data)
+  const root = node('root')
+  let loads = 0
+  const store = reactive({
+    items: [], loading: false, saving: false, error: '',
+    async load() {
+      if (++loads > 1) this.items = [{ id: 'occupying', batch_code: 'VU-2', status: 'PREPARING', species: 'SHRIMP',
+        seed_quantity: 20, stocking_date: '2026-10-01', expected_harvest_date: null }]
+    },
+    async create() {
+      this.error = 'Ao đang có vụ nuôi hoạt động'
+      throw new ApiError(this.error, 409)
+    },
+  })
+  globalThis.batchCorrectionFixture = { store, permissions: ['BATCH_CREATE'] }
+  const app = renderer.createApp(Page)
+  try {
+    app.mount(root)
+    await settle()
+    const add = () => nodes(root).find(el => el.type === 'button' && content(el) === 'Thêm vụ nuôi')
+    add().props.onClick()
+    await settle()
+    assert.deepEqual(nodes(root).find(el => el.props.label === 'Trạng thái').props.options.map(({ value }) => value), ['PREPARING', 'GROWING'])
+    nodes(root).find(el => el.props.label === 'Số lượng con giống *').props['onUpdate:modelValue'](20)
+    nodes(root).find(el => el.props.label === 'Ngày thả giống *').props['onUpdate:modelValue']('2026-10-01')
+    await settle()
+    await nodes(root).find(el => el.type === 'form').props.onSubmit({ preventDefault() {} })
+    await settle()
+    assert.equal(add().props.disabled, true)
+    assert.match(content(root), /Ao đang có vụ VU-2/)
+    assert.equal(loads, 2)
+    assert.ok(toasts.value.some(item => item.message === 'Ao đang có vụ nuôi hoạt động'))
+  } finally {
+    app.unmount()
+    toasts.value.forEach(toast => toast.dismiss())
+    delete globalThis.batchCorrectionFixture
+  }
+})
+
+test('changing planned stocking to growing revalidates both date fields immediately', async () => {
+  await withCorrection('PREPARING', async () => ({ items: [] }), async ({ dialog }) => {
+    const field = label => nodes(dialog).find(el => el.props.label === label)
+    field('Ngày dự kiến thả giống *').props['onUpdate:modelValue']('2099-01-10')
+    field('Ngày dự kiến thu hoạch').props['onUpdate:modelValue']('2099-01-10')
+    await settle()
+    assert.equal(field('Ngày dự kiến thu hoạch').props.min, '2099-01-11')
+    assert.match(field('Ngày dự kiến thu hoạch').props.error, /phải sau ngày thả/)
+    assert.equal(field('Ngày dự kiến thả giống *').props.error, '')
+    field('Trạng thái').props['onUpdate:modelValue']('GROWING')
+    await settle()
+    assert.match(field('Ngày thả giống *').props.error, /sau hôm nay/)
+    assert.ok(field('Ngày thả giống *').props.max < '2099-01-10')
   })
 })
 

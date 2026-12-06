@@ -27,9 +27,6 @@ export function browserPrintPlan(copies: readonly number[]) {
 
 export const sizes = [[50, 70], [60, 80], [80, 100], [100, 150]] as const
 export const groupName = { STANDARD: 'Bao tiêu chuẩn', REMAINDER: 'Bao khối lượng dư' }
-const printedDate = new Intl.DateTimeFormat('vi-VN', {
-  day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Asia/Ho_Chi_Minh',
-})
 
 export function fromSpecification(specification: string) {
   const matches = [...specification.matchAll(/(?<![\d.,])(\d+(?:[,.]\d{1,3})?)\s*(kg|g)\b/gi)]
@@ -172,7 +169,7 @@ function makeLabelArt(config: LabelConfig, snapshot: LabelSnapshot, group: Label
   const detailsY = badgeY + badgeHeight + (branded ? height * .053 : 2.2)
   const detailSize = Math.max(2, Math.min(branded ? 3.25 : 3.2, width * (branded ? .037 : .034)))
   const detailWidth = sideQr ? Math.max(18, qrX - pad - (branded ? 1.4 : 3)) : usable
-  const formatDate = (value: string) => branded && Number.isFinite(Date.parse(value)) ? printedDate.format(new Date(value)) : date(value)
+  const formatDate = (value: string) => date(value)
   const details: { value: string; ink: LabelText['ink']; bold: boolean }[] = [
     { value: 'Mã lô: ' + source.lotCode, ink: branded ? 'ink' : 'brand', bold: true },
     ...(source.origin ? [{ value: 'Nguồn nuôi: ' + source.origin, ink: 'ink' as const, bold: false }] : []),

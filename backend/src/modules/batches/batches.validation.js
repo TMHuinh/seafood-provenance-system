@@ -1,3 +1,5 @@
+const { toVietnamDay } = require('./batch-period')
+
 const SPECIES = ['SHRIMP', 'CRAB']
 const STATUSES = ['PREPARING', 'GROWING', 'READY_FOR_HARVEST', 'HARVESTED', 'COMPLETED', 'CANCELLED']
 
@@ -18,11 +20,39 @@ function number(value, label, { integer = false, allowZero = false } = {}) {
   return result
 }
 function date(value, label, required = false) {
-  if (value === undefined) return undefined
+  if (value === undefined && !required) return undefined
   if (value === null || value === '') { if (required) throw invalid(`Vui lòng nhập ${label}`); return null }
-  const result = new Date(value)
+  const match = typeof value === 'string' && /^(\d{4}-\d{2}-\d{2})(?:[T ]((?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?)(Z|[+-]\d{2}:?\d{2})?)?$/.exec(value)
+  if (!match) throw invalid(`${label} không hợp lệ`)
+  const result = new Date(`${calendarDay(match[1], label)}T${match[2] ?? '00:00:00'}${match[3] ?? '+07:00'}`)
   if (Number.isNaN(result.getTime())) throw invalid(`${label} không hợp lệ`)
   return result.toISOString()
+}
+
+function validateBatchDates(batch, today = toVietnamDay(new Date())) {
+  const start = toVietnamDay(batch.stocking_date)
+  if (['GROWING', 'READY_FOR_HARVEST'].includes(batch.status) && start > today) {
+    throw invalid('Ngày thả giống không được sau hôm nay')
+  }
+  if (!batch.expected_harvest_date) return null
+  const end = toVietnamDay(batch.expected_harvest_date)
+  if (end <= start) throw invalid('Ngày dự kiến thu hoạch phải sau ngày thả giống')
+  return { start, end }
+}
+
+function calendarDay(value, label) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw invalid(`${label} không hợp lệ`)
+  const parsed = new Date(`${value}T00:00:00Z`)
+  if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value || value.startsWith('0000')) {
+    throw invalid(`${label} không hợp lệ`)
+  }
+  return value
+}
+
+function normalizeCancellation(input) {
+  if (!Object.hasOwn(input, 'cancelledEndDate') && !Object.hasOwn(input, 'pondEmptyConfirmed')) return null
+  if (input.status !== 'CANCELLED' || input.pondEmptyConfirmed !== true) throw invalid('Cần xác nhận ao đã trống để hủy vụ sau khi thả giống')
+  return calendarDay(input.cancelledEndDate, 'Ngày ao trống')
 }
 
 function normalizeBatchInput(input, { partial = false } = {}) {
@@ -45,10 +75,8 @@ function normalizeBatchInput(input, { partial = false } = {}) {
     if (batch.actual_harvest_date) throw invalid('Chỉ nhập ngày thu hoạch thực tế khi vụ nuôi đã thu hoạch')
     if (batch.yield_quantity !== undefined && batch.yield_quantity !== null) throw invalid('Chỉ nhập sản lượng khi vụ nuôi đã thu hoạch')
   }
-  const stocking = batch.stocking_date ?? source.currentStockingDate
-  if (stocking && batch.expected_harvest_date && new Date(batch.expected_harvest_date) < new Date(stocking)) throw invalid('Ngày dự kiến thu hoạch phải sau ngày thả giống')
   if (partial && Object.keys(batch).length === 0) throw invalid('Không có dữ liệu hợp lệ để cập nhật')
   return batch
 }
 
-module.exports = { normalizeBatchInput }
+module.exports = { normalizeBatchInput, normalizeCancellation, validateBatchDates }

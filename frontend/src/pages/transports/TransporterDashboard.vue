@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatVietnamDate, vietnamDay } from '../../utils/vietnam-date'
 import { draftDismiss, dismissOnBackdrop } from '../../components/overlay-dismiss'
 import { notify, useFeedbackDialog } from '../../components/feedback'
 import ReceiptSummary from './ReceiptSummary.vue'
@@ -90,12 +91,12 @@ const selectedJob = computed(() => jobs.value.find((job) => job.id === selectedI
 const pending = computed(() => [...groups.value.available, ...groups.value.planning, ...groups.value.moving])
 const recent = computed(() => jobs.value.flatMap((job) => (job.events ?? []).map((event) => ({ job, event })))
   .sort((a, b) => Date.parse(b.event.occurred_at) - Date.parse(a.event.occurred_at)).slice(0, 3))
-const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' })
+const day = vietnamDay
 const deliveredToday = computed(() => {
-  const today = day.format()
+  const today = day()
   return groups.value.delivered.filter((job) => {
     const deliveredAt = eventTime(job, 'DELIVERED')
-    return deliveredAt && day.format(new Date(deliveredAt)) === today
+    return deliveredAt && day(new Date(deliveredAt)) === today
   }).length
 })
 const stats = computed(() => [
@@ -310,7 +311,7 @@ async function recordTrackingUpdate(job: TransportJob) {
     })
   } else await save()
 }
-function formatDate(value: string) { return new Intl.DateTimeFormat('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit' }).format(new Date(value)) }
+const formatDate = (value: string) => formatVietnamDate(value, true)
 function proofLabel(status?: string) { return status === 'SUCCESS' ? 'Đã xác nhận' : status === 'FAILED' ? 'Cần thử lại' : 'Đang chờ blockchain' }
 function eventSummary(event: TransportEvent) {
   const payload = event.payload

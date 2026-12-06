@@ -3,7 +3,7 @@ const outbox = require('../blockchain/blockchain.outbox')
 const batchesRepository = require('./batches.repository')
 const { requirePondAction } = require('../ponds/pond-access')
 const pondsRepository = require('../ponds/ponds.repository')
-const { normalizeBatchInput } = require('./batches.validation')
+const { normalizeBatchInput, normalizeCancellation } = require('./batches.validation')
 const { generateBusinessCode } = require('../../shared/utils/business-code')
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -17,6 +17,10 @@ async function requireOwnedPond(profile, farmId, pondId, action) {
   return pond
 }
 function mapWriteError(error) {
+  if (error.constraint === 'batches_one_open_per_pond') throw httpError('Ao đang có vụ nuôi hoạt động. Vui lòng tải lại danh sách vụ nuôi', 409)
+  if (error.constraint === 'batches_occupancy_days_excl') throw httpError('Thời gian nuôi thực tế chồng lấn với vụ khác trong ao', 409)
+  if (error.constraint === 'batches_occupancy_state_check') throw httpError('Mốc thời gian nuôi thực tế không hợp lệ', 400)
+  if (error.code === '55P03') throw httpError('Ao đang được cập nhật. Vui lòng tải lại và thử lại', 409)
   if (error.code === '23505') throw httpError('Mã vụ nuôi đã tồn tại', 409)
   if (error.code === '23503') throw httpError('Không thể xóa vụ nuôi đang có dữ liệu liên quan', 409)
   if (error.code === 'P0002') throw httpError('Không tìm thấy vụ nuôi hoặc ao nuôi', 404)
@@ -110,7 +114,7 @@ async function createForPond(profile, farmId, pondId, input) {
       batch = await batchesRepository.create(pondId, normalized, profile.id)
       break
     } catch (error) {
-      if (error.code === '23505' && attempt < 2) continue
+      if (error.code === '23505' && error.constraint === 'batches_batch_code_key' && attempt < 2) continue
       mapWriteError(error)
     }
   }
@@ -139,11 +143,12 @@ async function updateForPond(profile, farmId, pondId, id, input) {
   const { batchCode, ...requestedChanges } = input && typeof input === 'object' ? input : {}
   void batchCode
   const changes = normalizeBatchInput({
-    ...requestedChanges, currentStockingDate: existing.stocking_date, currentStatus: existing.status,
+    ...requestedChanges, currentStatus: existing.status,
   }, { partial: true })
+  const cancelledEndDate = normalizeCancellation(requestedChanges)
   let batch
   try {
-    batch = await batchesRepository.correctByPond(id, pondId, changes, input.expectedVersion, reason, profile.id)
+    batch = await batchesRepository.correctByPond(id, pondId, changes, input.expectedVersion, reason, profile.id, cancelledEndDate)
   } catch (error) {
     if (['40001', 'PT409'].includes(error.code)) throw httpError('Vụ nuôi đã có phiên bản mới. Vui lòng tải lại danh sách', 409)
     if (error.code === 'P0002') throw httpError('Không tìm thấy vụ nuôi', 404)

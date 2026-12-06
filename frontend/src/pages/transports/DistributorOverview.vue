@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatVietnamDate } from '../../utils/vietnam-date'
 import { computed } from 'vue'
 import { VaIcon } from 'vuestic-ui'
 import type { LotTransport } from '../../types'
@@ -31,7 +32,6 @@ const groups = computed(() => [
   { title: 'Chuyến hàng đang đến', subtitle: 'Chuyến đang vận chuyển và chưa báo giao.', rows: incoming.value,
     empty: 'Không có chuyến đang đến trong danh sách đã tải.', icon: 'local_shipping', pending: false },
 ])
-const date = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh' })
 const quantity = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 })
 const tripDetail = (id: string) => ({ name: 'receipts', query: { trip: id } })
 </script>
@@ -57,7 +57,7 @@ const tripDetail = (id: string) => ({ name: 'receipts', query: { trip: id } })
             <div>
               <strong>{{ quantity.format(trip.quantity) }} kg</strong>
               <small v-if="group.pending && trip.delivery_reported_at">
-                Báo giao {{ date.format(new Date(trip.delivery_reported_at)) }}
+                Báo giao {{ formatVietnamDate(trip.delivery_reported_at, true) }}
               </small>
             </div>
             <span class="status" :class="{ pending: group.pending }">
@@ -83,7 +83,7 @@ const tripDetail = (id: string) => ({ name: 'receipts', query: { trip: id } })
           <div>
             <RouterLink :to="tripDetail(item.trip.id)">{{ item.trip.transport_code }}</RouterLink>
             <span> · {{ item.label }}</span>
-            <time :datetime="item.event.occurred_at">{{ date.format(new Date(item.event.occurred_at)) }}</time>
+            <time :datetime="item.event.occurred_at">{{ formatVietnamDate(item.event.occurred_at, true) }}</time>
           </div>
         </li>
       </ol>

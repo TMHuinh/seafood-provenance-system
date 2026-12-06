@@ -1,15 +1,10 @@
 <script setup lang="ts">
 import type { PublicTrace } from '../../types/trace'
 import { traceSourceId } from './trace-sources'
+import { formatVietnamDate } from '../../utils/vietnam-date'
 
 defineProps<{ history: NonNullable<PublicTrace['logs'][number]['history']>; anchor?: string }>()
 
-const day = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'medium', timeZone: 'Asia/Ho_Chi_Minh' })
-const time = new Intl.DateTimeFormat('vi-VN', {
-  dateStyle: 'medium',
-  timeStyle: 'short',
-  timeZone: 'Asia/Ho_Chi_Minh',
-})
 const fieldLabels = {
   feedAmount: 'Lượng thức ăn (kg)',
   temperature: 'Nhiệt độ (°C)',
@@ -26,9 +21,9 @@ const proofLabels = {
   MISSING: 'Chưa có bằng chứng Blockchain cho phiên bản này.',
 }
 
-function format(value: string | null, formatter: Intl.DateTimeFormat) {
+function format(value: string | null, time = false) {
   return value && Number.isFinite(Date.parse(value))
-    ? formatter.format(new Date(value))
+    ? formatVietnamDate(value, time)
     : 'Chưa có thông tin'
 }
 </script>
@@ -46,10 +41,10 @@ function format(value: string | null, formatter: Intl.DateTimeFormat) {
         Phiên bản {{ version.number }} ·
         {{ version.status === 'ACTIVE' ? 'Đang công bố' : 'Đã được thay thế' }}
       </h4>
-      <p>Ngày nhật ký {{ format(version.logDate, day) }}</p>
+      <p>Ngày nhật ký {{ format(version.logDate) }}</p>
       <p>
         {{ version.number === 1 ? 'Xác nhận' : 'Xác nhận đính chính' }} ·
-        {{ format(version.confirmedAt, time) }}
+        {{ format(version.confirmedAt, true) }}
       </p>
       <p v-if="version.blockchainStatus === 'FAILED'" class="history-warning">
         Giao dịch ghi Blockchain thất bại.

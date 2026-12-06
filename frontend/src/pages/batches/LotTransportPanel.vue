@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import VietnamDateField from '../../components/VietnamDateField.vue'
+import { formatVietnamDate, vietnamDateTime } from '../../utils/vietnam-date'
 import { notify } from '../../components/feedback'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { VaButton, VaInput, VaTextarea, VaSelect, VaAlert, VaCard, VaCardContent, VaBadge } from 'vuestic-ui'
@@ -43,7 +45,7 @@ const remainingTransportQuantity = computed(() => {
     .reduce((total, trip) => total + Math.round(Number(trip.quantity) * 100), 0)
   return Math.max(0, lotCents - shippedCents) / 100
 })
-const localDateTime = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+const localDateTime = () => vietnamDateTime()
 const transportRequestId = ref(crypto.randomUUID())
 const transportForm = reactive({ transportDate: localDateTime(), quantity: '' as string | number, fromLocation: '', toLocation: '', recipientOrganizationId: '', note: '' })
 const transportDismiss = draftDismiss(() => transportForm, () => transportSaving.value, {
@@ -51,8 +53,7 @@ const transportDismiss = draftDismiss(() => transportForm, () => transportSaving
 })
 const transportEventLabels: Record<string, string> = { REQUESTED: 'Tạo yêu cầu', CLAIMED: 'Người vận chuyển nhận chuyến', IN_TRANSIT: 'Bắt đầu vận chuyển', CHECKPOINT: 'Điểm kiểm tra', DELIVERY_REPORTED: 'Người vận chuyển báo giao', RECIPIENT_ASSIGNED: 'Gán nhà phân phối nhận', TRACKING_UPDATE: 'Cập nhật hành trình', DELIVERED: 'Nhà phân phối xác nhận đã nhận', REJECTED: 'Nhà phân phối từ chối nhận', CANCELLED: 'Hủy chuyến' }
 const blockchainStatusLabels: Record<string, string> = { SUCCESS: 'Đã xác nhận trên blockchain', PENDING: 'Đang chờ blockchain', FAILED: 'Sẽ tự động thử lại' }
-const harvestDay = (value: string) => new Intl.DateTimeFormat('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date(value))
-const eventTime = (value: string) => new Intl.DateTimeFormat('vi-VN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
+const eventTime = (value: string) => formatVietnamDate(value, true)
 function transportEventSummary(event: TransportEvent) {
   const payload = event.payload
   const value = (key: string) => payload[key] == null ? '' : String(payload[key])
@@ -132,7 +133,7 @@ async function saveTransport() {
   if (!canCreateTransport.value || !transportLot.value || transportSaving.value || !transportDataLoaded.value || transportLoading.value) return
   transportError.value = ''
   const qty = Number(transportForm.quantity)
-  if (!transportForm.transportDate || Number.isNaN(new Date(transportForm.transportDate).getTime())) { transportError.value = 'Thời gian vận chuyển không hợp lệ.'; return }
+  if (!transportForm.transportDate || Number.isNaN(new Date(transportForm.transportDate + '+07:00').getTime())) { transportError.value = 'Thời gian vận chuyển không hợp lệ.'; return }
   if (!transportForm.fromLocation.trim() || transportForm.fromLocation.trim().length > 500) { transportError.value = 'Điểm đi là bắt buộc và tối đa 500 ký tự.'; return }
   if (!transportForm.toLocation.trim() || transportForm.toLocation.trim().length > 500) { transportError.value = 'Điểm đến là bắt buộc và tối đa 500 ký tự.'; return }
   if (transportForm.fromLocation.trim().toLocaleLowerCase('vi') === transportForm.toLocation.trim().toLocaleLowerCase('vi')) { transportError.value = 'Điểm đi và điểm đến phải khác nhau.'; return }
@@ -143,7 +144,7 @@ async function saveTransport() {
   try {
     const path = base.replace('/harvests', `/lots/${transportLot.value.id}/transports`)
     const result = await api.post<{ transport: LotTransport; replayed: boolean }>(path, {
-      transportDate: new Date(transportForm.transportDate).toISOString(),
+      transportDate: new Date(transportForm.transportDate + '+07:00').toISOString(),
       quantity: qty, fromLocation: transportForm.fromLocation.trim(), toLocation: transportForm.toLocation.trim(),
       recipientOrganizationId: transportForm.recipientOrganizationId, note: transportForm.note.trim(), requestId: transportRequestId.value,
     })
@@ -174,7 +175,7 @@ defineExpose({ requestBack })
         <form v-else class="harvest-form" @submit.prevent="saveTransport">
           <p class="generated-code-hint wide">Mã chuyến sẽ được tạo tự động khi lưu.</p>
           <h3 class="form-section-heading">Kế hoạch vận chuyển</h3>
-          <va-input :disabled="transportSaving" v-model="transportForm.transportDate" type="datetime-local" label="Thời gian vận chuyển *" />
+          <VietnamDateField :disabled="transportSaving" v-model="transportForm.transportDate" datetime required label="Thời gian vận chuyển *" />
           <DecimalField :disabled="transportSaving" v-model="transportForm.quantity" label="Khối lượng vận chuyển (kg) *" />
           <h3 class="form-section-heading">Điểm giao nhận</h3>
           <va-input :disabled="transportSaving" v-model="transportForm.fromLocation" label="Điểm đi *" maxlength="500" />

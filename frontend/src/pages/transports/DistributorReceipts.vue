@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import VietnamDateField from '../../components/VietnamDateField.vue'
+import { formatVietnamDate, vietnamDay } from '../../utils/vietnam-date'
 import { notify } from '../../components/feedback'
 import { dismissOnBackdrop } from '../../components/overlay-dismiss'
 import LoadingState from '../../components/LoadingState.vue'
@@ -59,7 +61,7 @@ const toDate = ref('')
 const listPage = ref(1)
 const pageSize = 8
 const number = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 })
-const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh', dateStyle: 'short' })
+const day = vietnamDay
 
 const senderName = (trip: ReceivingTrip) => trip.lot?.provenance.farm.name || trip.from_location
 const senders = computed(() => [...new Set(trips.value.map(senderName))].sort((a, b) => a.localeCompare(b, 'vi')))
@@ -73,7 +75,7 @@ const filteredTrips = computed(() => {
     if (filterStatus.value && shipmentStatus(trip) !== filterStatus.value) return false
     if (sender.value && senderName(trip) !== sender.value) return false
     if (fromDate.value || toDate.value) {
-      const sent = day.format(new Date(trip.transport_date))
+      const sent = day(new Date(trip.transport_date))
       if ((fromDate.value && sent < fromDate.value) || (toDate.value && sent > toDate.value)) return false
     }
     return [trip.transport_code, trip.lot?.lot_code, senderName(trip), trip.from_location, trip.to_location]
@@ -121,7 +123,7 @@ function reportText(trip: ReceivingTrip) {
     report.receiptReference && `Mã biên nhận: ${String(report.receiptReference)}`, report.note && String(report.note)].filter(Boolean).join(' · ')
 }
 function eventTime(value: string) {
-  return new Intl.DateTimeFormat('vi-VN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date(value))
+  return formatVietnamDate(value, true)
 }
 function eventLabel(event: TransportEvent) {
   const labels: Record<string, string> = {
@@ -214,8 +216,8 @@ onMounted(load)
             <option v-for="name in senders" :key="name">{{ name }}</option>
           </select>
         </div>
-        <label>Ngày gửi từ <input v-model="fromDate" type="date" :max="toDate || undefined" /></label>
-        <label>Ngày gửi đến <input v-model="toDate" type="date" :min="fromDate || undefined" /></label>
+        <VietnamDateField v-model="fromDate" label="Ngày gửi từ" :max="toDate || undefined" />
+        <VietnamDateField v-model="toDate" label="Ngày gửi đến" :min="fromDate || undefined" />
         <button v-if="hasFilters" type="button" class="text-button" @click="clearFilters">Xóa bộ lọc</button>
       </div>
       <p v-if="invalidDates" role="alert" class="filter-error">Ngày kết thúc phải từ ngày bắt đầu trở đi.</p>

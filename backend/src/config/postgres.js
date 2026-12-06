@@ -51,7 +51,7 @@ function createTransaction(pool) {
 
 function withTransaction(work) {
   return createTransaction(getPool())(async client => {
-    await client.query("SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='12s'")
+    await client.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED; SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='12s'")
     return work(client)
   })
 }

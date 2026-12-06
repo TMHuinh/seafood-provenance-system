@@ -40,6 +40,9 @@ test('planned dates can be future, but activating requires stocking today or ear
   const { stocking_date } = normalizeBatchInput({ stockingDate: '2026-12-07' }, { partial: true })
   const planned = { status: 'PREPARING', stocking_date, expected_harvest_date: '2026-12-08T00:00:00+07:00' }
   assert.deepEqual(validateBatchDates(planned, '2026-12-06'), { start: '2026-12-07', end: '2026-12-08' })
+  assert.throws(() => validateBatchDates(planned, '2026-12-09'), /từ hôm nay/)
+  assert.doesNotThrow(() => validateBatchDates(planned, '2026-12-09', planned))
+  assert.throws(() => validateBatchDates(planned, '2026-12-09', { stocking_date: '2026-12-08' }), /từ hôm nay/)
   for (const status of ['GROWING', 'READY_FOR_HARVEST']) {
     assert.throws(() => validateBatchDates({ ...planned, status }, '2026-12-06'), { status: 400, message: /sau hôm nay/ })
     assert.doesNotThrow(() => validateBatchDates({ ...planned, status }, '2026-12-07'))

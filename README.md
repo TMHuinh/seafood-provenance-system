@@ -163,8 +163,10 @@ Mỗi ao có tối đa một vụ ở trạng thái `PREPARING`, `GROWING` hoặ
 vụ. Khoảng nuôi thực tế tính theo ngày `Asia/Ho_Chi_Minh`, gồm cả ngày thả và
 ngày kết thúc. Vụ tiếp theo có thể thả từ ngày kế tiếp. Ngày thu dự kiến chỉ
 dùng cho kế hoạch. Khi tạo hoặc đính chính, chọn trạng thái trước khi chọn ngày.
-`PREPARING` cho phép chọn ngày dự kiến thả trong tương lai. Khi chuyển sang
-`GROWING` hoặc `READY_FOR_HARVEST`, ngày thả phải từ hôm nay trở về trước.
+`PREPARING` yêu cầu ngày dự kiến thả từ hôm nay khi tạo hoặc đổi ngày.
+Kế hoạch quá hạn vẫn giữ trạng thái và có thể được cập nhật. Chọn
+**Bắt đầu nuôi** rồi xác nhận ngày thả giống thực tế để chuyển sang
+`GROWING`. Ngày thả của `GROWING` và `READY_FOR_HARVEST` phải từ hôm nay trở về trước.
 Ngày dự kiến thu hoạch phải sau ngày thả và khoảng dự kiến phải nằm ngoài kỳ
 nuôi của vụ khác trong ao. Form báo lỗi ngay khi đổi ngày hoặc trạng thái.
 
@@ -176,6 +178,10 @@ nhập ngày ao trống. Vụ đã có thu hoạch phải ghi nhận lần thu c
 phóng ao. Vụ đã hủy (`CANCELLED`) không thể mở lại. Khi đính chính ngày thả,
 hủy hoặc thu cuối, backend từ chối thay đổi làm nhật ký đã xác nhận nằm ngoài
 kỳ nuôi.
+
+Chỉ vụ `GROWING` hoặc `READY_FOR_HARVEST` được ghi nhật ký mới và thu hoạch.
+Vụ `PREPARING` vẫn cho xem hồ sơ. Nhật ký có lỗi hiển thị lý do ngay tại
+dòng tương ứng. Bản nháp lỗi phải được chỉnh sửa trước khi xác nhận.
 
 ## Thu hoạch nhiều đợt và lô hàng
 

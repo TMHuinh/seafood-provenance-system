@@ -6,6 +6,7 @@ const invalid = () => Object.assign(new Error('Dữ liệu thu hoạch không h�
 const conflict = () => Object.assign(new Error('Dữ liệu thu hoạch đã thay đổi'), { code: 'PT409' })
 
 function validateHarvest(batch, input) {
+  if (batch.status === 'PREPARING') throw Object.assign(new Error('Bắt đầu nuôi trước khi ghi thu hoạch'), { status: 409 })
   if (!['GROWING', 'READY_FOR_HARVEST'].includes(batch.status)) throw conflict()
   const quantity = Number(input.quantity)
   if (!input.date || input.date < batch.stocking_day || input.date > batch.current_day ||

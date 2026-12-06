@@ -5,6 +5,7 @@ import { notify } from '../../components/feedback'
 import { draftDismiss, dismissOnBackdrop } from '../../components/overlay-dismiss'
 import { detailsRows } from './farming-log-details'
 import { canEditFarmingLog } from './farming-log-permissions'
+import { recordingStatuses, startRecordingHint } from './batch-lifecycle'
 import LoadingState from '../../components/LoadingState.vue'
 import DecimalField from '../../components/DecimalField.vue'
 import PageHeader from '../../components/PageHeader.vue'
@@ -34,17 +35,35 @@ const farmId = computed(() => String(route.params.farmId)); const pondId = compu
 const farmName = ref(''); const pondName = ref(''); const batchInfo = ref<BatchItem | null>(null); const error = ref('')
 const permissions = ref<string[]>([])
 const canCreateLog = computed(() => permissions.value.includes('LOG_CREATE'))
+const canRecordLog = computed(() => canCreateLog.value && recordingStatuses.has(batchInfo.value?.status ?? ''))
+const preparingHint = computed(() => startRecordingHint(permissions.value.includes('BATCH_EDIT')))
+const logRecordingHint = computed(() => {
+  const batch = batchInfo.value
+  if (!batch || recordingStatuses.has(batch.status)) return ''
+  return batch.status === 'PREPARING' ? preparingHint.value : 'Vụ đã kết thúc. Có thể xem và xử lý nhật ký đã lưu.'
+})
 const canConfirmLog = computed(() => permissions.value.includes('LOG_CONFIRM'))
 const managesPond = computed(() => auth.user?.role === 'ADMIN' || permissions.value.includes('MANAGE'))
 const canRevokeLog = computed(() => managesPond.value && canConfirmLog.value)
-const canEditLog = (log: FarmingLog) => canEditFarmingLog(log.lifecycle_status, permissions.value, {
+const canEditLog = (log: FarmingLog) => batchInfo.value?.status !== 'PREPARING' && canEditFarmingLog(log.lifecycle_status, permissions.value, {
   managesPond: managesPond.value,
   isAuthor: log.created_by === auth.user?.id,
 })
+const confirmationIssue = (log: FarmingLog) => log.validation_issue || (batchInfo.value?.status === 'PREPARING' ? preparingHint.value : '')
+const logIssueHint = (log: FarmingLog) => batchInfo.value?.status === 'PREPARING' ? preparingHint.value
+  : log.lifecycle_status === 'DRAFT'
+    ? (canEditLog(log) ? 'Chỉnh sửa bản nháp trước khi xác nhận.' : 'Nhờ người phụ trách chỉnh sửa bản nháp.')
+    : 'Đối chiếu thời gian và nội dung trước khi đính chính hoặc thu hồi.'
 let contextVersion = 0; let historyVersion = 0; let verifyVersion = 0
 const showForm = ref(false); const formError = ref('')
 const formConflict = ref(false); const conflictReloading = ref(false); const reloadedLog = ref<FarmingLog | null>(null)
 const confirmTarget = ref<FarmingLog | null>(null)
+const confirmBlocked = computed(() => {
+  if (!confirmTarget.value) return ''
+  const current = items.value.find(log => log.id === confirmTarget.value?.id)
+  return current?.lifecycle_status === 'DRAFT'
+    ? confirmationIssue(current) : 'Nhật ký đã thay đổi. Quay lại danh sách để kiểm tra.'
+})
 const imageUploading = ref(false); const imageError = ref('')
 const editingId = ref<string | null>(null)
 const editingMode = ref<'DRAFT' | 'CORRECTION'>('DRAFT'); const historyResult = ref<FarmingLogHistoryResponse | null>(null)
@@ -62,19 +81,6 @@ const filterType = ref('')
 const fromDate = ref('')
 const toDate = ref('')
 const logDay = vietnamDay
-const invalidLogs = computed(() => items.value.filter(log => log.validation_issue && log.lifecycle_status !== 'REVOKED'))
-const overdueLogs = computed(() => {
-  const batch = batchInfo.value
-  if (!batch || !['GROWING', 'READY_FOR_HARVEST'].includes(batch.status)) return false
-  let latest = logDay(new Date(batch.stocking_date))
-  for (const log of items.value) {
-    if (log.lifecycle_status === 'CONFIRMED' && !log.validation_issue) {
-      const day = logDay(new Date(log.log_date))
-      if (day > latest) latest = day
-    }
-  }
-  return Date.parse(logDay(new Date())) - Date.parse(latest) >= 3 * 86400000
-})
 const filterOptions = [{ value: 'DRAFT', label: 'Bản nháp' }, { value: 'CONFIRMED', label: 'Đã xác nhận' }, { value: 'REVOKED', label: 'Đã thu hồi' }]
 const filteredLogs = computed(() => items.value.filter((log) => {
   if (filterType.value && log.log_type !== filterType.value) return false
@@ -182,7 +188,7 @@ async function uploadImage(event: Event) {
   }
 }
 
-function openCreate() { if (!canCreateLog.value || saving.value || loading.value || !batchInfo.value) return; editingId.value = null; reset(); showForm.value = true }
+function openCreate() { if (!canRecordLog.value || saving.value || loading.value) return; editingId.value = null; reset(); showForm.value = true }
 function openEdit(log: FarmingLog) {
   if (!canEditLog(log) || saving.value || loading.value) return
   reset()
@@ -235,7 +241,7 @@ function validate(): string {
 async function submit() {
   if (saving.value || loading.value || imageUploading.value || formConflict.value) return
   const editing = items.value.find(item => item.id === editingId.value)
-  if (editingId.value ? !editing || !canEditLog(editing) : !canCreateLog.value) return
+  if (editingId.value ? !editing || !canEditLog(editing) : !canRecordLog.value) return
   const version = contextVersion
   formError.value = ''
   if (!form.logDate) { formError.value = 'Vui lòng chọn thời gian ghi nhật ký'; return }
@@ -298,7 +304,7 @@ async function reloadLogForConflict() {
 }
 
 function requestLogConfirmation(log: FarmingLog) {
-  if (!canConfirmLog.value || log.lifecycle_status !== 'DRAFT' || saving.value || loading.value) return
+  if (!canConfirmLog.value || log.lifecycle_status !== 'DRAFT' || confirmationIssue(log) || saving.value || loading.value) return
   if (!farmer.value) {
     void confirmLog(log)
     return
@@ -307,7 +313,8 @@ function requestLogConfirmation(log: FarmingLog) {
 }
 
 async function confirmLog(log: FarmingLog) {
-  if (!canConfirmLog.value || log.lifecycle_status !== 'DRAFT' || saving.value || loading.value) return
+  const current = items.value.find(item => item.id === log.id)
+  if (!canConfirmLog.value || !current || current.lifecycle_status !== 'DRAFT' || confirmationIssue(current) || saving.value || loading.value) return
   const version = contextVersion
   try {
     await logStore.confirm(log.id)
@@ -450,20 +457,15 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
     <PageHeader :context="batchInfo ? SPECIES_LABELS[batchInfo.species] : undefined" title="Nhật ký nuôi" description="Theo dõi và ghi nhận các hoạt động trong quá trình nuôi trồng.">
       <template #actions>
         <va-button preset="secondary" icon="sync" :loading="verifying" :disabled="loading || !batchInfo" @click="checkSync">Kiểm tra Blockchain</va-button>
-        <va-button v-if="canCreateLog" icon="add" :disabled="loading || saving || !batchInfo" @click="openCreate">Ghi nhật ký</va-button>
+        <div v-if="canCreateLog" class="log-record-control">
+          <va-button icon="add" :disabled="loading || saving || !canRecordLog"
+            :aria-describedby="logRecordingHint ? 'log-recording-hint' : undefined" @click="openCreate">Ghi nhật ký</va-button>
+          <small v-if="logRecordingHint" id="log-recording-hint">{{ logRecordingHint }}</small>
+        </div>
       </template>
     </PageHeader>
 
     <va-alert v-if="error" color="danger" class="mb-4" icon="warning" outline closeable role="alert">{{ error }} <va-button size="small" preset="secondary" @click="loadContext">Thử lại</va-button></va-alert>
-    <va-alert v-if="!loading && !error && invalidLogs.length" color="warning" class="mb-4" role="status">
-      Có {{ invalidLogs.length }} nhật ký cần kiểm tra.
-      <ul>
-        <li v-for="log in invalidLogs" :key="log.id">
-          <button type="button" @click="openDetail(log)">{{ FARMING_LOG_TYPE_LABELS[log.log_type] }} · {{ formatDateTime(log.log_date) }}</button>
-          {{ log.validation_issue }}
-        </li>
-      </ul>
-    </va-alert>
 
     <CollectionToolbar :board="farmer" v-model:query="query" v-model:status="filterStatus" v-model:page="listPage"
       :statuses="filterOptions" search-placeholder="Loại nhật ký hoặc nội dung…" :total="filteredLogs.length"
@@ -487,8 +489,9 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
         </fieldset>
       </template>
     <LoadingState v-if="loading" />
-    <EmptyState v-else-if="!error && !items.length" title="Chưa có nhật ký nuôi" :description="canCreateLog ? 'Hãy ghi lại hoạt động đầu tiên cho vụ nuôi này.' : undefined" icon="edit_document">
-      <va-button v-if="canCreateLog" icon="add" @click="openCreate">Ghi nhật ký</va-button>
+    <EmptyState v-else-if="!error && !items.length" title="Chưa có nhật ký nuôi"
+      :description="canRecordLog ? 'Hãy ghi lại hoạt động đầu tiên cho vụ nuôi này.' : !canCreateLog ? logRecordingHint || undefined : undefined" icon="edit_document">
+      <va-button v-if="canRecordLog" icon="add" @click="openCreate">Ghi nhật ký</va-button>
     </EmptyState>
     <EmptyState v-else-if="!error && !filteredLogs.length" title="Không có nhật ký phù hợp" description="Thử đổi từ khóa hoặc bộ lọc." />
 
@@ -500,10 +503,16 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
         <tbody role="rowgroup">
           <template v-for="(log, index) in visibleLogs" :key="log.id">
           <tr v-if="farmer && (index === 0 || logDay(new Date(log.log_date)) !== logDay(new Date(visibleLogs[index - 1]!.log_date)))" class="log-day-row"><th colspan="6" scope="colgroup">{{ formatVietnamDate(log.log_date) }}</th></tr>
-          <tr role="row">
+          <tr role="row" :class="{ 'log-needs-review': log.lifecycle_status !== 'REVOKED' && confirmationIssue(log) }">
             <td class="record-time" role="cell"><time :datetime="log.log_date">{{ formatDateTime(log.log_date) }}</time></td>
             <td class="record-type" role="cell"><strong>{{ FARMING_LOG_TYPE_LABELS[log.log_type] }}</strong></td>
-            <td class="record-content" role="cell"><span :title="logSummary(log)">{{ logSummary(log) || '—' }}</span></td>
+            <td class="record-content" role="cell">
+              <span class="record-summary" :title="logSummary(log)">{{ logSummary(log) || '—' }}</span>
+              <small v-if="log.lifecycle_status !== 'REVOKED' && confirmationIssue(log)" :id="`log-issue-${log.id}`" class="log-issue">
+                <va-icon name="info" size="small" aria-hidden="true" />
+                <span><strong>{{ log.validation_issue || 'Vụ chưa bắt đầu nuôi.' }}</strong> {{ logIssueHint(log) }}</span>
+              </small>
+            </td>
             <td class="record-image" role="cell"><span v-if="log.image_url"><va-icon name="image" size="small" aria-hidden="true" /> 1 ảnh</span><span v-else aria-label="Không có ảnh">—</span></td>
             <td class="record-status" role="cell"><va-badge :color="lifecycleColors[log.lifecycle_status]" :text="lifecycleLabels[log.lifecycle_status]" /></td>
             <td class="record-actions" role="cell">
@@ -515,7 +524,9 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
                   <div class="log-menu-panel">
                     <template v-if="log.lifecycle_status === 'DRAFT'">
                       <button v-if="canEditLog(log)" type="button" :disabled="saving" @click="runAction($event, () => openEdit(log))">Chỉnh sửa</button>
-                      <button v-if="canConfirmLog" type="button" :disabled="saving" @click="runAction($event, () => requestLogConfirmation(log))">Xác nhận</button>
+                      <button v-if="canConfirmLog" type="button" :disabled="saving || Boolean(confirmationIssue(log))"
+                        :aria-describedby="confirmationIssue(log) ? `log-issue-${log.id}` : undefined"
+                        @click="runAction($event, () => requestLogConfirmation(log))">Xác nhận</button>
                     </template>
                     <template v-if="log.lifecycle_status === 'CONFIRMED'">
                       <button v-if="canEditLog(log)" type="button" :disabled="saving" @click="runAction($event, () => openEdit(log))">Đính chính</button>
@@ -578,8 +589,16 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
           </section>
         </div>
         <footer class="log-drawer-actions">
+          <small v-if="selectedLog.lifecycle_status !== 'REVOKED' && confirmationIssue(selectedLog)"
+            id="selected-log-issue" class="log-issue">
+            <va-icon name="info" size="small" aria-hidden="true" />
+            <span><strong>{{ selectedLog.validation_issue || 'Vụ chưa bắt đầu nuôi.' }}</strong> {{ logIssueHint(selectedLog) }}</span>
+          </small>
           <va-button v-if="canEditLog(selectedLog)" :disabled="saving" @click="actOnDetail(openEdit)">{{ selectedLog.lifecycle_status === 'DRAFT' ? 'Chỉnh sửa' : 'Đính chính' }}</va-button>
-          <va-button v-if="canConfirmLog && selectedLog.lifecycle_status === 'DRAFT'" preset="secondary" color="success" :disabled="saving" @click="actOnDetail(requestLogConfirmation)">Xác nhận</va-button>
+          <va-button v-if="canConfirmLog && selectedLog.lifecycle_status === 'DRAFT'" preset="secondary" color="success"
+            :disabled="saving || Boolean(confirmationIssue(selectedLog))"
+            :aria-describedby="confirmationIssue(selectedLog) ? 'selected-log-issue' : undefined"
+            @click="actOnDetail(requestLogConfirmation)">Xác nhận</va-button>
           <va-button v-if="selectedLog.current_version_id" preset="secondary" icon="history" @click="actOnDetail(showHistory)">Lịch sử</va-button>
           <va-button v-if="canRevokeLog && selectedLog.lifecycle_status === 'CONFIRMED'" preset="secondary" color="danger" :disabled="saving" @click="actOnDetail(openRevoke)">Thu hồi</va-button>
         </footer>
@@ -590,11 +609,14 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
       @update:model-value="open => { if (!open) confirmTarget = null }">
       <template v-if="confirmTarget">
         <p><strong>{{ FARMING_LOG_TYPE_LABELS[confirmTarget.log_type] }}</strong> · {{ formatDateTime(confirmTarget.log_date) }}</p>
-        <p>Nhật ký này sẽ được ghi nhận là đã xác nhận. Bằng chứng Blockchain được xử lý riêng.</p>
+        <p v-if="confirmBlocked" id="log-confirm-blocked" class="log-issue">{{ confirmBlocked }}</p>
+        <p v-else>Nhật ký này sẽ được ghi nhận là đã xác nhận. Bằng chứng Blockchain được xử lý riêng.</p>
       </template>
       <template #actions>
         <VaButton preset="secondary" :disabled="saving" autofocus @click="confirmTarget = null">Quay lại</VaButton>
-        <VaButton :loading="saving" :disabled="saving || !confirmTarget" @click="confirmTarget && confirmLog(confirmTarget)">Xác nhận nhật ký</VaButton>
+        <VaButton :loading="saving" :disabled="saving || !confirmTarget || Boolean(confirmBlocked)"
+          :aria-describedby="confirmBlocked ? 'log-confirm-blocked' : undefined"
+          @click="confirmTarget && confirmLog(confirmTarget)">Xác nhận nhật ký</VaButton>
       </template>
     </FarmingDialog>
 
@@ -771,7 +793,15 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
 .record-time, .record-image, .record-status { white-space: nowrap; }
 .record-time, .record-image { color: var(--app-muted); }
 .record-content { width: 36%; overflow-wrap: anywhere; }
-.record-content span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.record-summary { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.log-record-control { display: grid; justify-items: start; gap: var(--app-space-2); max-width: 320px; }
+.log-record-control small { color: var(--app-muted); line-height: 1.45; }
+.log-table tbody tr.log-needs-review { background: color-mix(in srgb, var(--app-warning-soft) 46%, var(--app-surface)); }
+.log-issue {
+  display: flex; align-items: baseline; gap: var(--app-space-2); margin-top: 4px;
+  font-size: .875rem; line-height: 1.45; color: var(--app-warning); overflow-wrap: anywhere;
+}
+.log-drawer-actions .log-issue { flex-basis: 100%; }
 .log-actions { display: flex; align-items: center; gap: 6px; }
 .log-actions-menu { position: relative; }
 .log-actions-menu summary { display: grid; place-items: center; width: 36px; height: 36px; cursor: pointer; border: 1px solid var(--app-line); border-radius: var(--app-control-radius); }

@@ -29,8 +29,12 @@ function date(value, label, required = false) {
   return result.toISOString()
 }
 
-function validateBatchDates(batch, today = toVietnamDay(new Date())) {
+function validateBatchDates(batch, today = toVietnamDay(new Date()), previous) {
   const start = toVietnamDay(batch.stocking_date)
+  if (batch.status === 'PREPARING' && start < today &&
+    (!previous || start !== toVietnamDay(previous.stocking_date))) {
+    throw invalid('Ngày dự kiến thả giống phải từ hôm nay trở đi')
+  }
   if (['GROWING', 'READY_FOR_HARVEST'].includes(batch.status) && start > today) {
     throw invalid('Ngày thả giống không được sau hôm nay')
   }

@@ -44,6 +44,10 @@ async function correctByPond(id, pondId, changes, expectedVersion, reason, actor
       throw Object.assign(new Error('Vụ nuôi đã có phiên bản mới'), { code: 'PT409' })
     }
     if (Object.hasOwn(changes, 'actual_harvest_date') || Object.hasOwn(changes, 'yield_quantity')) throw invalidCorrection()
+    if (batch.status === 'PREPARING' &&
+      (changes.status === 'READY_FOR_HARVEST' || (changes.status === 'GROWING' && !changes.stocking_date))) {
+      throw occupancyConflict('Chọn Bắt đầu nuôi và xác nhận ngày thả giống thực tế trước')
+    }
     if ((batch.status === 'CANCELLED' && changes.status && changes.status !== 'CANCELLED') ||
       (['GROWING', 'READY_FOR_HARVEST'].includes(batch.status) && changes.status === 'PREPARING')) {
       throw occupancyConflict('Không thể mở lại vụ đã hủy hoặc chuyển vụ đã thả giống về chuẩn bị')
@@ -82,7 +86,7 @@ async function correctByPond(id, pondId, changes, expectedVersion, reason, actor
       }
     }
     const revised = { ...batch, ...changes }
-    const plan = validateBatchDates(revised)
+    const plan = validateBatchDates(revised, undefined, batch)
     const { rows: [harvest] } = await tx.query(`SELECT
       MIN((harvest_date AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::text AS first_day,
       MAX(harvest_date) FILTER (WHERE is_final) IS NOT NULL AS has_final,

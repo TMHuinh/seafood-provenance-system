@@ -34,6 +34,10 @@ function create(profile, input) {
   const changes = normalizeFarmingLogInput(input)
   return write(async tx => {
     const { batch } = await repository.lockBatch(tx, profile.id, changes.batch_id, 'LOG_CREATE')
+    if (!['GROWING', 'READY_FOR_HARVEST'].includes(batch.status)) {
+      throw httpError(batch.status === 'PREPARING' ? 'Bắt đầu nuôi trước khi ghi nhật ký'
+        : 'Chỉ ghi nhật ký mới cho vụ đang nuôi hoặc sẵn sàng thu hoạch', 409)
+    }
     const log = await repository.create(tx, profile.id, changes)
     return { ...log, validation_issue: farmingLogIssue(log, batch) }
   })
@@ -41,13 +45,15 @@ function create(profile, input) {
 
 async function authorizeImageUpload(profile, batchId) {
   validateId(batchId, 'Mã lô nuôi (batchId)')
-  await repository.readBatch(profile.id, batchId, { action: 'LOG_CREATE', includeLogs: false })
+  const { batch } = await repository.readBatch(profile.id, batchId, { action: 'LOG_CREATE', includeLogs: false })
+  if (batch.status === 'PREPARING') throw httpError('Bắt đầu nuôi trước khi tải ảnh nhật ký', 409)
 }
 
 function update(profile, id, input) {
   validateId(id, 'Mã nhật ký')
   return write(async tx => {
     const { log: prior, batch } = await repository.lockLogChange(tx, profile.id, id, 'EDIT')
+    if (batch.status === 'PREPARING') throw httpError('Bắt đầu nuôi trước khi chỉnh sửa nhật ký', 409)
     if (prior.lifecycle_status !== 'DRAFT') throw httpError('Nhật ký đã xác nhận; hãy dùng chức năng Đính chính', 409)
     const changes = normalizeFarmingLogInput({ ...input, batchId: prior.batch_id })
     const log = await repository.edit(tx, profile.id, prior, changes, logEventId(prior))

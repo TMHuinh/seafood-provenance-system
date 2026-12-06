@@ -1164,7 +1164,19 @@ async function main() {
   const activeBatch = competing.find(result => result.batch).batch
   assert.match((await createBatch(stock, 409)).message, /Ao đang có vụ nuôi/)
   // The original pond remains usable while the test pond is occupied.
-  await api('POST', batchPath, farmer.token, { ...stock, status: 'PREPARING' }, 201)
+  const otherPreparing = (await api('POST', batchPath, farmer.token, {
+    ...stock, status: 'PREPARING', stockingDate: today,
+  }, 201)).batch
+  await api('POST', '/farming-logs', farmer.token, { ...logInput, batchId: otherPreparing.id }, 409)
+  await api('POST', `${batchPath}/${otherPreparing.id}/harvests/drafts`, farmer.token, {
+    requestId: randomUUID(), harvestDate: today, quantity: 1, isFinal: false,
+  }, 409)
+  const started = (await api('PATCH', `${batchPath}/${otherPreparing.id}`, farmer.token, {
+    expectedVersion: otherPreparing.current_version, correctionReason: 'Xác nhận ngày thả giống thực tế',
+    status: 'GROWING', stockingDate: today,
+  })).batch
+  assert.equal(started.status, 'GROWING')
+  assert.equal(started.current_version, otherPreparing.current_version + 1)
   const partial = await harvestBatch(activeBatch, { harvestDate: '2026-02-01', isFinal: false })
   assert.equal(partial.batch.status, 'GROWING')
   await createBatch(stock, 409)
@@ -1188,7 +1200,10 @@ async function main() {
   assert.equal(cancelled.cancelled_end_date, '2026-02-03')
   await correctBatch(cancelled, { status: 'GROWING' }, 409)
   assert.match((await createBatch(nextStock, 409)).message, /chồng lấn/)
-  const preparing = (await createBatch({ ...nextStock, status: 'PREPARING' })).batch
+  await createBatch({ ...nextStock, status: 'PREPARING' }, 400)
+  const preparing = (await createBatch({ ...nextStock, status: 'PREPARING', stockingDate: today })).batch
+  await correctBatch(preparing, { status: 'GROWING' }, 409)
+  await correctBatch(preparing, { status: 'READY_FOR_HARVEST', stockingDate: today }, 409)
   const neverStocked = (await correctBatch(preparing, { status: 'CANCELLED' })).batch
   assert.equal(neverStocked.cancelled_end_date, null)
   await correctBatch(neverStocked, { status: 'PREPARING' }, 409)

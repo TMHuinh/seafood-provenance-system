@@ -1,3 +1,4 @@
+const { toVietnamDay } = require('../batches/batch-period')
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 function createValidationError(message) {
@@ -7,18 +8,19 @@ function createValidationError(message) {
 }
 
 const VALID_LOG_TYPES = ['FEEDING', 'MEDICINE', 'WATER_QUALITY', 'CARE', 'ENVIRONMENT', 'MORTALITY', 'OTHER']
-const vietnamDay = new Intl.DateTimeFormat('en-CA', {
-  timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit',
-})
-
 function farmingLogIssue(log, batch) {
   const date = new Date(log.log_date)
   if (!log.log_date || !Number.isFinite(date.getTime())) return 'Thời gian nhật ký không hợp lệ'
-  const day = vietnamDay.format(date)
-  if (day < vietnamDay.format(new Date(batch.stocking_date))) return 'Ngày nhật ký phải từ ngày thả giống trở đi'
+  const day = toVietnamDay(date)
+  if (batch.status === 'PREPARING') return 'Chỉ xác nhận nhật ký sau khi vụ đã thả giống'
+  if (day < toVietnamDay(batch.stocking_date)) return 'Ngày nhật ký phải từ ngày thả giống trở đi'
   if (date.getTime() > Date.now()) return 'Thời gian nhật ký không được ở tương lai'
-  if (batch.actual_harvest_date && day > vietnamDay.format(new Date(batch.actual_harvest_date))) {
+  if (batch.actual_harvest_date && day > toVietnamDay(batch.actual_harvest_date)) {
     return 'Ngày nhật ký phải trước hoặc trong ngày kết thúc thu hoạch'
+  }
+  if (batch.status === 'CANCELLED' && (batch.cancelled_before_stocking ||
+    !batch.cancelled_end_date || day > batch.cancelled_end_date)) {
+    return 'Ngày nhật ký phải thuộc thời gian nuôi trước khi hủy vụ'
   }
   const details = log.details
   if (!details || typeof details !== 'object' || Array.isArray(details)) return 'Chi tiết nhật ký phải là một đối tượng'

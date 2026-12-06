@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatVietnamDate as formatDate, vietnamDateTime } from '../../utils/vietnam-date'
 import DistributorOverview from '../transports/DistributorOverview.vue'
 import LoadingState from '../../components/LoadingState.vue'
 import EmptyState from '../../components/EmptyState.vue'
@@ -164,7 +165,7 @@ const overviewError = computed(() => {
 })
 
 const greeting = computed(() => {
-  const hour = new Date().getHours()
+  const hour = Number(vietnamDateTime().slice(11, 13))
   return hour < 11 ? 'Chào buổi sáng' : hour < 18 ? 'Chào buổi chiều' : 'Chào buổi tối'
 })
 
@@ -241,11 +242,6 @@ const STATUS_COLORS: Record<string, string> = {
   CANCELLED: 'danger',
 }
 
-function formatDate(value: string | null | undefined): string {
-  if (!value) return '—'
-  return new Date(value).toLocaleDateString('vi-VN')
-}
-
 function formatNumber(value: number | null | undefined): string {
   if (value === null || value === undefined) return '—'
   return new Intl.NumberFormat('vi-VN').format(value)
@@ -264,16 +260,7 @@ function statusColor(record: BlockchainRecord): string {
   return BLOCK_STATUS[record.status]?.color ?? 'grey'
 }
 
-function formatBlockDate(value: string | null | undefined): string {
-  if (!value) return '—'
-  return new Date(value).toLocaleString('vi-VN', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  })
-}
+const formatBlockDate = (value: string | null | undefined) => formatDate(value, true)
 
 function getEventIcon(eventType: string): string {
   const icons: Record<string, string> = {
@@ -397,11 +384,7 @@ onMounted(async () => {
           <div class="workspace-action">
             <div class="workspace-date">
               {{
-                new Intl.DateTimeFormat('vi-VN', {
-                  weekday: 'long',
-                  day: '2-digit',
-                  month: 'long',
-                }).format(new Date())
+                formatDate(new Date())
               }}
             </div>
             <RouterLink v-if="workRoute" class="workspace-action-button" :to="{ name: workRoute }">

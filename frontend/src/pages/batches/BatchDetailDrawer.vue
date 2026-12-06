@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatVietnamDate as day } from '../../utils/vietnam-date'
 import { dismissOnBackdrop } from '../../components/overlay-dismiss'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { VaAlert, VaBadge, VaButton } from 'vuestic-ui'
@@ -19,7 +20,7 @@ const props = defineProps<{
   batch: BatchItem; farmId: string; pondId: string; pond?: Pond
   initialSection: 'general' | 'history'; badgeColor: string
 }>()
-const emit = defineEmits<{ close: []; edit: []; harvest: [] }>()
+const emit = defineEmits<{ close: []; edit: []; harvest: []; start: [] }>()
 const store = usePondBatchesStore()
 const dialog = ref<HTMLDialogElement | null>(null)
 const section = ref<Section>(props.initialSection)
@@ -41,9 +42,6 @@ const logColors = { DRAFT: 'secondary', CONFIRMED: 'success', REVOKED: 'danger' 
 const params = computed(() => ({ farmId: props.farmId, pondId: props.pondId, batchId: props.batch.id }))
 const canCreateLog = computed(() => props.pond?.permissions?.includes('LOG_CREATE'))
 const canEditBatch = computed(() => props.pond?.permissions?.includes('BATCH_EDIT'))
-const date = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh' })
-const timestamp = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh' })
-const day = (value: string | null | undefined) => value ? date.format(new Date(value)) : '—'
 const number = new Intl.NumberFormat('vi-VN')
 
 onMounted(() => dialog.value?.showModal())
@@ -93,13 +91,14 @@ watch([section, retry], async ([current], _, onCleanup) => {
     </header>
 
     <div class="drawer-summary" aria-label="Tóm tắt vụ nuôi">
-      <div><span>Ngày thả giống</span><strong>{{ day(batch.stocking_date) }}</strong></div>
+      <div><span>{{ batch.status === 'PREPARING' ? 'Ngày dự kiến thả giống' : 'Ngày thả giống' }}</span><strong>{{ day(batch.stocking_date) }}</strong></div>
       <div><span>Số lượng giống</span><strong>{{ number.format(batch.seed_quantity) }}</strong></div>
       <div><span>Dự kiến thu hoạch</span><strong>{{ day(batch.expected_harvest_date) }}</strong></div>
     </div>
     <div class="drawer-actions">
       <va-button v-if="canCreateLog" :to="{ name: 'farming-logs', params, query: { create: 'log' } }" icon="edit_document">Ghi nhật ký</va-button>
       <va-button preset="secondary" icon="agriculture" @click="emit('harvest')">Thu hoạch &amp; Lô</va-button>
+      <va-button v-if="canEditBatch && batch.status === 'PREPARING'" icon="play_arrow" @click="emit('start')">Bắt đầu nuôi</va-button>
       <va-button v-if="canEditBatch" preset="plain" icon="edit" @click="emit('edit')">Đính chính</va-button>
     </div>
 
@@ -118,7 +117,7 @@ watch([section, retry], async ([current], _, onCleanup) => {
           <dl class="facts">
             <div><dt>Mã vụ</dt><dd>{{ batch.batch_code }}</dd></div>
             <div><dt>Loại thủy sản</dt><dd>{{ SPECIES_LABELS[batch.species] }}</dd></div>
-            <div><dt>Ngày thả giống</dt><dd>{{ day(batch.stocking_date) }}</dd></div>
+            <div><dt>{{ batch.status === 'PREPARING' ? 'Ngày dự kiến thả giống' : 'Ngày thả giống' }}</dt><dd>{{ day(batch.stocking_date) }}</dd></div>
             <div><dt>Số lượng giống</dt><dd>{{ number.format(batch.seed_quantity) }}</dd></div>
             <div><dt>Nguồn giống</dt><dd>{{ batch.seed_source || '—' }}</dd></div>
             <div><dt>Dự kiến thu hoạch</dt><dd>{{ day(batch.expected_harvest_date) }}</dd></div>
@@ -137,8 +136,8 @@ watch([section, retry], async ([current], _, onCleanup) => {
           <h3>Trạng thái và tiến độ</h3>
           <dl class="facts">
             <div><dt>Trạng thái hiện tại</dt><dd>{{ STATUS_LABELS[batch.status] }}</dd></div>
-            <div><dt>Bắt đầu vụ</dt><dd>{{ day(batch.stocking_date) }}</dd></div>
-            <div v-if="batch.updated_at"><dt>Cập nhật gần nhất</dt><dd>{{ timestamp.format(new Date(batch.updated_at)) }}</dd></div>
+            <div><dt>{{ batch.status === 'PREPARING' ? 'Ngày dự kiến thả giống' : 'Bắt đầu vụ' }}</dt><dd>{{ day(batch.stocking_date) }}</dd></div>
+            <div v-if="batch.updated_at"><dt>Cập nhật gần nhất</dt><dd>{{ day(batch.updated_at, true) }}</dd></div>
             <div v-if="batch.actual_harvest_date"><dt>Ngày thu hoạch thực tế</dt><dd>{{ day(batch.actual_harvest_date) }}</dd></div>
             <div v-if="batch.yield_quantity != null"><dt>Sản lượng đã ghi nhận</dt><dd>{{ number.format(batch.yield_quantity) }} kg</dd></div>
           </dl>
@@ -156,7 +155,7 @@ watch([section, retry], async ([current], _, onCleanup) => {
             <li v-for="log in logs" :key="log.id">
               <details>
                 <summary>
-                  <span><strong>{{ FARMING_LOG_TYPE_LABELS[log.log_type] }}</strong><small>{{ timestamp.format(new Date(log.log_date)) }}</small></span>
+                  <span><strong>{{ FARMING_LOG_TYPE_LABELS[log.log_type] }}</strong><small>{{ day(log.log_date, true) }}</small></span>
                   <va-badge :color="logColors[log.lifecycle_status]" :text="logStatuses[log.lifecycle_status]" />
                 </summary>
                 <dl class="facts">

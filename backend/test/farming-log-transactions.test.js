@@ -57,3 +57,27 @@ test('an employee may edit their drafts and may not correct or revoke records wi
   assert.deepEqual(await lockLogChange(database({ permissions: ['READ', 'LOG_CONFIRM'] }).db, actor, logId, 'CONFIRM'),
     { log: oldLog, batch: { id: batchId } })
 })
+
+test('new logs check the locked batch state before writing', async t => {
+  const db = require('../src/config/postgres')
+  const repository = require('../src/modules/farming-logs/farming-logs.repository')
+  const tx = {}
+  let status = 'PREPARING'
+  t.mock.method(db, 'withTransaction', work => work(tx))
+  const locked = t.mock.method(repository, 'lockBatch', async () => ({
+    batch: { id: batchId, status, stocking_date: '2025-01-01' },
+  }))
+  const insert = t.mock.method(repository, 'create', async () => oldLog)
+  const servicePath = require.resolve('../src/modules/farming-logs/farming-logs.service')
+  const { create } = require(servicePath)
+  t.after(() => { delete require.cache[servicePath] })
+  const input = { batchId, logType: 'FEEDING', logDate: '2025-01-01T02:00:00Z', details: { feedType: 'Thức ăn' } }
+  await assert.rejects(create({ id: actor }, input), { status: 409, message: /Bắt đầu nuôi/ })
+  status = 'HARVESTED'
+  await assert.rejects(create({ id: actor }, input), { status: 409 })
+  assert.equal(insert.mock.callCount(), 0)
+  assert.deepEqual(locked.mock.calls[0].arguments, [tx, actor, batchId, 'LOG_CREATE'])
+  status = 'READY_FOR_HARVEST'
+  assert.equal((await create({ id: actor }, input)).id, logId)
+  assert.equal(insert.mock.callCount(), 1)
+})

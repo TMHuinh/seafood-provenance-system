@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import VietnamDateField from '../../components/VietnamDateField.vue'
 import { notify } from '../../components/feedback'
 import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
@@ -52,7 +53,7 @@ const lotPicker = ref<HTMLDialogElement>()
 const versionHistory = ref<HTMLDialogElement>()
 const fullPreview = ref<HTMLDialogElement>()
 const advanced = ref<HTMLDetailsElement>()
-const expiryInput = ref<HTMLInputElement>()
+const expiryInput = ref<InstanceType<typeof VietnamDateField>>()
 const previewMode = ref('auto')
 const zoom = ref(100)
 const now = useClock()
@@ -449,10 +450,9 @@ async function output(operation: 'PDF' | 'PRINT') {
                     <small v-if="!validWeight">Nhập từ 0,001 đến {{ kg.format(lot.totalKg) }} kg với tối đa 3 chữ số thập phân.</small>
                     <small v-else-if="suggestedWeight && form.netKg !== suggestedWeight">Quy cách lô gợi ý {{ kg.format(suggestedWeight) }} kg/bao.</small>
                   </label>
-                  <label class="dist-field">Hạn sử dụng (tùy chọn)
-                    <input ref="expiryInput" v-model="form.expiry" type="date" :min="lot.packagedDate || undefined" :aria-invalid="invalidExpiry" />
-                    <small v-if="invalidExpiry">{{ saveReason }}</small>
-                  </label>
+                  <VietnamDateField ref="expiryInput" v-model="form.expiry" class="dist-field"
+                    label="Hạn sử dụng (tùy chọn)" :min="lot.packagedDate || undefined"
+                    :error="invalidExpiry ? saveReason : undefined" />
                   <label class="dist-field">Hướng dẫn bảo quản (tùy chọn)<textarea v-model="form.storage" rows="2" maxlength="180" /></label>
                 </div>
               </details>

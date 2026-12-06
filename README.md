@@ -35,10 +35,14 @@ FRONTEND_URL=http://localhost:5173
 SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co
 SUPABASE_SECRET_KEY=sb_secret_YOUR_SECRET_KEY
 SUPABASE_ANON_KEY=sb_publishable_YOUR_PUBLISHABLE_KEY
+DATABASE_URL=postgresql://YOUR_DATABASE_USER:YOUR_DATABASE_PASSWORD@YOUR_DATABASE_HOST:5432/postgres
 ```
 
 `SUPABASE_SECRET_KEY` chỉ được dùng ở backend. Không đưa secret key vào
 frontend hoặc commit file `.env` lên Git.
+`DATABASE_URL` là kết nối PostgreSQL của role `seafood_api` trên Supabase Cloud,
+dùng cho các transaction ghi nghiệp vụ. Nếu kết nối cần CA riêng, đặt đường dẫn
+chứng chỉ trong `DATABASE_SSL_CA_FILE`.
 
 ### Khôi phục mật khẩu
 
@@ -73,6 +77,27 @@ theo quyền được cấp ở từng ao.
 
 Schema được lưu trong `supabase/migrations/` và triển khai lên Supabase Cloud.
 Xem [`supabase/README.md`](supabase/README.md) trước khi chạy migration.
+
+### Ràng buộc kỳ nuôi theo ao
+
+Trên database đã áp dụng các migration trước đó, tạm dừng luồng ghi trong lúc
+cập nhật schema và backend. Dùng Supabase SQL Editor cho các bước chạy SQL.
+
+1. [Migration `202612060002`](supabase/migrations/202612060002_batch_occupancy_preflight.sql)
+   thêm các cột lưu mốc hủy và helper tính khoảng ngày cho ràng buộc GiST.
+2. Chạy [SQL đối soát chỉ đọc](supabase/checks/batch-occupancy-cloud-audit.sql).
+   Nếu có kết quả, đối soát vụ mở trùng, kỳ nuôi giao nhau, mốc kết thúc thiếu
+   hoặc nhật ký ngoài kỳ trước khi tiếp tục.
+3. Khi truy vấn trả về 0 dòng, chạy
+   [migration `202612060003`](supabase/migrations/202612060003_enforce_batch_occupancy.sql)
+   để bật `CHECK`, partial unique index và GiST exclusion, đồng thời gỡ trigger
+   bảo vệ tổng thu hoạch đã được chuyển sang backend.
+4. Khởi động backend mới, sau đó mở lại luồng ghi.
+
+Backend kiểm tra chuyển trạng thái, kỳ nuôi, tổng thu hoạch và ngày nhật ký
+đã xác nhận trong transaction `READ COMMITTED`, theo thứ tự khóa cơ sở → ao → vụ.
+PostgreSQL giữ ràng buộc để bảo vệ dữ liệu khi có request đồng thời. Hai migration
+đặt `lock_timeout` là 5 giây.
 
 ## Chạy backend
 
@@ -131,6 +156,33 @@ thực qua email tiếp tục mở qua địa chỉ web. Khi chuẩn bị phát 
 App ID `vn.seafoodprovenance.app` và kiểm tra trên thiết bị các luồng đăng nhập,
 mở lại app, upload, tải QR SVG và in báo cáo.
 
+## Vụ nuôi theo ao
+
+Mỗi ao có tối đa một vụ ở trạng thái `PREPARING`, `GROWING` hoặc
+`READY_FOR_HARVEST`. Trang vụ nuôi hiển thị vụ đang chiếm ao và khóa nút thêm
+vụ. Khoảng nuôi thực tế tính theo ngày `Asia/Ho_Chi_Minh`, gồm cả ngày thả và
+ngày kết thúc. Vụ tiếp theo có thể thả từ ngày kế tiếp. Ngày thu dự kiến chỉ
+dùng cho kế hoạch. Khi tạo hoặc đính chính, chọn trạng thái trước khi chọn ngày.
+`PREPARING` yêu cầu ngày dự kiến thả từ hôm nay khi tạo hoặc đổi ngày.
+Kế hoạch quá hạn vẫn giữ trạng thái và có thể được cập nhật. Chọn
+**Bắt đầu nuôi** rồi xác nhận ngày thả giống thực tế để chuyển sang
+`GROWING`. Ngày thả của `GROWING` và `READY_FOR_HARVEST` phải từ hôm nay trở về trước.
+Ngày dự kiến thu hoạch phải sau ngày thả và khoảng dự kiến phải nằm ngoài kỳ
+nuôi của vụ khác trong ao. Form báo lỗi ngay khi đổi ngày hoặc trạng thái.
+
+Giao diện hiển thị ngày dạng `dd/MM/yyyy` và ngày giờ dạng
+`dd/MM/yyyy HH:mm` theo `Asia/Ho_Chi_Minh`. API và database tiếp tục dùng ISO.
+
+Hủy trước khi thả giải phóng ao. Hủy sau khi thả cần xác nhận ao đã trống và
+nhập ngày ao trống. Vụ đã có thu hoạch phải ghi nhận lần thu cuối để giải
+phóng ao. Vụ đã hủy (`CANCELLED`) không thể mở lại. Khi đính chính ngày thả,
+hủy hoặc thu cuối, backend từ chối thay đổi làm nhật ký đã xác nhận nằm ngoài
+kỳ nuôi.
+
+Chỉ vụ `GROWING` hoặc `READY_FOR_HARVEST` được ghi nhật ký mới và thu hoạch.
+Vụ `PREPARING` vẫn cho xem hồ sơ. Nhật ký có lỗi hiển thị lý do ngay tại
+dòng tương ứng. Bản nháp lỗi phải được chỉnh sửa trước khi xác nhận.
+
 ## Thu hoạch nhiều đợt và lô hàng
 
 Áp dụng `supabase/migrations/202610050001_harvest_lots.sql` sau migration
@@ -142,8 +194,10 @@ Các lần thu cũ vẫn được giữ; migration không tự tạo lô hoặc 
 
 Thu hoạch, lô hàng, tổng sản lượng và lịch sử vụ được lưu trong cùng transaction.
 Ngày thu theo múi giờ Việt Nam, không trước ngày thả hoặc sau ngày hiện tại.
-Đợt cuối phải có ngày không trước các đợt đã ghi. Tổng sản lượng được cộng từ
-các lần thu; ngày thu thực tế của vụ là ngày kết thúc. Không thể sửa đè sản
+Đợt cuối phải có ngày không trước các đợt đã ghi và nhật ký đã xác nhận.
+Thu một phần giữ ao. Thu cuối chuyển vụ sang `HARVESTED` và giải phóng ao.
+`COMPLETED` là bước hành chính sau thu hoạch. Tổng sản lượng được cộng từ
+các lần thu. Ngày thu thực tế của vụ là ngày kết thúc. Không thể sửa đè sản
 lượng trong form đính chính hoặc mở lại vụ đã kết thúc thu hoạch.
 
 API `GET/POST /api/farms/:farmId/ponds/:pondId/batches/:id/harvests` chỉ dành

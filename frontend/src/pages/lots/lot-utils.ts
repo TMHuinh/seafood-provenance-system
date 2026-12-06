@@ -1,12 +1,8 @@
+import { formatVietnamDate } from '../../utils/vietnam-date'
 export const lotStatusLabels: Record<string, string> = { CREATED: 'Đã tạo lô', PACKAGED: 'Đã đóng gói', SHIPPED: 'Đã xuất vận chuyển', COMPLETED: 'Hoàn tất' }
 export const speciesLabel = (value: string) => ({ SHRIMP: 'Tôm', CRAB: 'Cua' }[value] ?? value)
 export const quantity = (value: number) => new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 }).format(value)
-export function date(value: string | null | undefined, time = false) {
-  if (!value) return '—'
-  const parsed = new Date(value)
-  if (Number.isNaN(parsed.getTime())) return '—'
-  return new Intl.DateTimeFormat('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', day: '2-digit', month: '2-digit', year: 'numeric', ...(time ? { hour: '2-digit', minute: '2-digit' } : {}) }).format(parsed)
-}
+export const date = formatVietnamDate
 export function queryString(values: object) {
   return new URLSearchParams(Object.entries(values).filter(([, value]) => value !== '' && value != null).map(([key, value]) => [key, String(value)])).toString()
 }

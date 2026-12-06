@@ -1,3 +1,4 @@
+import { formatVietnamDate } from '../../utils/vietnam-date'
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../../api/client'
@@ -31,11 +32,7 @@ export const labels: Record<string, string> = {
   ACTIVE: 'Đang công khai', EXPIRING: 'Sắp hết hạn', EXPIRED: 'Đã hết hạn', CLOSED: 'Đã đóng', REVOKED: 'Đã thu hồi',
 }
 export const kg = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 3 })
-const time = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh' })
-const day = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh' })
-export function date(value?: string | null, withTime = false) {
-  return value && Number.isFinite(Date.parse(value)) ? (withTime ? time : day).format(new Date(value)) : '—'
-}
+export const date = formatVietnamDate
 export function shortCode(code: string) { return code.length > 18 ? code.slice(0, 9) + '…' + code.slice(-6) : code }
 export function errorMessage(cause: unknown) { return cause instanceof Error ? cause.message : 'Không tải được dữ liệu. Vui lòng thử lại.' }
 

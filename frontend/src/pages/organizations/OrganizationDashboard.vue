@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vietnamDay } from '../../utils/vietnam-date'
 import { computed, ref } from 'vue'
 import { VaAlert, VaButton } from 'vuestic-ui'
 import { api } from '../../api/client'
@@ -26,8 +27,7 @@ const employee = computed(() => member.value?.role === 'EMPLOYEE')
 const farmId = ref('')
 const facilities = computed(() => member.value?.farms ?? [])
 const ponds = computed(() => (member.value?.ponds ?? []).filter(item => !farmId.value || item.farmId === farmId.value))
-const localDay = new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh' })
-const today = localDay.format(new Date())
+const today = vietnamDay()
 
 function batchPath(query: URLSearchParams) {
   if (farmId.value) query.set('farmId', farmId.value)
@@ -73,7 +73,7 @@ const pendingActivations = computed(() => (data.value?.activations ?? []).filter
 const canRecord = computed(() => ponds.value.some(pond => pond.actions.includes('LOG_CREATE')))
 const activeBatches = computed(() => (data.value?.summary.summary.byStatus?.GROWING ?? 0)
   + (data.value?.summary.summary.byStatus?.READY_FOR_HARVEST ?? 0))
-const todaysLogs = computed(() => (data.value?.detailed ?? []).flatMap(item => item.ownLogs.filter(log => localDay.format(new Date(log.log_date)) === today && log.lifecycle_status !== 'REVOKED')))
+const todaysLogs = computed(() => (data.value?.detailed ?? []).flatMap(item => item.ownLogs.filter(log => vietnamDay(log.log_date) === today && log.lifecycle_status !== 'REVOKED')))
 const tasks = computed(() => (data.value?.detailed ?? []).flatMap(item => {
   const logs = item.canConfirm ? item.logs.filter(log => log.lifecycle_status === 'DRAFT') : []
   return [

@@ -3,6 +3,8 @@ import { draftDismiss } from '../../components/overlay-dismiss'
 import { notify, useFeedbackDialog } from '../../components/feedback'
 import LoadingState from '../../components/LoadingState.vue'
 import DecimalField from '../../components/DecimalField.vue'
+import VietnamDateField from '../../components/VietnamDateField.vue'
+import { formatVietnamDate as displayDate, shiftDay, vietnamDay } from '../../utils/vietnam-date'
 import PageHeader from '../../components/PageHeader.vue'
 import EmptyState from '../../components/EmptyState.vue'
 import { computed, reactive, ref, watch, onUnmounted } from 'vue'
@@ -11,15 +13,16 @@ import { storeToRefs } from 'pinia'
 import { useRoute, useRouter } from 'vue-router'
 import {
   VaButton, VaInnerLoading, VaModal, VaInput, VaSelect,
-  VaAlert, VaCard, VaCardContent, VaBadge, VaIcon, VaTextarea
+  VaAlert, VaCard, VaCardContent, VaBadge, VaCheckbox, VaIcon, VaTextarea
 } from 'vuestic-ui'
 import { usePondsStore } from '../../stores/ponds.store'
 import { usePondBatchesStore } from '../../stores/pond-batches.store'
 import BatchVersionList from './BatchVersionList.vue'
 import BatchDetailDrawer from './BatchDetailDrawer.vue'
 import HarvestModal from './HarvestModal.vue'
+import { recordingStatuses as harvestableStatuses, startRecordingHint } from './batch-lifecycle'
 import { useAuthStore } from '../../stores/auth.store'
-import { api } from '../../api/client'
+import { api, ApiError } from '../../api/client'
 import { SPECIES_LABELS, STATUS_LABELS, type BatchVersion, type BatchInput, type BatchItem, type BatchStatusCode, type HarvestLot, type Species } from '../../types'
 
 const route = useRoute(); const router = useRouter(); const store = usePondBatchesStore(); const pondsStore = usePondsStore()
@@ -35,8 +38,10 @@ const canCreateBatch = computed(() => permissions.value.includes('BATCH_CREATE')
 const canEditBatch = computed(() => permissions.value.includes('BATCH_EDIT'))
 const canRemoveBatch = computed(() => permissions.value.includes('MANAGE'))
 const showForm = ref(false); const editingId = ref<string | null>(null); const formError = ref('')
+const starting = ref(false)
 const loadError = ref('')
 const correctionReason = ref(''); const expectedVersion = ref(1)
+const cancellation = reactive({ pondEmptyConfirmed: false, cancelledEndDate: '' })
 const editingBatch = computed(() => items.value.find((item) => item.id === editingId.value) ?? null)
 const historyItems = ref<BatchVersion[]>([]); const historyTitle = ref(''); const historyLoading = ref(false)
 const detailId = ref('')
@@ -95,14 +100,19 @@ const form = reactive({ species: 'SHRIMP' as Species, seedSource: '', seedQuanti
 
 // Chuyển đổi options cho Vuestic Select
 const statusOptions = Object.entries(STATUS_LABELS).map(([value, label]) => ({ value: value as BatchStatusCode, label }))
+const createStatusOptions = statusOptions.filter(({ value }) => value === 'PREPARING' || value === 'GROWING')
 const speciesOptions = Object.entries(SPECIES_LABELS).map(([value, label]) => ({ value: value as Species, label }))
 const terminalStatuses = new Set<BatchStatusCode>(['HARVESTED', 'COMPLETED'])
-const harvestableStatuses = new Set<BatchStatusCode>(['GROWING', 'READY_FOR_HARVEST'])
+const occupyingBatch = computed(() => items.value.find(({ status }) => status === 'PREPARING' || harvestableStatuses.has(status)))
+const needsEmptyConfirmation = computed(() => form.status === 'CANCELLED'
+  && editingBatch.value && harvestableStatuses.has(editingBatch.value.status))
 const correctionStatusOptions = computed(() => {
   const batch = editingBatch.value
   if (!batch) return []
   const lots = correctionLots.value
-  if (!lots) return statusOptions.filter(option => option.value === batch.status)
+  if (!lots || batch.status === 'CANCELLED') return statusOptions.filter(option => option.value === batch.status)
+  if (batch.status === 'PREPARING') return statusOptions.filter(option =>
+    option.value === 'PREPARING' || (!lots.length && option.value === 'CANCELLED'))
   const terminal = terminalStatuses.has(batch.status)
   const finalLot = batch.actual_harvest_date && lots.some(lot =>
     lot.batch_id === batch.id && lot.harvest.is_final
@@ -111,7 +121,7 @@ const correctionStatusOptions = computed(() => {
   )
   return statusOptions.filter(({ value }) => value === batch.status || (terminal
     ? Boolean(finalLot && terminalStatuses.has(value))
-    : lots.length ? harvestableStatuses.has(value) : !terminalStatuses.has(value)))
+    : harvestableStatuses.has(value) || (!lots.length && value === 'CANCELLED')))
 })
 
 // Helper màu sắc cho Badge trạng thái
@@ -126,13 +136,65 @@ const statusColors: Record<string, string> = {
 
 const canEnterHarvest = computed(() => Boolean(editingId.value) && terminalStatuses.has(form.status))
 const numeric = (value: string | number) => value === '' ? null : Number(value)
-const day = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh' })
-const displayDate = (value: string | null | undefined) => value ? day.format(new Date(value)) : '—'
-const dateOnly = (value: string | null | undefined) => value
-  ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(value)) : ''
+const dateOnly = (value: string | null | undefined) => vietnamDay(value ?? null)
+const today = ref(vietnamDay())
+const submitted = ref(false)
+const stockingMax = computed(() => harvestableStatuses.has(form.status) ? today.value : undefined)
+const expectedMin = computed(() => shiftDay(form.stockingDate, 1))
+const pondPeriods = computed(() => items.value.flatMap(item => {
+  if (item.id === editingId.value || item.status === 'PREPARING') return []
+  const start = dateOnly(item.stocking_date)
+  const end = item.status === 'CANCELLED' ? dateOnly(item.cancelled_end_date) : dateOnly(item.actual_harvest_date)
+  return start && (end || harvestableStatuses.has(item.status)) ? [{ start, end }] : []
+}))
+const overlaps = (start: string, end: string) => pondPeriods.value.some(period =>
+  period.start <= end && (!period.end || period.end >= start))
+const stockingMin = computed(() => {
+  if (form.status === 'PREPARING') return today.value
+  if (!harvestableStatuses.has(form.status)) return undefined
+  const last = pondPeriods.value.map(period => period.end).sort().at(-1)
+  return last ? shiftDay(last, 1) : undefined
+})
+const expectedMax = computed(() => {
+  if (!form.stockingDate) return undefined
+  const next = pondPeriods.value.filter(period => period.start > form.stockingDate)
+    .map(period => period.start).sort()[0]
+  return next ? shiftDay(next, -1) : undefined
+})
+const stockingError = computed(() => {
+  if (!form.stockingDate) return submitted.value ? 'Chọn ngày thả giống' : ''
+  if (form.status === 'PREPARING' && form.stockingDate < today.value &&
+    form.stockingDate !== dateOnly(editingBatch.value?.stocking_date)) return 'Ngày dự kiến thả giống phải từ hôm nay trở đi'
+  if (stockingMax.value && form.stockingDate > stockingMax.value) return 'Ngày thả giống không được sau hôm nay'
+  if (harvestableStatuses.has(form.status) && pondPeriods.value.some(period => !period.end || period.end >= form.stockingDate)) {
+    return 'Kỳ nuôi thực tế chồng lấn với vụ khác trong ao'
+  }
+  return ''
+})
+const expectedError = computed(() => {
+  if (!form.stockingDate || !form.expectedHarvestDate) return ''
+  if (form.expectedHarvestDate < expectedMin.value) return 'Ngày dự kiến thu hoạch phải sau ngày thả giống'
+  return overlaps(form.stockingDate, form.expectedHarvestDate) ? 'Kỳ nuôi dự kiến chồng lấn với vụ khác trong ao' : ''
+})
+const cancellationError = computed(() => {
+  if (!needsEmptyConfirmation.value) return ''
+  const date = cancellation.cancelledEndDate
+  if (!date) return submitted.value ? 'Chọn ngày ao trống' : ''
+  return date < form.stockingDate || date > today.value ? 'Ngày ao trống phải từ ngày thả giống đến hôm nay' : ''
+})
 
-function reset() { ++correctionVersion; correctionLots.value = null; checkingHarvest.value = false; correctionReason.value = ''; expectedVersion.value = 1; editingId.value = null; Object.assign(form, { species: 'SHRIMP', seedSource: '', seedQuantity: '', stockingDate: '', expectedHarvestDate: '', actualHarvestDate: '', yieldQuantity: '', status: 'GROWING', note: '' }); formError.value = '' }
-function openCreate() { if (!canCreateBatch.value || saving.value || loading.value) return; reset(); showForm.value = true }
+function reset() { ++correctionVersion; correctionLots.value = null; checkingHarvest.value = false; correctionReason.value = ''; expectedVersion.value = 1; editingId.value = null; starting.value = false; Object.assign(form, { species: 'SHRIMP', seedSource: '', seedQuantity: '', stockingDate: '', expectedHarvestDate: '', actualHarvestDate: '', yieldQuantity: '', status: 'GROWING', note: '' }); Object.assign(cancellation, { pondEmptyConfirmed: false, cancelledEndDate: '' }); formError.value = ''; today.value = vietnamDay(); submitted.value = false }
+function openCreate() { if (!canCreateBatch.value || occupyingBatch.value || loadError.value || saving.value || loading.value) return; reset(); showForm.value = true }
+function openStart(item: BatchItem) {
+  if (!canEditBatch.value || saving.value || loading.value || item.status !== 'PREPARING') return
+  reset()
+  starting.value = true
+  editingId.value = item.id
+  expectedVersion.value = item.current_version
+  form.stockingDate = today.value
+  form.expectedHarvestDate = dateOnly(item.expected_harvest_date)
+  showForm.value = true
+}
 async function openEdit(item: BatchItem) {
   if (!canEditBatch.value || saving.value || loading.value) return
   reset()
@@ -151,9 +213,9 @@ async function openEdit(item: BatchItem) {
     if (version === correctionVersion) checkingHarvest.value = false
   }
 }
-const formDismiss = draftDismiss(() => [form, correctionReason.value], () => saving.value, {
+const formDismiss = draftDismiss(() => [form, correctionReason.value, cancellation], () => saving.value, {
   opened: showForm,
-  context: () => [{ label: 'Biểu mẫu', value: editingId.value ? 'Đính chính vụ nuôi' : 'Tạo vụ nuôi mới' }],
+  context: () => [{ label: 'Biểu mẫu', value: starting.value ? 'Bắt đầu nuôi' : editingId.value ? 'Đính chính vụ nuôi' : 'Tạo vụ nuôi mới' }],
 }).dismiss
 function close() { showForm.value = false; reset() }
 
@@ -168,17 +230,29 @@ function openHarvestFromCorrection() {
 
 async function submit() {
   if (!(editingId.value ? canEditBatch.value : canCreateBatch.value) || saving.value || loading.value) return
+  if (!editingId.value && (occupyingBatch.value || loadError.value)) return
   const version = contextVersion
   formError.value = ''
-  if (!form.stockingDate || numeric(form.seedQuantity) === null) { formError.value = 'Vui lòng nhập số lượng giống và ngày thả giống.'; return }
-  if (editingId.value && !correctionStatusOptions.value.some(option => option.value === form.status)) {
+  submitted.value = true
+  if (stockingError.value || expectedError.value) return
+  if (!starting.value && numeric(form.seedQuantity) === null) { formError.value = 'Vui lòng nhập số lượng giống.'; return }
+  if (!starting.value && editingId.value && !correctionStatusOptions.value.some(option => option.value === form.status)) {
     formError.value = 'Chọn trạng thái phù hợp với dữ liệu thu hoạch.'
     return
   }
 
-  const payload: BatchInput = { species: form.species, seedSource: form.seedSource.trim() || null, seedQuantity: Number(form.seedQuantity), stockingDate: form.stockingDate, expectedHarvestDate: form.expectedHarvestDate || null, status: form.status, note: form.note.trim() || null }
+  if (needsEmptyConfirmation.value && (!cancellation.pondEmptyConfirmed || !cancellation.cancelledEndDate)) {
+    formError.value = 'Nhập ngày ao trống và xác nhận ao đã trống.'
+    return
+  }
+  if (cancellationError.value) return
+  const current = editingBatch.value
+  const payload: BatchInput = { species: form.species, seedSource: form.seedSource.trim() || null, seedQuantity: Number(form.seedQuantity),
+    stockingDate: current && dateOnly(current.stocking_date) === form.stockingDate ? current.stocking_date : form.stockingDate,
+    expectedHarvestDate: current && dateOnly(current.expected_harvest_date) === form.expectedHarvestDate ? current.expected_harvest_date : form.expectedHarvestDate || null,
+    status: form.status, note: form.note.trim() || null }
 
-  if (editingId.value && correctionReason.value.trim().length < 3) {
+  if (!starting.value && editingId.value && correctionReason.value.trim().length < 3) {
     formError.value = 'Vui lòng nhập lý do đính chính (ít nhất 3 ký tự).'
     return
   }
@@ -187,13 +261,14 @@ async function submit() {
     const editing = Boolean(editingId.value)
     const result = editingId.value
       ? await store.update(farmId.value, pondId.value, editingId.value, {
-          ...payload,
-          correctionReason: correctionReason.value.trim(),
+          ...(starting.value ? { status: 'GROWING', stockingDate: form.stockingDate, expectedHarvestDate: payload.expectedHarvestDate } : payload),
+          ...(needsEmptyConfirmation.value ? cancellation : {}),
+          correctionReason: starting.value ? 'Xác nhận ngày thả giống thực tế khi bắt đầu nuôi' : correctionReason.value.trim(),
           expectedVersion: expectedVersion.value,
         })
       : await store.create(farmId.value, pondId.value, payload)
     if (version !== contextVersion) return
-    const action = editing ? 'đính chính' : 'tạo'
+    const action = starting.value ? 'bắt đầu nuôi' : editing ? 'đính chính' : 'tạo'
     if (result.blockchain.status === 'SUCCESS') {
       notify('success', `Đã ${action} vụ nuôi và ghi blockchain thành công.`)
     } else {
@@ -202,11 +277,17 @@ async function submit() {
         : `Đã lưu ${action} vụ nuôi, nhưng chưa ghi blockchain thành công. Không cần gửi lại.`)
     }
     close()
-  } catch {
+  } catch (e) {
     if (version === contextVersion) {
       const message = error.value || 'Không thể lưu vụ nuôi.'
-      if (editingId.value) formError.value = message
-      else notify('error', message)
+      formError.value = message
+      if (!editingId.value || (e instanceof ApiError && e.status === 409)) notify('error', message)
+      if (e instanceof ApiError && e.status === 409) {
+        await store.load(farmId.value, pondId.value)
+        if (version !== contextVersion) return
+        loadError.value = error.value
+        if (!editingId.value && occupyingBatch.value) close()
+      }
     }
   }
 }
@@ -271,7 +352,17 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
 
     <PageHeader title="Vụ nuôi" :context="pondName" :description="farmer ? 'Quản lý các vụ nuôi tại ao, theo dõi trạng thái, nhật ký và thu hoạch.' : 'Theo dõi vụ nuôi, nhật ký chăm sóc và các lô thu hoạch.'">
       <template #actions>
-        <va-button v-if="canCreateBatch" icon="add" :disabled="loading || saving" @click="openCreate">{{ farmer ? 'Thêm vụ nuôi' : 'Tạo vụ nuôi mới' }}</va-button>
+        <div v-if="canCreateBatch" class="create-controls">
+          <va-button icon="add" :disabled="loading || saving || Boolean(occupyingBatch) || Boolean(loadError)"
+            :aria-describedby="occupyingBatch ? 'pond-occupancy' : undefined" @click="openCreate">{{ farmer ? 'Thêm vụ nuôi' : 'Tạo vụ nuôi mới' }}</va-button>
+          <div v-if="occupyingBatch" id="pond-occupancy" class="pond-occupancy" role="status">
+            <va-icon name="water" aria-hidden="true" />
+            <div>
+              <strong>Ao đang có vụ {{ occupyingBatch.batch_code }}</strong>
+              <span>{{ STATUS_LABELS[occupyingBatch.status] }} · Thêm vụ sau khi vụ này thu cuối hoặc được hủy.</span>
+            </div>
+          </div>
+        </div>
       </template>
     </PageHeader>
 
@@ -322,12 +413,14 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
           </div>
 
           <dl class="row-facts">
-            <div><dt>Ngày thả giống</dt><dd>{{ displayDate(item.stocking_date) }}</dd></div>
+            <div><dt>{{ item.status === 'PREPARING' ? 'Ngày dự kiến thả giống' : 'Ngày thả giống' }}</dt><dd>{{ displayDate(item.stocking_date) }}</dd></div>
             <div><dt>Số lượng giống</dt><dd>{{ item.seed_quantity.toLocaleString('vi-VN') }}</dd></div>
             <div><dt>Dự kiến thu hoạch</dt><dd>{{ displayDate(item.expected_harvest_date) }}</dd></div>
           </dl>
 
           <div class="row-actions">
+            <va-button v-if="canEditBatch && item.status === 'PREPARING'" size="small" icon="play_arrow"
+              :disabled="saving" @click="openStart(item)">Bắt đầu nuôi</va-button>
             <va-button size="small" preset="secondary" icon="edit_document"
               :to="{ name: 'farming-logs', params: { farmId, pondId, batchId: item.id } }">Nhật ký</va-button>
             <va-button size="small" preset="secondary" icon="agriculture" @click="harvestBatchId = item.id">Thu hoạch &amp; Lô</va-button>
@@ -343,6 +436,7 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
                 <button v-if="canRemoveBatch" type="button" class="menu-danger" :disabled="saving" @click="chooseAction($event, () => remove(item))">Xóa vụ nuôi</button>
               </div>
             </details>
+            <small v-if="item.status === 'PREPARING'" class="row-hint">{{ startRecordingHint(canEditBatch) }}</small>
           </div>
         </li>
       </ul>
@@ -366,8 +460,8 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
 
             <div class="stats-grid">
               <div class="stat-item">
-                <span class="stat-label">Ngày thả</span>
-                <span class="stat-value">{{ dateOnly(item.stocking_date) }}</span>
+                <span class="stat-label">{{ item.status === 'PREPARING' ? 'Ngày dự kiến thả giống' : 'Ngày thả giống' }}</span>
+                <span class="stat-value">{{ displayDate(item.stocking_date) }}</span>
               </div>
               <div class="stat-item">
                 <span class="stat-label">Số lượng giống</span>
@@ -377,7 +471,7 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
                 <span class="stat-label">Dự kiến thu hoạch</span>
                 <span class="stat-value highlight">
                   <va-icon name="event" size="small" class="mr-1 text-info" />
-                  {{ dateOnly(item.expected_harvest_date) || 'Chưa cập nhật' }}
+                  {{ displayDate(item.expected_harvest_date) }}
                 </span>
               </div>
             </div>
@@ -385,6 +479,8 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
 
           <!-- Footer Actions -->
           <div class="card-actions batch-actions">
+            <va-button v-if="canEditBatch && item.status === 'PREPARING'" icon="play_arrow"
+              :disabled="saving" @click="openStart(item)">Bắt đầu nuôi</va-button>
             <va-button preset="primary" icon="edit_document" class="flex-1"
               @click="router.push({ name: 'farming-logs', params: { farmId, pondId, batchId: item.id } })">
               Nhật ký
@@ -395,6 +491,7 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
               <va-button preset="plain" size="small" icon="history" color="secondary" @click="openHistory(item)">Lịch sử</va-button>
               <va-button v-if="canRemoveBatch" preset="plain" size="small" icon="delete" color="danger" aria-label="Xóa vụ nuôi" @click="remove(item)" />
             </div>
+            <small v-if="item.status === 'PREPARING'" class="row-hint">{{ startRecordingHint(canEditBatch) }}</small>
           </div>
         </va-card>
       </div>
@@ -407,21 +504,25 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
       :badge-color="statusColors[detailBatch.status] ?? 'primary'"
       @close="detailId = ''"
       @edit="openEdit(detailBatch); detailId = ''"
+      @start="openStart(detailBatch); detailId = ''"
       @harvest="harvestBatchId = detailBatch.id; detailId = ''" />
 
     <HarvestModal v-if="harvestBatch" :key="harvestBatch.id" :batch="harvestBatch" :farm-id="farmId" :pond-id="pondId"
       :permissions="permissions" :initial-section="route.query.view === 'lots' ? 'lots' : 'harvest'" @close="closeHarvest" @updated="updateHarvestBatch" />
 
     <!-- Modal Form -->
-    <va-modal title="batch-form-title" :model-value="showForm" @update:model-value="(open: boolean) => { if (!open) close() }" :mobile-fullscreen="farmer" :before-close="formDismiss" close-button aria-close-label="Đóng biểu mẫu" :no-dismiss="saving" hide-default-actions overlay-opacity="0.5">
+    <va-modal title="batch-form-title" :model-value="showForm" @update:model-value="(open: boolean) => { if (!open) close() }"
+      :size="starting ? 'small' : undefined" :mobile-fullscreen="farmer && !starting" :before-close="formDismiss"
+      close-button aria-close-label="Đóng biểu mẫu" :no-dismiss="saving" hide-default-actions overlay-opacity="0.5">
       <template #header>
-        <h2 id="batch-form-title" class="modal-title">{{ editingId ? 'Đính chính vụ nuôi' : 'Tạo vụ nuôi mới' }}</h2>
+        <h2 id="batch-form-title" class="modal-title">{{ starting ? 'Bắt đầu nuôi' : editingId ? 'Đính chính vụ nuôi' : 'Tạo vụ nuôi mới' }}</h2>
       </template>
 
       <form @submit.prevent="submit" class="modern-form">
-        <div v-if="editingBatch" class="generated-code col-span-2"><span>Mã vụ nuôi</span><strong>{{ editingBatch.batch_code }}</strong><small>Mã vụ được hệ thống tạo tự động và không thể sửa.</small></div>
+        <div v-if="editingBatch" class="generated-code col-span-2"><span>Mã vụ nuôi</span><strong>{{ editingBatch.batch_code }}</strong><small v-if="starting">Ngày dự kiến thả giống {{ displayDate(editingBatch.stocking_date) }}</small><small v-else>Mã vụ được hệ thống tạo tự động và không thể sửa.</small></div>
         <p v-else class="generated-code-hint col-span-2">Mã vụ nuôi sẽ được tạo tự động khi lưu.</p>
 
+        <template v-if="!starting">
         <h3 class="form-section-heading">Con giống và kế hoạch nuôi</h3>
         <va-select v-model="form.species" :options="speciesOptions" value-by="value" text-by="label" label="Loài nuôi *"
           class="col-span-1" />
@@ -431,16 +532,31 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
         <va-input v-model="form.seedQuantity" type="number" label="Số lượng con giống *" min="1" step="1"
           class="col-span-1" />
 
-        <va-input v-model="form.stockingDate" type="date" label="Ngày thả giống *" class="col-span-1" />
-
-        <va-input v-model="form.expectedHarvestDate" type="date" label="Ngày dự kiến thu hoạch" class="col-span-1" />
-
-        <va-select v-if="editingId" v-model="form.status" :options="correctionStatusOptions" value-by="value" text-by="label"
+        <va-select v-model="form.status" :options="editingId ? correctionStatusOptions : createStatusOptions" value-by="value" text-by="label"
           label="Trạng thái" class="col-span-2" />
+        <p v-if="editingBatch?.status === 'PREPARING'" class="row-hint col-span-2">{{ startRecordingHint(canEditBatch) }}</p>
+        </template>
+        <p v-else class="row-hint col-span-2">Xác nhận ngày đã thả giống để chuyển vụ sang Đang nuôi và mở ghi nhật ký, thu hoạch.</p>
+        <VietnamDateField v-model="form.stockingDate" required :min="stockingMin" :max="stockingMax" :error="stockingError"
+          :label="starting ? 'Ngày thả giống thực tế *' : form.status === 'PREPARING' ? 'Ngày dự kiến thả giống *' : 'Ngày thả giống *'" class="col-span-1" />
+
+        <VietnamDateField v-model="form.expectedHarvestDate" label="Ngày dự kiến thu hoạch" class="col-span-1"
+          :min="expectedMin" :max="expectedMax" :allowed-days="day => !form.stockingDate || !overlaps(form.stockingDate, day)"
+          :error="expectedError" />
+
+        <template v-if="!starting">
+        <template v-if="needsEmptyConfirmation">
+          <VietnamDateField v-model="cancellation.cancelledEndDate" label="Ngày ao trống *" required
+            :min="form.stockingDate" :max="today" :error="cancellationError" class="col-span-1" />
+          <va-checkbox v-model="cancellation.pondEmptyConfirmed" label="Xác nhận ao đã trống" class="col-span-1" />
+        </template>
+        <p v-if="editingBatch?.cancelled_end_date" class="col-span-2">
+          Ngày ao trống {{ displayDate(editingBatch.cancelled_end_date) }}
+        </p>
         <div v-if="editingId" class="harvest-section col-span-2">
           <p v-if="checkingHarvest" role="status">Đang kiểm tra các đợt thu hoạch…</p>
           <p v-else-if="!correctionLots" role="status">Chưa kiểm tra được các đợt thu hoạch. Trạng thái vụ được giữ nguyên.</p>
-          <p>Để ghi ngày và sản lượng thực tế, dùng Thu hoạch &amp; Lô.</p>
+          <p v-if="editingBatch?.status !== 'PREPARING'">Để ghi ngày và sản lượng thực tế, dùng Thu hoạch &amp; Lô.</p>
           <va-button type="button" preset="secondary" :disabled="saving" @click="openHarvestFromCorrection">Mở Thu hoạch &amp; Lô</va-button>
         </div>
 
@@ -448,7 +564,7 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
           <div class="harvest-section col-span-2">
             <h3 class="section-title">Thông tin thu hoạch thực tế</h3>
             <div class="harvest-grid">
-              <va-input v-model="form.actualHarvestDate" type="date" label="Ngày kết thúc thu hoạch" readonly />
+              <VietnamDateField v-model="form.actualHarvestDate" label="Ngày kết thúc thu hoạch" readonly />
               <DecimalField v-model="form.yieldQuantity" label="Sản lượng thu hoạch (kg)" readonly />
             </div>
           </div>
@@ -459,17 +575,16 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
 
         <va-textarea v-if="editingId" v-model="correctionReason" label="Lý do đính chính *"
           placeholder="Ví dụ: Nhập sai số lượng con giống" minlength="3" maxlength="1000" class="col-span-2" />
+        </template>
 
-        <va-alert v-if="formError" color="danger" outline size="small" class="col-span-2 mt-2" role="alert">
-          {{ formError }}
-        </va-alert>
+        <p v-if="formError" class="form-feedback col-span-2" role="alert"><va-icon name="info" size="small" aria-hidden="true" /> {{ formError }}</p>
 
         <div class="form-actions col-span-2">
           <va-button preset="secondary" type="button" color="secondary" :disabled="saving" @click="formDismiss(close)">
             Hủy
           </va-button>
           <va-button type="submit" :loading="saving" :disabled="saving" color="primary">
-            {{ editingId ? 'Đính chính và ghi blockchain' : 'Tạo và ghi blockchain' }}
+            {{ starting ? 'Xác nhận bắt đầu nuôi' : editingId ? 'Đính chính và ghi blockchain' : 'Tạo và ghi blockchain' }}
           </va-button>
         </div>
       </form>
@@ -491,6 +606,23 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
 </template>
 
 <style scoped>
+.create-controls { display: grid; justify-items: end; gap: var(--app-space-2); min-width: 0; }
+.pond-occupancy {
+  display: flex; align-items: flex-start; gap: var(--app-space-2); max-width: 390px;
+  padding: var(--app-space-2) var(--app-space-3); color: var(--app-primary-dark);
+  background: var(--app-primary-soft); border-radius: var(--app-radius); overflow-wrap: anywhere;
+}
+.pond-occupancy strong, .pond-occupancy span { display: block; }
+.pond-occupancy span, .row-hint { color: var(--app-muted); font-size: .875rem; line-height: 1.45; }
+.row-hint { flex-basis: 100%; }
+.form-feedback {
+  display: flex; align-items: baseline; gap: var(--app-space-2); margin: 0;
+  padding: var(--app-space-2) var(--app-space-3); border-radius: var(--app-radius);
+  background: var(--app-warning-soft); color: var(--app-warning);
+}
+@media (max-width: 640px) {
+  .create-controls { justify-items: start; }
+}
 .batch-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
 .batch-summary > div { display: grid; gap: 6px; min-width: 0; padding: 14px 16px; border: 1px solid var(--app-line); border-radius: var(--app-radius); background: var(--app-surface); }
 .batch-summary span { color: var(--app-muted); font-size: .82rem; }.batch-summary strong { color: var(--app-ink); font-size: 1.25rem; }

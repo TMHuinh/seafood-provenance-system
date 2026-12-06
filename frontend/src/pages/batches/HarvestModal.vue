@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { recordingStatuses, startRecordingHint } from './batch-lifecycle'
+import VietnamDateField from '../../components/VietnamDateField.vue'
+import { formatVietnamDate as harvestDay, vietnamDay } from '../../utils/vietnam-date'
 import { notify } from '../../components/feedback'
 import { draftDismiss } from '../../components/overlay-dismiss'
 import { useFeedbackDialog } from '../../components/feedback'
@@ -6,7 +9,7 @@ import DecimalField from '../../components/DecimalField.vue'
 import EmptyState from '../../components/EmptyState.vue'
 import { computed, onMounted, onUnmounted, reactive, ref, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { VaModal, VaButton, VaInput, VaTextarea, VaSelect, VaAlert, VaInnerLoading, VaCard, VaCardContent, VaBadge } from 'vuestic-ui'
+import { VaModal, VaButton, VaTextarea, VaSelect, VaAlert, VaInnerLoading, VaCard, VaCardContent, VaBadge } from 'vuestic-ui'
 import { api, ApiError } from '../../api/client'
 import { useAuthStore } from '../../stores/auth.store'
 import LotTransportPanel from './LotTransportPanel.vue'
@@ -26,14 +29,16 @@ const canCreate = computed(() => props.permissions.includes('HARVEST_CREATE'))
 const canEdit = computed(() => props.permissions.includes('HARVEST_EDIT'))
 const canConfirm = computed(() => props.permissions.includes('HARVEST_CONFIRM'))
 const canCreateTransport = ref(false)
-const harvestable = computed(() => ['GROWING', 'READY_FOR_HARVEST'].includes(props.batch.status))
+const harvestable = computed(() => recordingStatuses.has(props.batch.status))
+const harvestLockedHint = computed(() => props.batch.status === 'PREPARING'
+  ? startRecordingHint(props.permissions.includes('BATCH_EDIT')) : 'Vụ đã kết thúc. Bạn vẫn có thể xem các đợt thu hoạch và lô đã lưu.')
 const section = ref<'harvest' | 'lots'>(props.initialSection ?? 'harvest')
 const loading = ref(false); const saving = ref(false); const error = ref('')
 const savedLot = ref<HarvestLot | null>(null)
 const editingDraft = ref<HarvestDraft | null>(null)
 const confirmTarget = ref<HarvestDraft | null>(null)
 const conflict = ref(false); const currentDraft = ref<HarvestDraft | null>(null)
-const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+const today = vietnamDay()
 const form = reactive({ harvestDate: today, quantity: '' as string | number, isFinal: false, note: '' })
 const requestId = ref(crypto.randomUUID())
 const transportLot = ref<HarvestLot | null>(null)
@@ -67,7 +72,6 @@ function beforeClose(close: () => void) { if (farmer.value && transportLot.value
 const options = [{ value: false, label: 'Thu hoạch một phần, tiếp tục nuôi' }, { value: true, label: 'Kết thúc thu hoạch vụ này' }]
 const base = `/farms/${props.farmId}/ponds/${props.pondId}/batches/${props.batch.id}/harvests`
 const labels: Record<string, string> = { SUCCESS: 'Đã ghi blockchain', PENDING: 'Chưa gửi blockchain', FAILED: 'Ghi blockchain thất bại', UNKNOWN: 'Chưa xác định kết quả' }
-const harvestDay = (value: string) => new Intl.DateTimeFormat('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date(value))
 async function load() {
   loading.value = true; error.value = ''; canCreateTransport.value = false
   try {
@@ -157,6 +161,7 @@ async function submit(immediate: boolean) {
   finally { saving.value = false }
 }
 async function requestHarvestConfirmation(draft: HarvestDraft) {
+  if (!canConfirm.value || !harvestable.value || saving.value || loading.value || editingDraft.value) return
   if (!farmer.value) {
     await askConfirmation({
       title: 'Xác nhận thu hoạch?',
@@ -232,7 +237,7 @@ onMounted(load)
     </div>
     <form v-if="harvestable && (editingDraft ? canEdit : canCreate)" class="harvest-form" @submit.prevent="submit(false)">
       <h3 class="form-section-heading">{{ editingDraft ? 'Chỉnh sửa bản nháp' : 'Ghi nhận lần thu hoạch' }}</h3>
-      <va-input v-model="form.harvestDate" type="date" label="Ngày thu hoạch *" :min="batch.stocking_date.slice(0, 10)" :max="today" :disabled="saving" />
+      <VietnamDateField v-model="form.harvestDate" required label="Ngày thu hoạch *" :min="vietnamDay(batch.stocking_date)" :max="today" :disabled="saving" />
       <DecimalField v-model="form.quantity" label="Khối lượng (kg) *" :disabled="saving" />
       <va-select v-model="form.isFinal" :options="options" value-by="value" text-by="label" label="Loại thu hoạch" :disabled="saving" />
       <va-textarea v-model="form.note" label="Ghi chú" maxlength="5000" class="wide" :disabled="saving" />
@@ -242,7 +247,10 @@ onMounted(load)
         <va-button v-else-if="canConfirm" type="button" preset="secondary" :disabled="saving || loading || conflict" @click="submit(true)">Lưu thu hoạch và tạo lô</va-button>
       </div>
     </form>
-    <p v-else-if="!harvestable">Vụ hiện không thể ghi thêm thu hoạch.</p>
+    <p v-else-if="!harvestable" class="harvest-hint" role="status">
+      <va-icon name="info" size="small" aria-hidden="true" /> {{ harvestLockedHint }}
+    </p>
+    <p v-else-if="!canCreate && !editingDraft" class="harvest-hint">Người có quyền ghi thu hoạch có thể tạo bản nháp mới.</p>
     <template v-if="drafts.length">
       <h3 class="harvest-section-title">Thu hoạch chờ xác nhận</h3>
       <ul class="harvest-history">
@@ -255,7 +263,10 @@ onMounted(load)
           </div>
           <div v-if="harvestable" class="draft-actions">
             <va-button v-if="canEdit" size="small" preset="secondary" :disabled="saving || loading" @click="editHarvestDraft(draft)">Chỉnh sửa</va-button>
-            <va-button v-if="canConfirm" size="small" :disabled="saving || loading || Boolean(editingDraft)" @click="requestHarvestConfirmation(draft)">Xác nhận và tạo lô</va-button>
+            <va-button v-if="canConfirm" size="small" :disabled="saving || loading || Boolean(editingDraft)"
+              :aria-describedby="editingDraft ? `harvest-edit-hint-${draft.id}` : undefined"
+              @click="requestHarvestConfirmation(draft)">Xác nhận và tạo lô</va-button>
+            <small v-if="canConfirm && editingDraft" :id="`harvest-edit-hint-${draft.id}`" class="harvest-hint">Lưu hoặc hủy chỉnh sửa trước khi xác nhận.</small>
           </div>
         </li>
       </ul>
@@ -327,6 +338,7 @@ onMounted(load)
 </template>
 
 <style scoped>
+.harvest-hint { color: var(--app-muted); font-size: .875rem; line-height: 1.45; }
 .confirmation-panel { padding: 16px; margin: 16px 0; border: 1px solid var(--app-line); border-radius: var(--app-radius); background: var(--app-surface); }
 .selected-lot, .selected-draft { outline: 2px solid var(--app-primary); outline-offset: 3px; }
 .harvest-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }

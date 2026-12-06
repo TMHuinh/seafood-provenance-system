@@ -107,6 +107,8 @@ export interface BatchInput {
 export interface BatchCorrectionInput extends Partial<BatchInput> {
   correctionReason: string
   expectedVersion: number
+  pondEmptyConfirmed?: boolean
+  cancelledEndDate?: string
 }
 export interface BatchVersion {
   id: string
@@ -135,6 +137,7 @@ export interface BatchItem {
   stocking_date: string
   expected_harvest_date: string | null
   actual_harvest_date: string | null
+  cancelled_end_date?: string | null
   yield_quantity: number | null
   status: BatchStatusCode
   note: string | null

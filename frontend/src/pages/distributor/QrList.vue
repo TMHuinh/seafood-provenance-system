@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vietnamDay as localDay } from '../../utils/vietnam-date'
 import { computed } from 'vue'
 import { VaButton } from 'vuestic-ui'
 import PageHeader from '../../components/PageHeader.vue'
@@ -18,18 +19,17 @@ const icons: Record<string, string> = { ACTIVE: 'visibility', EXPIRING: 'schedul
 const colors = ['var(--app-primary-dark)', '#e1a02c', '#cf5555', '#397b9b', '#748499']
 const now = useClock()
 const alerts = useDistributorData<{ expiring: Pick<DistributorQr, 'trace_code' | 'lot_code' | 'public_expires_at'>[] }>(() => 'overview?days=7')
-const localDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' })
-const startDay = computed(() => localDay.format(now.value - 29 * 86_400_000))
-const endDay = computed(() => localDay.format(now.value))
+const startDay = computed(() => localDay(now.value - 29 * 86_400_000))
+const endDay = computed(() => localDay(now.value))
 const issuance = useDistributorData<Collection<DistributorQr>>(() => `qr?from=${startDay.value}&to=${endDay.value}`)
 const issuanceSeries = computed(() => {
   const response = issuance.data.value
   if (!response?.total || response.items.length !== response.total) return []
   return Array.from({ length: 5 }, (_, index) => {
-    const from = localDay.format(now.value - (29 - index * 6) * 86_400_000)
-    const to = localDay.format(now.value - (24 - index * 6) * 86_400_000)
+    const from = localDay(now.value - (29 - index * 6) * 86_400_000)
+    const to = localDay(now.value - (24 - index * 6) * 86_400_000)
     const count = response.items.filter(qr => {
-      const day = localDay.format(new Date(qr.created_at))
+      const day = localDay(qr.created_at)
       return day >= from && day <= to
     }).length
     return { from, to, count }
@@ -136,7 +136,7 @@ function refresh() { void load(); void alerts.load(); void issuance.load() }
               <li v-for="item in issuanceSeries" :key="item.from" :title="`${date(item.from)} – ${date(item.to)} · ${kg.format(item.count)} mã`">
                 <strong>{{ kg.format(item.count) }}</strong>
                 <div class="issuance-track" aria-hidden="true"><i :style="{ height: `${item.count * 100 / maxIssued}%` }"></i></div>
-                <small>{{ date(item.from).split('/').slice(0, 2).join('/') }}</small>
+                <small>{{ date(item.from) }}</small>
               </li>
             </ul>
             <RouterLink v-else class="dist-link" :to="{ query: { from: startDay, to: endDay } }">Xem các mã phát hành trong kỳ →</RouterLink>

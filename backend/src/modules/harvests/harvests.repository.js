@@ -1,10 +1,12 @@
 const { randomUUID } = require('node:crypto')
 const { productionScope, lockPondAction, scopeMissing } = require('../ponds/pond-access')
+const { assertConfirmedLogPeriod } = require('../batches/batch-period')
 
 const invalid = () => Object.assign(new Error('Dữ liệu thu hoạch không hợp lệ'), { code: '22023' })
 const conflict = () => Object.assign(new Error('Dữ liệu thu hoạch đã thay đổi'), { code: 'PT409' })
 
 function validateHarvest(batch, input) {
+  if (batch.status === 'PREPARING') throw Object.assign(new Error('Bắt đầu nuôi trước khi ghi thu hoạch'), { status: 409 })
   if (!['GROWING', 'READY_FOR_HARVEST'].includes(batch.status)) throw conflict()
   const quantity = Number(input.quantity)
   if (!input.date || input.date < batch.stocking_day || input.date > batch.current_day ||
@@ -51,8 +53,13 @@ async function commitHarvest(tx, scope, batch, creator, requestId, input) {
     return { batch: state.state, harvest: replay.harvest, lot: replay.lot, replayed: true }
   }
   validateHarvest(batch, input)
-  if (input.final && await one(tx, `SELECT 1 FROM public.harvests WHERE batch_id=$1
-    AND (harvest_date AT TIME ZONE 'Asia/Ho_Chi_Minh')::date > $2 LIMIT 1`, [batch.id, input.date])) throw invalid()
+  if (await one(tx, `SELECT 1 FROM public.harvests WHERE batch_id=$1
+    AND (is_final OR ($3 AND (harvest_date AT TIME ZONE 'Asia/Ho_Chi_Minh')::date > $2::date))
+    LIMIT 1`, [batch.id, input.date, input.final])) throw invalid()
+  if (input.final) {
+    await assertConfirmedLogPeriod(tx, batch.id, { start: batch.stocking_day, end: input.date },
+      'Ngày thu cuối phải từ ngày nhật ký đã xác nhận gần nhất trở đi')
+  }
 
   const { harvest } = await one(tx, `INSERT INTO public.harvests AS harvest (batch_id,harvest_date,quantity,created_by,note,is_final)
     SELECT id, GREATEST(stocking_date, $2::date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh'), $3, $4, $5, $6
@@ -61,7 +68,7 @@ async function commitHarvest(tx, scope, batch, creator, requestId, input) {
   const { lot } = await one(tx, `INSERT INTO public.harvest_lots AS lot
     (id,lot_code,batch_id,harvest_id,request_id,quantity,provenance,blockchain_event_id)
     SELECT $1,$2,batch.id,harvest.id,$3,harvest.quantity, jsonb_build_object(
-      'lotId',$1::uuid,'lotCode',$2::text,'batch',to_jsonb(batch),'harvest',to_jsonb(harvest),
+      'lotId',$1::uuid,'lotCode',$2::text,'batch',to_jsonb(batch) - ARRAY['cancelled_end_date','cancelled_before_stocking'],'harvest',to_jsonb(harvest),
       'farm',jsonb_build_object('id',farm.id,'name',farm.farm_name,'address',farm.address,
         'organizationId',farm.organization_id,'ownerId',farm.owner_id),
       'pond',jsonb_build_object('id',pond.id,'code',pond.pond_code,'name',pond.pond_name)), $4
@@ -78,7 +85,8 @@ async function commitHarvest(tx, scope, batch, creator, requestId, input) {
     current_version=batch.current_version+1, updated_at=statement_timestamp()
     WHERE batch.id=$1 RETURNING to_jsonb(batch) AS result`, [batch.id, input.final, harvest.id])
   await tx.query(`INSERT INTO public.batch_versions (batch_id,version_number,snapshot,correction_reason,corrected_by,blockchain_event_id)
-    SELECT id,current_version,to_jsonb(batch),$2,$3,$4 FROM public.batches batch WHERE id=$1`,
+    SELECT id,current_version,to_jsonb(batch) - ARRAY['cancelled_end_date','cancelled_before_stocking'],$2,$3,$4
+    FROM public.batches batch WHERE id=$1`,
   [batch.id, 'Ghi nhận thu hoạch ' + lotCode, scope.actor, eventId])
   await audit(tx, scope.actor, 'HARVEST', harvest.id, 'CONFIRM', null, harvest)
   return { batch: result, harvest, lot, replayed: false }

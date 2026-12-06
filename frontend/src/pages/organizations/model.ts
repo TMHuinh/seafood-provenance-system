@@ -1,3 +1,4 @@
+import { formatVietnamDate } from '../../utils/vietnam-date'
 export type OrganizationRole = 'OWNER' | 'EMPLOYEE'
 
 export const permissionLabels = {
@@ -85,15 +86,7 @@ export const organizationsPath = (org: string) => '/organizations/' + encodeURIC
 export const errorText = (cause: unknown) =>
   cause instanceof Error ? cause.message : 'Không thể tải dữ liệu. Vui lòng thử lại.'
 
-const dateFormat = new Intl.DateTimeFormat('vi-VN', {
-  dateStyle: 'medium',
-  timeStyle: 'short',
-  timeZone: 'Asia/Ho_Chi_Minh',
-})
-
-export function date(value?: string | null) {
-  return value ? dateFormat.format(new Date(value)) : '—'
-}
+export function date(value?: string | null) { return formatVietnamDate(value, true) }
 
 export function initials(name: string) {
   return name.trim().split(/\s+/).slice(-2).map(word => word[0]).join('').toUpperCase()

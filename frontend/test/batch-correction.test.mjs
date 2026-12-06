@@ -5,6 +5,7 @@ import { compileScript, parse } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import { createRenderer, reactive } from 'vue'
 import { activeDialog, cancelDialog, submitDialog, toasts } from '../src/components/feedback.ts'
+import { shiftDay, vietnamDay } from '../src/utils/vietnam-date.ts'
 
 const moduleUrl = code => `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`
 const transpile = code => ts.transpileModule(code, { compilerOptions: {
@@ -13,37 +14,46 @@ const transpile = code => ts.transpileModule(code, { compilerOptions: {
 const typesUrl = moduleUrl(transpile(await readFile(new URL('../src/types/index.ts', import.meta.url), 'utf8')))
 const stub = moduleUrl('export default { render() {} }')
 const collection = moduleUrl('export default { setup(_, { slots }) { return () => slots.default?.() } }')
+const pageHeader = moduleUrl('export default { inheritAttrs: false, setup(_, { slots }) { return () => slots.actions?.() } }')
 const harvestModal = moduleUrl(`import { h } from '${import.meta.resolve('vue')}';
   export default { props: ['batch'], render() { return h('section', { 'data-harvest-batch': this.batch.id }) } }`)
 const wrappers = moduleUrl(`
   import { h } from '${import.meta.resolve('vue')}'
   const wrap = type => ({ setup(_, { attrs, slots }) { return () => h(type, attrs, slots.default?.()) } })
   export const VaButton = wrap('button'), VaInput = wrap('input'), VaSelect = wrap('select'),
+    VaDateInput = wrap('date-picker'), VaTimeInput = wrap('time-picker'),
     VaAlert = wrap('aside'), VaTextarea = wrap('textarea'), VaCard = wrap('article'),
-    VaBadge = wrap('span'), VaIcon = wrap('span'), VaInnerLoading = wrap('section'), VaCardContent = wrap('div')
+    VaBadge = wrap('span'), VaCheckbox = wrap('input'), VaIcon = wrap('span'), VaInnerLoading = wrap('section'), VaCardContent = wrap('div')
   export const VaModal = { props: ['modelValue'], setup(props, { slots }) {
     return () => props.modelValue && h('dialog', [slots.header?.(), slots.default?.()])
   } }
 `)
 const data = moduleUrl(`
   export { toRefs as storeToRefs } from '${import.meta.resolve('vue')}'
-  export const useRoute = () => ({ params: { farmId: 'farm', pondId: 'pond' }, query: {} })
+  export const useRoute = () => ({ params: { farmId: 'farm', pondId: 'pond', batchId: 'batch' }, query: {} })
   export const useRouter = () => ({})
   export const useAuthStore = () => ({ user: { role: 'FARMER' } })
   export const usePondBatchesStore = () => globalThis.batchCorrectionFixture.store
+  export const useFarmingLogsStore = () => globalThis.batchCorrectionFixture.logStore
   export const usePondsStore = () => ({ scope: 'farm', items: [
     { id: 'pond', permissions: globalThis.batchCorrectionFixture.permissions ?? ['BATCH_EDIT', 'HARVEST_CREATE'] },
   ], load: async () => {} })
   export const api = { get: (...args) => globalThis.batchCorrectionFixture.readHarvests(...args) }
+  export class ApiError extends Error { constructor(message, status) { super(message); this.status = status } }
   export const draftDismiss = () => ({ dismiss: close => close() })
+  export const dismissOnBackdrop = () => {}
 `)
 const source = await readFile(new URL('../src/pages/batches/PondBatchesPage.vue', import.meta.url), 'utf8')
 const compiled = compileScript(parse(source).descriptor, { id: 'batch-correction', inlineTemplate: true })
 const js = transpile(compiled.content).replace(/from (['"])([^'"]+)\1/g, (_, _quote, specifier) => {
   const resolved = specifier === './HarvestModal.vue' ? harvestModal
+    : specifier.endsWith('/VietnamDateField.vue') ? moduleUrl(`import {h} from '${import.meta.resolve('vue')}'; export default {setup(_, {attrs}) { return () => h('input', attrs) }}`)
     : specifier.endsWith('/CollectionToolbar.vue') ? collection
+    : specifier.endsWith('/PageHeader.vue') ? pageHeader
     : specifier.endsWith('.vue') ? stub
     : specifier === '../../types' ? typesUrl
+    : specifier === '../../utils/vietnam-date' ? new URL('../src/utils/vietnam-date.ts', import.meta.url).href
+    : specifier === './batch-lifecycle' ? new URL('../src/pages/batches/batch-lifecycle.ts', import.meta.url).href
     : specifier === '../../components/feedback' ? new URL('../src/components/feedback.ts', import.meta.url).href
     : specifier === 'vuestic-ui' ? wrappers
     : specifier.startsWith('.') || ['vue-router', 'pinia'].includes(specifier) ? data
@@ -72,29 +82,54 @@ const nodes = el => [el, ...el.children.flatMap(nodes)]
 const content = el => el.text + el.children.map(content).join('')
 const settle = () => new Promise(resolve => setImmediate(resolve))
 
+test('Vietnam date field preserves ISO and blocks calendar selections outside its bounds', async () => {
+  const source = await readFile(new URL('../src/components/VietnamDateField.vue', import.meta.url), 'utf8')
+  const compiled = compileScript(parse(source).descriptor, { id: 'vn-date-field', inlineTemplate: true })
+  const component = (await import(moduleUrl(transpile(compiled.content)
+    .replace(/from ['"]vue['"]/g, `from '${import.meta.resolve('vue')}'`)
+    .replace('vuestic-ui', wrappers)
+    .replace('../utils/vietnam-date', new URL('../src/utils/vietnam-date.ts', import.meta.url).href)))).default
+  const root = node('root')
+  const changes = []
+  const app = renderer.createApp(component, {
+    modelValue: '2026-12-06T05:04', datetime: true, min: '2026-12-05', max: '2026-12-06',
+    'onUpdate:modelValue': value => changes.push(value),
+  })
+  try {
+    app.mount(root)
+    const picker = nodes(root).find(el => el.type === 'date-picker')
+    const clock = nodes(root).find(el => el.type === 'time-picker')
+    assert.equal(picker.props['format-date'](picker.props['model-value']), '06/12/2026')
+    assert.equal(clock.props.format(clock.props['model-value']), '05:04')
+    picker.props['onUpdate:modelValue'](new Date(2026, 11, 7, 12))
+    picker.props['onUpdate:modelValue'](new Date(2026, 11, 5, 12))
+    assert.deepEqual(changes, ['2026-12-05T05:04'])
+  } finally { app.unmount() }
+})
+
 const finalDate = '2026-11-29T01:00:00+00:00'
 const finalLot = { batch_id: 'batch', quantity: 8,
   harvest: { batch_id: 'batch', is_final: true, harvest_date: finalDate, quantity: 8 },
 }
 
-async function withCorrection(status, readHarvests, verify) {
+async function withCorrection(status, readHarvests, verify, { action = 'Đính chính', update } = {}) {
   const root = node('root')
   const store = reactive({
     items: [{ id: 'batch', batch_code: 'VU-1', species: 'SHRIMP', seed_quantity: 10,
       stocking_date: '2026-10-01', status, current_version: 1,
       actual_harvest_date: status === 'HARVESTED' ? finalDate : null }],
     loading: false, saving: false, error: '', load: async () => {},
-    async update() {
+    update: update ?? (async () => {
       store.error = 'Dữ liệu thu hoạch đã thay đổi. Vui lòng tải lại.'
       throw new Error(store.error)
-    },
+    }),
   })
   globalThis.batchCorrectionFixture = { store, readHarvests }
   const app = renderer.createApp(Page)
   try {
     app.mount(root)
     await settle()
-    const edit = nodes(root).find(el => el.type === 'button' && content(el) === 'Đính chính')
+    const edit = nodes(root).find(el => el.type === 'button' && content(el) === action)
     edit.props.onClick({ currentTarget: { closest: () => null } })
     await settle()
     const dialog = nodes(root).find(el => el.type === 'dialog')
@@ -109,7 +144,7 @@ async function withCorrection(status, readHarvests, verify) {
 
 test('correction preserves operating choices and routes harvest through its own workflow', async () => {
   await withCorrection('GROWING', async () => ({ items: [] }), async ({ dialog, root, statuses }) => {
-    assert.deepEqual(statuses(), ['PREPARING', 'GROWING', 'READY_FOR_HARVEST', 'CANCELLED'])
+    assert.deepEqual(statuses(), ['GROWING', 'READY_FOR_HARVEST', 'CANCELLED'])
     assert.match(content(dialog), /Thu hoạch & Lô/)
     const reason = nodes(dialog).find(el => el.props.label === 'Lý do đính chính *')
     reason.props['onUpdate:modelValue']('Sửa thông tin')
@@ -123,6 +158,151 @@ test('correction preserves operating choices and routes harvest through its own 
     assert.ok(!nodes(root).some(el => el.type === 'dialog'))
   })
 })
+
+test('cancelled batches cannot reopen and stocked cancellation requires empty-pond fields', async () => {
+  await withCorrection('CANCELLED', async () => ({ items: [] }), ({ statuses }) => {
+    assert.deepEqual(statuses(), ['CANCELLED'])
+  })
+  await withCorrection('GROWING', async () => ({ items: [] }), async ({ dialog }) => {
+    const fields = () => nodes(dialog)
+    fields().find(el => el.props.label === 'Trạng thái').props['onUpdate:modelValue']('CANCELLED')
+    await settle()
+    assert.ok(fields().some(el => el.props.label === 'Xác nhận ao đã trống'))
+    await fields().find(el => el.type === 'form').props.onSubmit({ preventDefault() {} })
+    await settle()
+    assert.match(content(dialog), /Nhập ngày ao trống và xác nhận ao đã trống/)
+  })
+})
+
+test('create disables after a conflict refresh finds the occupying batch', async () => {
+  const { ApiError } = await import(data)
+  const root = node('root')
+  let loads = 0
+  const store = reactive({
+    items: [], loading: false, saving: false, error: '',
+    async load() {
+      if (++loads > 1) this.items = [{ id: 'occupying', batch_code: 'VU-2', status: 'PREPARING', species: 'SHRIMP',
+        seed_quantity: 20, stocking_date: '2026-10-01', expected_harvest_date: null }]
+    },
+    async create() {
+      this.error = 'Ao đang có vụ nuôi hoạt động'
+      throw new ApiError(this.error, 409)
+    },
+  })
+  globalThis.batchCorrectionFixture = { store, permissions: ['BATCH_CREATE'] }
+  const app = renderer.createApp(Page)
+  try {
+    app.mount(root)
+    await settle()
+    const add = () => nodes(root).find(el => el.type === 'button' && content(el) === 'Thêm vụ nuôi')
+    add().props.onClick()
+    await settle()
+    assert.deepEqual(nodes(root).find(el => el.props.label === 'Trạng thái').props.options.map(({ value }) => value), ['PREPARING', 'GROWING'])
+    nodes(root).find(el => el.props.label === 'Số lượng con giống *').props['onUpdate:modelValue'](20)
+    nodes(root).find(el => el.props.label === 'Ngày thả giống *').props['onUpdate:modelValue']('2026-10-01')
+    await settle()
+    await nodes(root).find(el => el.type === 'form').props.onSubmit({ preventDefault() {} })
+    await settle()
+    assert.equal(add().props.disabled, true)
+    assert.match(content(root), /Ao đang có vụ VU-2/)
+    assert.equal(loads, 2)
+    assert.ok(toasts.value.some(item => item.message === 'Ao đang có vụ nuôi hoạt động'))
+  } finally {
+    app.unmount()
+    toasts.value.forEach(toast => toast.dismiss())
+    delete globalThis.batchCorrectionFixture
+  }
+})
+
+test('preparing corrections reject new past dates and keep starting as a separate action', async () => {
+  await withCorrection('PREPARING', async () => ({ items: [] }), async ({ dialog, statuses }) => {
+    const field = label => nodes(dialog).find(el => el.props.label === label)
+    assert.deepEqual(statuses(), ['PREPARING', 'CANCELLED'])
+    assert.equal(field('Ngày dự kiến thả giống *').props.min, vietnamDay())
+    field('Ngày dự kiến thả giống *').props['onUpdate:modelValue']('2099-01-10')
+    field('Ngày dự kiến thu hoạch').props['onUpdate:modelValue']('2099-01-10')
+    await settle()
+    assert.equal(field('Ngày dự kiến thu hoạch').props.min, '2099-01-11')
+    assert.match(field('Ngày dự kiến thu hoạch').props.error, /phải sau ngày thả/)
+    assert.equal(field('Ngày dự kiến thả giống *').props.error, '')
+    field('Ngày dự kiến thả giống *').props['onUpdate:modelValue']('2000-01-01')
+    await settle()
+    assert.match(field('Ngày dự kiến thả giống *').props.error, /từ hôm nay/)
+  })
+})
+
+test('starting confirms an actual Vietnam day with the current batch version', async () => {
+  const today = vietnamDay()
+  const updates = []
+  try {
+    await withCorrection('PREPARING', async () => ({ items: [] }), async ({ dialog }) => {
+      const field = () => nodes(dialog).find(el => el.props.label === 'Ngày thả giống thực tế *')
+      assert.equal(field().props.max, today)
+      field().props['onUpdate:modelValue'](shiftDay(today, 1))
+      await settle()
+      assert.match(field().props.error, /sau hôm nay/)
+      await nodes(dialog).find(el => el.type === 'form').props.onSubmit({ preventDefault() {} })
+      assert.equal(updates.length, 0)
+      field().props['onUpdate:modelValue'](today)
+      await settle()
+      await nodes(dialog).find(el => el.type === 'form').props.onSubmit({ preventDefault() {} })
+      assert.deepEqual(updates.map(({ stockingDate, status, expectedVersion }) => ({ stockingDate, status, expectedVersion })),
+        [{ stockingDate: today, status: 'GROWING', expectedVersion: 1 }])
+    }, { action: 'Bắt đầu nuôi', async update(_farm, _pond, _id, payload) {
+      updates.push(payload)
+      return { blockchain: { status: 'SUCCESS' } }
+    } })
+  } finally { toasts.value.forEach(toast => toast.dismiss()) }
+})
+
+test('log warnings stay on the affected row and only block confirmation', async () => {
+  const source = await readFile(new URL('../src/pages/batches/FarmingLogsPage.vue', import.meta.url), 'utf8')
+  const compiled = compileScript(parse(source).descriptor, { id: 'log-recording', inlineTemplate: true })
+  const imports = {
+    vue: import.meta.resolve('vue'), 'vuestic-ui': wrappers, '../../types': typesUrl,
+    '../../utils/vietnam-date': new URL('../src/utils/vietnam-date.ts', import.meta.url).href,
+    './batch-lifecycle': new URL('../src/pages/batches/batch-lifecycle.ts', import.meta.url).href,
+    './farming-log-permissions': new URL('../src/pages/batches/farming-log-permissions.ts', import.meta.url).href,
+    './farming-log-details': moduleUrl('export const detailsRows = () => []'),
+    '../../components/feedback': new URL('../src/components/feedback.ts', import.meta.url).href,
+    '../../components/PageHeader.vue': pageHeader, '../../components/CollectionToolbar.vue': collection,
+  }
+  const component = (await import(moduleUrl(transpile(compiled.content).replace(
+    /from (['"])([^'"]+)\1/g, (_, _quote, path) => `from ${JSON.stringify(imports[path] ?? (path.endsWith('.vue') ? stub : data))}`,
+  )))).default
+  const batch = reactive({ id: 'batch', batch_code: 'VU-1', status: 'GROWING', species: 'SHRIMP' })
+  const draft = { id: 'draft', log_date: '2026-01-01T00:00:00Z', log_type: 'FEEDING', lifecycle_status: 'DRAFT' }
+  const logStore = reactive({
+    items: [], loading: false, saving: false, verifying: false, error: '',
+    async load() { this.items = [{ ...draft, validation_issue: 'Ngày nhật ký không hợp lệ' }, { ...draft, id: 'valid' }] },
+  })
+  globalThis.batchCorrectionFixture = {
+    store: reactive({ items: [batch], load: async () => {} }), logStore,
+    permissions: ['LOG_CREATE', 'LOG_CONFIRM', 'LOG_EDIT', 'MANAGE'],
+    readHarvests: async () => ({ farm: { farm_name: 'Trại' } }),
+  }
+  const root = node('root')
+  const app = renderer.createApp(component)
+  try {
+    app.mount(root)
+    await settle()
+    const rows = nodes(root).filter(el => el.type === 'tr' && el.props.role === 'row')
+    const first = label => nodes(rows[0]).find(el => el.type === 'button' && content(el) === label)
+    assert.match(content(rows[0]), /Ngày nhật ký không hợp lệ/)
+    assert.doesNotMatch(content(rows[1]), /Ngày nhật ký không hợp lệ/)
+    assert.equal(first('Xác nhận').props.disabled, true)
+    assert.equal(first('Chỉnh sửa').props.disabled, false)
+    batch.status = 'PREPARING'
+    await settle()
+    const create = nodes(root).find(el => el.type === 'button' && content(el) === 'Ghi nhật ký')
+    assert.equal(create.props.disabled, true)
+    assert.match(content(root), /Nhờ người phụ trách bắt đầu vụ/)
+  } finally {
+    app.unmount()
+    delete globalThis.batchCorrectionFixture
+  }
+})
+
 
 test('a partial harvest restricts correction to the two harvestable statuses', async () => {
   await withCorrection('GROWING', async () => ({ items: [

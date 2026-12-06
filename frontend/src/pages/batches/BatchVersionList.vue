@@ -1,10 +1,9 @@
 <script setup lang="ts">
+import { formatVietnamDate as dateOnly } from '../../utils/vietnam-date'
 import { VaBadge, VaCard, VaCardContent } from 'vuestic-ui'
 import { SPECIES_LABELS, STATUS_LABELS, type BatchVersion } from '../../types'
 
 defineProps<{ versions: BatchVersion[]; loading?: boolean }>()
-const day = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh' })
-const dateOnly = (value: string | null | undefined) => value ? day.format(new Date(value)) : '—'
 </script>
 
 <template>
@@ -21,7 +20,7 @@ const dateOnly = (value: string | null | undefined) => value ? day.format(new Da
                 <div><dt>Mã vụ / loài</dt><dd>{{ version.snapshot.batch_code }} / {{ SPECIES_LABELS[version.snapshot.species] }}</dd></div>
                 <div><dt>Nguồn giống</dt><dd>{{ version.snapshot.seed_source || '—' }}</dd></div>
                 <div><dt>Số lượng giống</dt><dd>{{ version.snapshot.seed_quantity.toLocaleString('vi-VN') }}</dd></div>
-                <div><dt>Ngày thả / dự kiến thu</dt><dd>{{ dateOnly(version.snapshot.stocking_date) }} / {{ dateOnly(version.snapshot.expected_harvest_date) || '—' }}</dd></div>
+                <div><dt>{{ version.snapshot.status === 'PREPARING' ? 'Ngày dự kiến thả giống' : 'Ngày thả giống' }} / dự kiến thu</dt><dd>{{ dateOnly(version.snapshot.stocking_date) }} / {{ dateOnly(version.snapshot.expected_harvest_date) || '—' }}</dd></div>
                 <div><dt>Ngày thu / sản lượng (kg)</dt><dd>{{ dateOnly(version.snapshot.actual_harvest_date) || '—' }} / {{ version.snapshot.yield_quantity ?? '—' }}</dd></div>
                 <div><dt>Trạng thái</dt><dd>{{ STATUS_LABELS[version.snapshot.status] }}</dd></div>
                 <div><dt>Ghi chú</dt><dd>{{ version.snapshot.note || '—' }}</dd></div>

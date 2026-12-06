@@ -19,6 +19,8 @@ const overlay = dataModule(ts.transpileModule(overlaySource, { compilerOptions: 
   .replace("from 'vue'", `from ${JSON.stringify(vueUrl)}`)
   .replace("from './feedback'", `from ${JSON.stringify(feedbackUrl)}`))
 const stubs = {
+  '../../utils/vietnam-date': new URL('../src/utils/vietnam-date.ts', import.meta.url).href,
+  '../../components/VietnamDateField.vue': dataModule(`import {h} from '${vueUrl}'; export default { setup(_, {attrs}) { return () => h('input',{...attrs,type:'date'}) }}`),
   './feedback': feedbackUrl,
   '../../types': typesModule,
   '../../components/overlay-dismiss': overlay,

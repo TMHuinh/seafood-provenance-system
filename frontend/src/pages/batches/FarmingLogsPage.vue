@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { notify } from '../../components/feedback'
 import { draftDismiss, dismissOnBackdrop } from '../../components/overlay-dismiss'
 import { detailsRows } from './farming-log-details'
 import { canEditFarmingLog } from './farming-log-permissions'
@@ -39,10 +40,9 @@ const canEditLog = (log: FarmingLog) => canEditFarmingLog(log.lifecycle_status, 
   isAuthor: log.created_by === auth.user?.id,
 })
 let contextVersion = 0; let historyVersion = 0; let verifyVersion = 0
-const showForm = ref(false); const formError = ref(''); const success = ref('')
+const showForm = ref(false); const formError = ref('')
 const formConflict = ref(false); const conflictReloading = ref(false); const reloadedLog = ref<FarmingLog | null>(null)
 const confirmTarget = ref<FarmingLog | null>(null)
-const confirmError = ref('')
 const imageUploading = ref(false); const imageError = ref('')
 const editingId = ref<string | null>(null)
 const editingMode = ref<'DRAFT' | 'CORRECTION'>('DRAFT'); const historyResult = ref<FarmingLogHistoryResponse | null>(null)
@@ -187,7 +187,7 @@ async function uploadImage(event: Event) {
     const result = await api.upload<{ success: boolean; imageUrl: string }>(`/farming-logs/batch/${batchId.value}/images`, payload)
     if (context === contextVersion) form.imageUrl = result.imageUrl
   } catch (error) {
-    if (context === contextVersion) imageError.value = error instanceof ApiError ? error.message : 'Không thể tải ảnh lên. Vui lòng thử lại.'
+    if (context === contextVersion) notify('error', error instanceof ApiError ? error.message : 'Không thể tải ảnh lên. Vui lòng thử lại.')
   } finally {
     if (context === contextVersion) imageUploading.value = false
   }
@@ -219,7 +219,10 @@ function openEdit(log: FarmingLog) {
   })
   showForm.value = true
 }
-const formDismiss = draftDismiss(() => form, () => saving.value || imageUploading.value || conflictReloading.value, showForm).dismiss
+const formDismiss = draftDismiss(() => form, () => saving.value || imageUploading.value || conflictReloading.value, {
+  opened: showForm,
+  context: () => [{ label: 'Biểu mẫu', value: editingMode.value === 'CORRECTION' ? 'Đính chính nhật ký' : 'Nhật ký nuôi' }],
+}).dismiss
 function close() { showForm.value = false; editingId.value = null; editingMode.value = 'DRAFT'; reset() }
 
 function buildDetails(): Record<string, unknown> {
@@ -245,7 +248,7 @@ async function submit() {
   const editing = items.value.find(item => item.id === editingId.value)
   if (editingId.value ? !editing || !canEditLog(editing) : !canCreateLog.value) return
   const version = contextVersion
-  formError.value = ''; success.value = ''
+  formError.value = ''
   if (!form.logDate) { formError.value = 'Vui lòng chọn thời gian ghi nhật ký'; return }
   const required = validate()
   if (required) { formError.value = required; return }
@@ -271,16 +274,19 @@ async function submit() {
       else await logStore.update(editingId.value, input)
       if (version !== contextVersion) return
       verifiedStatus.value = {}
-      success.value = editingMode.value === 'CORRECTION' ? 'Đã lưu phiên bản đính chính. Bằng chứng Blockchain được xử lý riêng và tự thử lại khi cần.' : 'Đã lưu thay đổi bản nháp'
+      notify('success', editingMode.value === 'CORRECTION' ? 'Đã lưu phiên bản đính chính. Bằng chứng Blockchain được xử lý riêng và tự thử lại khi cần.' : 'Đã lưu thay đổi bản nháp')
     } else {
       await logStore.create(input)
       if (version !== contextVersion) return
-      success.value = 'Đã lưu bản nháp'
+      notify('success', 'Đã lưu bản nháp')
     }
     close()
   } catch (cause) { if (version === contextVersion) {
-    formError.value = logStore.error
-    if (farmer.value && editingId.value && cause instanceof ApiError && cause.status === 409) formConflict.value = true
+    const message = logStore.error || 'Không lưu được nhật ký.'
+    if (farmer.value && editingId.value && cause instanceof ApiError && cause.status === 409) {
+      formError.value = message
+      formConflict.value = true
+    } else notify('error', message)
   } }
 }
 async function reloadLogForConflict() {
@@ -308,26 +314,23 @@ function requestLogConfirmation(log: FarmingLog) {
     void confirmLog(log)
     return
   }
-  confirmError.value = ''
   confirmTarget.value = log
 }
 
 async function confirmLog(log: FarmingLog) {
   if (!canConfirmLog.value || log.lifecycle_status !== 'DRAFT' || saving.value || loading.value) return
   const version = contextVersion
-  confirmError.value = ''
   try {
     await logStore.confirm(log.id)
     if (version === contextVersion) {
       confirmTarget.value = null
       verifiedStatus.value = {}
-      success.value = 'Đã xác nhận nhật ký. Bằng chứng Blockchain được xử lý riêng và tự thử lại khi cần.'
+      notify('success', 'Đã xác nhận nhật ký. Bằng chứng Blockchain được xử lý riêng và tự thử lại khi cần.')
     }
   }
   catch {
     if (version === contextVersion) {
-      if (confirmTarget.value) confirmError.value = logStore.error
-      else error.value = logStore.error
+      notify('error', logStore.error || 'Không xác nhận được nhật ký.')
     }
   }
 }
@@ -349,18 +352,18 @@ async function revokeLog() {
     if (version !== contextVersion) return
     verifiedStatus.value = {}
     showRevoke.value = false
-    success.value = 'Đã thu hồi nhật ký'
+    notify('success', 'Đã thu hồi nhật ký')
   } catch {
     if (version === contextVersion) {
       showRevoke.value = false
-      error.value = logStore.error
+      notify('error', logStore.error || 'Không thu hồi được nhật ký.')
     }
   }
 }
 async function showHistory(log: FarmingLog) {
   const context = contextVersion; const version = ++historyVersion
   try { const result = await logStore.history(log.id); if (context === contextVersion && version === historyVersion) historyResult.value = result }
-  catch { if (context === contextVersion && version === historyVersion) error.value = logStore.error }
+  catch { if (context === contextVersion && version === historyVersion) notify('error', logStore.error || 'Không tải được lịch sử nhật ký.') }
 }
 async function checkSync() {
   if (loading.value || !batchInfo.value) return
@@ -384,7 +387,7 @@ async function loadContext() {
   confirmTarget.value = null
   conflictReloading.value = false
   query.value = ''; filterStatus.value = ''; filterType.value = ''; fromDate.value = ''; toDate.value = ''; listPage.value = 1
-  farmName.value = ''; pondName.value = ''; batchInfo.value = null; historyResult.value = null; verifyResults.value = null; verifiedStatus.value = {}; verifyError.value = ''; error.value = ''; success.value = ''
+  farmName.value = ''; pondName.value = ''; batchInfo.value = null; historyResult.value = null; verifyResults.value = null; verifiedStatus.value = {}; verifyError.value = ''; error.value = ''
   permissions.value = []
   // Hide and invalidate old logs while validating the complete parent chain.
   logStore.requestVersion++; logStore.items = []; logStore.scope = ''; logStore.loading = true
@@ -426,7 +429,7 @@ watch([() => route.query.logId, batchInfo, loading], ([requested, batch, pending
   if (typeof requested !== 'string' || !batch || pending || error.value) return
   const log = items.value.find(item => item.id === requested)
   if (log) void openDetail(log)
-  else success.value = 'Không tìm thấy nhật ký trong vụ nuôi này.'
+  else notify('warning', 'Không tìm thấy nhật ký trong vụ nuôi này.')
   const { logId: _requested, ...query } = route.query
   void router.replace({ query })
 })
@@ -462,11 +465,7 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
       </template>
     </PageHeader>
 
-    <va-alert v-if="success" color="success" class="mb-4" icon="check_circle" outline closeable role="status">{{ success }}</va-alert>
     <va-alert v-if="error" color="danger" class="mb-4" icon="warning" outline closeable role="alert">{{ error }} <va-button size="small" preset="secondary" @click="loadContext">Thử lại</va-button></va-alert>
-    <va-alert v-if="!loading && !error && overdueLogs" color="warning" class="mb-4" role="status">
-      Vụ nuôi đã 3 ngày trở lên chưa có nhật ký hợp lệ được xác nhận.
-    </va-alert>
     <va-alert v-if="!loading && !error && invalidLogs.length" color="warning" class="mb-4" role="status">
       Có {{ invalidLogs.length }} nhật ký cần kiểm tra.
       <ul>
@@ -600,7 +599,6 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
 
     <FarmingDialog v-if="farmer" :model-value="Boolean(confirmTarget)" title="Xác nhận nhật ký" :busy="saving"
       @update:model-value="open => { if (!open) confirmTarget = null }">
-      <VaAlert v-if="confirmError" color="danger" role="alert">{{ confirmError }}</VaAlert>
       <template v-if="confirmTarget">
         <p><strong>{{ FARMING_LOG_TYPE_LABELS[confirmTarget.log_type] }}</strong> · {{ formatDateTime(confirmTarget.log_date) }}</p>
         <p>Nhật ký này sẽ được ghi nhận là đã xác nhận. Bằng chứng Blockchain được xử lý riêng.</p>

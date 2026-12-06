@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { onMounted, ref, useId, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 
 const props = withDefaults(defineProps<{
   modelValue: boolean
   title: string
   busy?: boolean
+  descriptionId?: string
   variant?: 'confirm' | 'form'
 }>(), { variant: 'confirm' })
 const emit = defineEmits<{ 'update:modelValue': [open: boolean] }>()
@@ -20,13 +21,14 @@ function requestClose() {
 }
 
 onMounted(syncDialog)
+onBeforeUnmount(() => { if (dialog.value?.open) dialog.value.close() })
 watch(() => props.modelValue, syncDialog, { flush: 'post' })
 </script>
 
 <template>
   <dialog ref="dialog" class="farming-dialog" :class="'farming-dialog--' + variant"
-    :aria-labelledby="titleId" :aria-busy="busy" @cancel.prevent="requestClose">
-    <h2 :id="titleId">{{ title }}</h2>
+    :aria-labelledby="titleId" :aria-describedby="descriptionId" :aria-busy="busy" @cancel.prevent="requestClose">
+    <slot name="heading" :title-id="titleId"><h2 :id="titleId">{{ title }}</h2></slot>
     <div class="farming-dialog-body"><slot /></div>
     <div v-if="$slots.actions" class="farming-dialog-actions"><slot name="actions" /></div>
   </dialog>
@@ -44,7 +46,7 @@ watch(() => props.modelValue, syncDialog, { flush: 'post' })
 }
 .farming-dialog--form { width: min(640px, calc(100% - 32px)); }
 .farming-dialog::backdrop { background: rgb(19 47 58 / 43%); }
-h2 { margin: 0 0 12px; font-size: 1.2rem; }
+h2 { margin: 0 0 12px; font-size: 1.2rem; overflow-wrap: anywhere; }
 .farming-dialog-body { min-width: 0; overflow-wrap: anywhere; }
 .farming-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 .farming-dialog-actions :deep(button) { min-height: 44px; }

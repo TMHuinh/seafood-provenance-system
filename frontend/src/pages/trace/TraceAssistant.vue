@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue'
-import { VaAlert } from 'vuestic-ui'
 import { api, ApiError } from '../../api/client'
+import { notify } from '../../components/feedback'
 import type { unavailableQrLabels } from '../../types/trace'
 import type { TraceReference } from './trace-sources'
 import TraceIcon from './TraceIcon.vue'
@@ -14,7 +14,7 @@ type Answer = {
   references: TraceReference[]
 }
 
-const props = defineProps<{ traceCode: string; sourceError?: string }>()
+const props = defineProps<{ traceCode: string }>()
 const emit = defineEmits<{
   unavailable: [status: UnavailableStatus]
   source: [reference: TraceReference]
@@ -28,7 +28,6 @@ const suggestions = [
 const question = ref('')
 const submitted = ref('')
 const loading = ref(false)
-const error = ref('')
 const answer = ref<Answer | null>(null)
 let mounted = true
 onBeforeUnmount(() => {
@@ -41,7 +40,6 @@ async function ask(text: string) {
   question.value = text
   submitted.value = text
   loading.value = true
-  error.value = ''
   answer.value = null
   try {
     const code = encodeURIComponent(props.traceCode)
@@ -55,8 +53,7 @@ async function ask(text: string) {
     else emit('unavailable', result.status)
   } catch (failure) {
     if (!mounted) return
-    error.value =
-      failure instanceof ApiError ? failure.message : 'Tạm thời chưa thể trả lời. Vui lòng thử lại.'
+    notify('error', failure instanceof ApiError ? failure.message : 'Tạm thời chưa thể trả lời. Vui lòng thử lại.')
   } finally {
     if (mounted) loading.value = false
   }
@@ -98,7 +95,6 @@ async function ask(text: string) {
       </div>
     </form>
     <p v-if="loading" role="status">Đang tìm thông tin trong hồ sơ…</p>
-    <va-alert v-else-if="error" color="danger" outline role="alert">{{ error }}</va-alert>
     <div v-else-if="answer" class="answer" role="status">
       <h3 class="submitted-question">{{ submitted }}</h3>
       <p v-if="answer.outcome === 'INSUFFICIENT_EVIDENCE'">
@@ -114,7 +110,6 @@ async function ask(text: string) {
             /></a>
           </li>
         </ul>
-        <p v-if="sourceError" role="alert">{{ sourceError }}</p>
       </template>
     </div>
     <p class="disclaimer">Câu trả lời tham khảo. Xem nguồn trong hồ sơ để kiểm tra.</p>

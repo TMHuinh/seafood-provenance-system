@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { draftDismiss } from '../../components/overlay-dismiss'
+import { notify, useFeedbackDialog } from '../../components/feedback'
 import LoadingState from '../../components/LoadingState.vue'
 import DecimalField from '../../components/DecimalField.vue'
 import PageHeader from '../../components/PageHeader.vue'
@@ -23,6 +24,7 @@ const authStore = useAuthStore()
 const farmsStore = useFarmsStore()
 const router = useRouter()
 const { items, canCreate, loading, saving, error } = storeToRefs(farmsStore)
+const { askConfirmation } = useFeedbackDialog()
 
 function chooseRecordAction(event: Event, action?: () => void) {
   const menu = (event.currentTarget as HTMLElement).closest('details')
@@ -33,7 +35,7 @@ function chooseRecordAction(event: Event, action?: () => void) {
 const showForm = ref(false)
 const editingId = ref<string | null>(null)
 const formError = ref('')
-const successMessage = ref('')
+const loadError = ref('')
 
 const query = ref(''); const filterStatus = ref(''); const listPage = ref(1); const listPageSize = 9
 const statuses = [{ value: 'active', label: 'Hoạt động' }, { value: 'inactive', label: 'Tạm ngưng' }]
@@ -91,7 +93,10 @@ function openEdit(farm: Farm) {
   showForm.value = true
 }
 
-const formDismiss = draftDismiss(() => form, () => saving.value, showForm).dismiss
+const formDismiss = draftDismiss(() => form, () => saving.value, {
+  opened: showForm,
+  context: () => [{ label: 'Biểu mẫu', value: formTitle.value }],
+}).dismiss
 function closeForm() {
   showForm.value = false
   resetForm()
@@ -106,7 +111,6 @@ function optionalNumber(value: string | number): number | null {
 async function submit() {
   if (saving.value) return
   formError.value = ''
-  successMessage.value = ''
   if (!form.farmName.trim()) {
     formError.value = 'Vui lòng nhập tên cơ sở nuôi'
     return
@@ -123,37 +127,51 @@ async function submit() {
   try {
     if (editingId.value) {
       await farmsStore.update(editingId.value, payload)
-      successMessage.value = 'Đã cập nhật cơ sở nuôi thành công.'
+      notify('success', 'Đã cập nhật cơ sở nuôi thành công.')
     } else {
       await farmsStore.create(organizations.activeId
         ? { ...payload, organizationId: organizations.activeId }
         : payload)
-      successMessage.value = 'Đã tạo cơ sở nuôi mới thành công.'
+      notify('success', 'Đã tạo cơ sở nuôi mới thành công.')
     }
     closeForm()
     if (organizations.activeId) void organizations.load()
   } catch {
-    formError.value = error.value
+    notify('error', error.value || 'Không thể lưu cơ sở nuôi.')
   }
 }
 
 async function removeFarm(farm: Farm) {
-  if (!window.confirm(`Bạn có chắc chắn muốn xóa cơ sở “${farm.farm_name}”? Mọi dữ liệu liên quan có thể bị mất.`)) return
-  successMessage.value = ''
-  try {
-    await farmsStore.remove(farm.id)
-    successMessage.value = 'Đã xóa cơ sở nuôi thành công.'
-    if (organizations.activeId) void organizations.load()
-  } catch {
-    // Store sẽ xử lý hiển thị lỗi
-  }
+  if (saving.value || loading.value) return
+  const organizationId = organizations.activeId
+  await askConfirmation({
+    title: 'Xóa cơ sở nuôi?',
+    message: 'Xóa cơ sở nuôi có thể làm mất dữ liệu liên quan.',
+    variant: 'danger',
+    icon: 'delete_outline',
+    context: [{ label: 'Cơ sở nuôi', value: farm.farm_name }],
+    confirmLabel: 'Xóa cơ sở',
+    async onConfirm() {
+      if (organizationId !== organizations.activeId || saving.value || loading.value) return
+      try {
+        await farmsStore.remove(farm.id)
+        notify('success', { title: 'Đã xóa cơ sở nuôi', description: `${farm.farm_name} đã được xóa khỏi danh sách.` })
+        if (organizations.activeId) void organizations.load()
+      } catch { notify('error', error.value || 'Không thể xóa cơ sở nuôi.') }
+    },
+  })
 }
 
 function formatArea(value: number | null): string {
   return value === null ? 'Chưa cập nhật' : `${new Intl.NumberFormat('vi-VN').format(value)} ha`
 }
 
-onMounted(() => farmsStore.load())
+async function load() {
+  loadError.value = ''
+  await farmsStore.load()
+  loadError.value = error.value
+}
+onMounted(load)
 </script>
 
 <template>
@@ -165,11 +183,8 @@ onMounted(() => farmsStore.load())
     </PageHeader>
 
     <!-- Thông báo -->
-    <va-alert v-if="successMessage" color="success" class="mb-4" icon="check_circle" outline closeable role="status">
-      {{ successMessage }}
-    </va-alert>
-    <va-alert v-if="error" color="danger" class="mb-4" icon="warning" outline closeable role="alert">
-      {{ error }} <va-button preset="secondary" size="small" @click="farmsStore.load()">Thử lại</va-button>
+    <va-alert v-if="loadError" color="danger" class="mb-4" icon="warning" outline closeable role="alert">
+      {{ loadError }} <va-button preset="secondary" size="small" @click="load">Thử lại</va-button>
     </va-alert>
 
     <section class="farms-panel" aria-label="Danh sách cơ sở nuôi">
@@ -177,10 +192,10 @@ onMounted(() => farmsStore.load())
     <LoadingState v-if="loading" />
     <va-inner-loading v-else :loading="false">
         <!-- Empty State -->
-        <EmptyState v-if="!loading && !error && !items.length" title="Bạn chưa có cơ sở nuôi nào" :description="canCreate ? 'Hãy tạo cơ sở đầu tiên để quản lý ao và theo dõi vụ nuôi.' : undefined" icon="water">
+        <EmptyState v-if="!loading && !loadError && !items.length" title="Bạn chưa có cơ sở nuôi nào" :description="canCreate ? 'Hãy tạo cơ sở đầu tiên để quản lý ao và theo dõi vụ nuôi.' : undefined" icon="water">
           <va-button v-if="canCreate" icon="add" @click="openCreate">Tạo cơ sở mới</va-button>
         </EmptyState>
-        <EmptyState v-else-if="!loading && !error && !filteredItems.length" title="Không có cơ sở phù hợp" description="Thử đổi từ khóa hoặc trạng thái." />
+        <EmptyState v-else-if="!loading && !loadError && !filteredItems.length" title="Không có cơ sở phù hợp" description="Thử đổi từ khóa hoặc trạng thái." />
 
         <ul v-else-if="authStore.user?.role === 'FARMER'" class="farm-records" aria-label="Danh sách cơ sở nuôi">
           <li v-for="farm in visibleItems" :key="farm.id" class="farm-record">

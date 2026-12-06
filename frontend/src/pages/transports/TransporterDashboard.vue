@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { draftDismiss, dismissOnBackdrop } from '../../components/overlay-dismiss'
+import { notify, useFeedbackDialog } from '../../components/feedback'
 import ReceiptSummary from './ReceiptSummary.vue'
 import TransportProgress from './TransportProgress.vue'
 import PageHeader from '../../components/PageHeader.vue'
@@ -33,7 +34,6 @@ const loading = ref(true)
 const loadedJobs = ref(false)
 const busyId = ref<string | null>(null)
 const error = ref('')
-const notice = ref('')
 const details = ref<Record<string, {
   vehicle: string; driver: string; temperature: string | number
   cancellationReason: string
@@ -141,7 +141,12 @@ function rowTimeLabel(job: TransportJob) {
   if (eventTime(job, 'DELIVERED')) return 'Bàn giao'
   return job.updated_at ? 'Cập nhật' : 'Tạo yêu cầu'
 }
-const detailDismiss = draftDismiss(() => selectedJob.value && formFor(selectedJob.value), () => Boolean(busyId.value))
+const detailDismiss = draftDismiss(() => selectedJob.value && formFor(selectedJob.value), () => Boolean(busyId.value), {
+  context: () => selectedJob.value
+    ? [{ label: 'Mã chuyến', value: selectedJob.value.transport_code, code: true }]
+    : [],
+})
+const { askConfirmation } = useFeedbackDialog()
 function requestCloseDetail() { detailDismiss.dismiss(() => dialog.value?.close()) }
 async function openDetail(job: TransportJob, trigger?: Event) {
   dialogTrigger.value = trigger?.currentTarget instanceof HTMLElement ? trigger.currentTarget : null
@@ -183,8 +188,8 @@ async function uploadDeliveryProof(event: Event, job: TransportJob) {
   try {
     const result = await api.upload<{ imageUrl: string }>(`/transports/${job.id}/delivery-proof`, payload)
     formFor(job).deliveryProofUrl = result.imageUrl
-    notice.value = 'Đã tải ảnh bằng chứng lên. Ảnh sẽ được lưu cùng báo cáo khi bạn ghi nhận giao hàng thành công.'
-  } catch (e) { actionError.value = e instanceof Error ? e.message : 'Không tải được ảnh bằng chứng giao hàng.' }
+    notify('success', 'Đã tải ảnh bằng chứng lên. Ảnh sẽ được lưu cùng báo cáo khi bạn ghi nhận giao hàng thành công.')
+  } catch (e) { notify('error', e instanceof Error ? e.message : 'Không tải được ảnh bằng chứng giao hàng.') }
   finally { busyId.value = null }
 }
 function validText(value: string, label: string, min: number, max: number) {
@@ -213,60 +218,97 @@ async function load() {
   finally { loading.value = false }
 }
 async function claim(job: TransportJob) {
-  if (busyId.value || !window.confirm(`Nhận chuyến ${job.transport_code}?`)) return
-  busyId.value = job.id; actionError.value = ''; notice.value = ''
-  try { await api.post(`/transports/${job.id}/claim`); notice.value = `Đã nhận chuyến ${job.transport_code}.`; await load() }
-  catch (e) { actionError.value = e instanceof Error ? e.message : 'Không nhận được chuyến' }
-  finally { busyId.value = null }
+  if (busyId.value) return
+  await askConfirmation({
+    title: 'Nhận chuyến vận chuyển?',
+    message: 'Chuyến sẽ xuất hiện trong mục Đang thực hiện của bạn.',
+    icon: 'local_shipping',
+    context: [{ label: 'Mã chuyến', value: job.transport_code, code: true }],
+    confirmLabel: 'Nhận chuyến',
+    async onConfirm() {
+      if (busyId.value) return
+      busyId.value = job.id; actionError.value = ''
+      try { await api.post(`/transports/${job.id}/claim`); notify('success', `Đã nhận chuyến ${job.transport_code}.`); await load() }
+      catch (e) { notify('error', e instanceof Error ? e.message : 'Không nhận được chuyến') }
+      finally { busyId.value = null }
+    },
+  })
 }
 async function update(job: TransportJob, status: LotTransport['status']) {
   if (busyId.value) return
-  actionError.value = ''; notice.value = ''
+  actionError.value = ''
   const form = formFor(job)
   if (status === 'IN_TRANSIT' && (!validText(form.vehicle, 'Phương tiện', 1, 255) || !validText(form.driver, 'Tài xế', 1, 255))) return
   if (status === 'CANCELLED' && !validText(form.cancellationReason, 'Lý do hủy', 3, 1000)) return
   if (!validTemperature(form.temperature)) return
-  if (status === 'CANCELLED' && !window.confirm(`Hủy chuyến ${job.transport_code}?`)) return
-  if (status === 'IN_TRANSIT' && !window.confirm(`Bắt đầu vận chuyển ${job.transport_code}?`)) return
-  busyId.value = job.id
-  try {
-    await api.patch(`/transports/${job.id}/status`, {
-      status, vehicle: form.vehicle, driver: form.driver,
-      temperature: form.temperature === '' ? null : Number(form.temperature),
-      cancellationReason: form.cancellationReason,
+  async function save() {
+    if (busyId.value) return
+    busyId.value = job.id
+    try {
+      await api.patch(`/transports/${job.id}/status`, {
+        status, vehicle: form.vehicle, driver: form.driver,
+        temperature: form.temperature === '' ? null : Number(form.temperature),
+        cancellationReason: form.cancellationReason,
+      })
+      notify('success', status === 'IN_TRANSIT' ? `Đã bắt đầu vận chuyển ${job.transport_code}.` : `Đã hủy chuyến ${job.transport_code}.`)
+      detailDismiss.markClean()
+      await load()
+    } catch (e) { notify('error', e instanceof Error ? e.message : 'Không cập nhật được chuyến') }
+    finally { busyId.value = null }
+  }
+  if (status === 'CANCELLED' || status === 'IN_TRANSIT') {
+    const cancelling = status === 'CANCELLED'
+    const label = cancelling ? 'Hủy chuyến' : 'Bắt đầu vận chuyển'
+    await askConfirmation({
+      title: `${label}?`,
+      message: cancelling ? 'Chuyến sẽ kết thúc với trạng thái Đã hủy.' : 'Trạng thái chuyến sẽ chuyển sang Đang vận chuyển.',
+      variant: cancelling ? 'danger' : 'default',
+      icon: cancelling ? 'cancel' : 'local_shipping',
+      context: [{ label: 'Mã chuyến', value: job.transport_code, code: true }],
+      confirmLabel: label,
+      cancelLabel: cancelling ? 'Quay lại' : 'Hủy',
+      onConfirm: save,
     })
-    notice.value = status === 'IN_TRANSIT' ? `Đã bắt đầu vận chuyển ${job.transport_code}.` : `Đã hủy chuyến ${job.transport_code}.`
-    detailDismiss.markClean()
-    await load()
-  } catch (e) { actionError.value = e instanceof Error ? e.message : 'Không cập nhật được chuyến' }
-  finally { busyId.value = null }
+  } else await save()
 }
 async function recordTrackingUpdate(job: TransportJob) {
   if (busyId.value) return
-  actionError.value = ''; notice.value = ''
+  actionError.value = ''
   const form = formFor(job)
   if (!validText(form.trackingLocation, 'Địa điểm cập nhật', 2, 500)) return
   if (!validTemperature(form.trackingTemperature)) return
   if (form.trackingNote.trim() && !validText(form.trackingNote, 'Ghi chú cập nhật', 1, 1000)) return
   if (form.trackingStatus === 'OTHER' && !validText(form.trackingNote, 'Ghi chú khi chọn cập nhật khác', 2, 1000)) return
   if (form.trackingStatus === 'DELIVERED_REPORTED' && !form.deliveryProofUrl) { actionError.value = 'Vui lòng tải ảnh bằng chứng giao hàng trước khi báo giao thành công.'; return }
-  if (form.trackingStatus === 'DELIVERED_REPORTED' && !window.confirm(`Báo giao thành công chuyến ${job.transport_code}?`)) return
-  busyId.value = job.id
-  try {
-    await api.post(`/transports/${job.id}/tracking-updates`, {
-      trackingStatus: form.trackingStatus, location: form.trackingLocation,
-      temperature: form.trackingTemperature === '' ? null : Number(form.trackingTemperature), note: form.trackingNote,
-      deliveryProofUrl: form.deliveryProofUrl || null,
+  async function save() {
+    if (busyId.value) return
+    busyId.value = job.id
+    try {
+      await api.post(`/transports/${job.id}/tracking-updates`, {
+        trackingStatus: form.trackingStatus, location: form.trackingLocation,
+        temperature: form.trackingTemperature === '' ? null : Number(form.trackingTemperature), note: form.trackingNote,
+        deliveryProofUrl: form.deliveryProofUrl || null,
+      })
+      notify('success', form.trackingStatus === 'DELIVERED_REPORTED'
+        ? `Đã báo giao thành công chuyến ${job.transport_code}. Đang chờ nhà phân phối xác nhận.`
+        : `Đã cập nhật hành trình chuyến ${job.transport_code}.`)
+      form.trackingTemperature = ''
+      form.trackingNote = ''
+      detailDismiss.markClean()
+      await load()
+    } catch (e) { notify('error', e instanceof Error ? e.message : 'Không cập nhật được hành trình') }
+    finally { busyId.value = null }
+  }
+  if (form.trackingStatus === 'DELIVERED_REPORTED') {
+    await askConfirmation({
+      title: 'Báo giao thành công?',
+      message: 'Nhà phân phối cần xác nhận đã nhận hàng để hoàn tất bàn giao.',
+      icon: 'task_alt',
+      context: [{ label: 'Mã chuyến', value: job.transport_code, code: true }],
+      confirmLabel: 'Báo giao thành công',
+      onConfirm: save,
     })
-    notice.value = form.trackingStatus === 'DELIVERED_REPORTED'
-      ? `Đã báo giao thành công chuyến ${job.transport_code}. Đang chờ nhà phân phối xác nhận.`
-      : `Đã cập nhật hành trình chuyến ${job.transport_code}.`
-    form.trackingTemperature = ''
-    form.trackingNote = ''
-    detailDismiss.markClean()
-    await load()
-  } catch (e) { actionError.value = e instanceof Error ? e.message : 'Không cập nhật được hành trình' }
-  finally { busyId.value = null }
+  } else await save()
 }
 function formatDate(value: string) { return new Intl.DateTimeFormat('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit' }).format(new Date(value)) }
 function proofLabel(status?: string) { return status === 'SUCCESS' ? 'Đã xác nhận' : status === 'FAILED' ? 'Cần thử lại' : 'Đang chờ blockchain' }
@@ -314,7 +356,6 @@ onMounted(() => {
       <va-alert color="danger" role="alert">{{ error }}</va-alert>
       <button class="transport-button" type="button" :disabled="loading || Boolean(busyId)" @click="load">Thử lại</button>
     </div>
-    <va-alert v-if="notice" color="success" class="message" role="status">{{ notice }}</va-alert>
 
     <section class="summary-grid" aria-label="Tổng quan vận chuyển">
       <article v-for="stat in stats" :key="stat.label" class="summary-card" :data-tone="stat.tone">
@@ -449,8 +490,7 @@ onMounted(() => {
             <div><small>Chi tiết chuyến vận chuyển</small><h2 id="transport-detail-title">{{ job.transport_code }}</h2></div>
             <button type="button" class="transport-button icon-action" aria-label="Đóng chi tiết" autofocus @click="requestCloseDetail"><va-icon name="close" aria-hidden="true" /></button>
           </header>
-          <va-alert v-if="actionError || error" color="danger" class="message" role="alert">{{ actionError || error }}</va-alert>
-          <va-alert v-if="notice" color="success" class="message" role="status">{{ notice }}</va-alert>
+          <va-alert v-if="actionError" color="danger" class="message" role="alert">{{ actionError }}</va-alert>
           <span class="status-pill" :class="stage(job)">{{ statusLabels[stage(job)] }}</span>
           <dl class="detail-facts">
             <div><dt>Điểm lấy hàng</dt><dd>{{ job.from_location }}</dd></div>

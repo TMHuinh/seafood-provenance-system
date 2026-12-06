@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import { createRenderer, reactive } from 'vue'
+import { activeDialog, cancelDialog, submitDialog, toasts } from '../src/components/feedback.ts'
 
 const moduleUrl = code => `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`
 const transpile = code => ts.transpileModule(code, { compilerOptions: {
@@ -31,7 +32,7 @@ const data = moduleUrl(`
   export const useAuthStore = () => ({ user: { role: 'FARMER' } })
   export const usePondBatchesStore = () => globalThis.batchCorrectionFixture.store
   export const usePondsStore = () => ({ scope: 'farm', items: [
-    { id: 'pond', permissions: ['BATCH_EDIT', 'HARVEST_CREATE'] },
+    { id: 'pond', permissions: globalThis.batchCorrectionFixture.permissions ?? ['BATCH_EDIT', 'HARVEST_CREATE'] },
   ], load: async () => {} })
   export const api = { get: (...args) => globalThis.batchCorrectionFixture.readHarvests(...args) }
   export const draftDismiss = () => ({ dismiss: close => close() })
@@ -43,6 +44,7 @@ const js = transpile(compiled.content).replace(/from (['"])([^'"]+)\1/g, (_, _qu
     : specifier.endsWith('/CollectionToolbar.vue') ? collection
     : specifier.endsWith('.vue') ? stub
     : specifier === '../../types' ? typesUrl
+    : specifier === '../../components/feedback' ? new URL('../src/components/feedback.ts', import.meta.url).href
     : specifier === 'vuestic-ui' ? wrappers
     : specifier.startsWith('.') || ['vue-router', 'pinia'].includes(specifier) ? data
     : import.meta.resolve(specifier)
@@ -147,4 +149,51 @@ test('unavailable harvest data leaves the current status selected', async () => 
     assert.deepEqual(statuses(), ['GROWING'])
     assert.match(content(dialog), /Chưa kiểm tra được các đợt thu hoạch/)
   })
+})
+
+test('batch delete preserves permission gating, cancel, API failure and single submission', async () => {
+  const root = node('root')
+  const calls = []
+  let fail = true
+  const store = reactive({
+    items: [{ id: 'batch', batch_code: 'VU-1', status: 'GROWING', species: 'SHRIMP', seed_quantity: 10 }],
+    loading: false, saving: false, error: '', load: async () => {},
+    async remove(...args) {
+      calls.push(args)
+      if (fail) { store.error = 'Không thể xóa vụ nuôi'; throw new Error(store.error) }
+      store.items = []
+    },
+  })
+  const permissions = reactive([])
+  globalThis.batchCorrectionFixture = { store, permissions }
+  const app = renderer.createApp(Page)
+  const deleteButton = () => nodes(root).find(el => el.type === 'button' && content(el) === 'Xóa vụ nuôi')
+  try {
+    app.mount(root)
+    await settle()
+    assert.equal(deleteButton(), undefined)
+    permissions.push('MANAGE')
+    await settle()
+    const request = () => deleteButton().props.onClick({ currentTarget: { closest: () => null } })
+    request()
+    assert.equal(activeDialog.value?.variant, 'danger')
+    assert.equal(activeDialog.value?.title, 'Xóa vụ nuôi?')
+    assert.deepEqual(activeDialog.value?.context, [{ label: 'Mã vụ nuôi', value: 'VU-1', code: true }])
+    cancelDialog()
+    assert.deepEqual(calls, [])
+    request()
+    await Promise.all([submitDialog(''), submitDialog('')])
+    assert.deepEqual(calls, [['farm', 'pond', 'batch']])
+    assert.doesNotMatch(content(root), /Không thể xóa vụ nuôi/)
+    assert.deepEqual(toasts.value.map(({ kind, message }) => [kind, message]), [['error', 'Không thể xóa vụ nuôi']])
+    fail = false
+    request()
+    await submitDialog('')
+    assert.equal(calls.length, 2)
+    assert.equal(toasts.value.find(toast => toast.kind === 'success')?.message, 'Vụ VU-1 đã được xóa khỏi hệ thống.')
+  } finally {
+    app.unmount()
+    toasts.value.forEach(toast => toast.dismiss())
+    delete globalThis.batchCorrectionFixture
+  }
 })

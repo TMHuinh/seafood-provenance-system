@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import QRCode from 'qrcode'
 import { VaAlert, VaButton, VaTextarea } from 'vuestic-ui'
 import { api } from '../api/client'
+import { notify } from './feedback'
 import type { LotQr, LotQrResponse } from '../types/trace'
 import PublicationFields from '../pages/distributor/PublicationFields.vue'
 
@@ -101,11 +102,12 @@ async function update(action: 'issue' | 'revoke' | 'reissue' = 'issue') {
     if (version === requestVersion) {
       applyResult(result)
       reason.value = ''
+      notify('success', action === 'revoke' ? 'Đã thu hồi mã QR.' : action === 'reissue' ? 'Đã phát hành mã QR mới.' : 'Đã phát hành mã QR.')
       if (action === 'issue') emit('issued')
     }
   } catch (e) {
     if (version === requestVersion)
-      error.value = e instanceof Error ? e.message : 'Không cập nhật được QR.'
+      notify('error', e instanceof Error ? e.message : 'Không cập nhật được QR.')
   } finally {
     saving.value = false
   }

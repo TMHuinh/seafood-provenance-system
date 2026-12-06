@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useOrganizationsStore } from '../../stores/organizations.store'
 import { draftDismiss } from '../../components/overlay-dismiss'
+import { notify, useFeedbackDialog } from '../../components/feedback'
 import LoadingState from '../../components/LoadingState.vue'
 import DecimalField from '../../components/DecimalField.vue'
 import PageHeader from '../../components/PageHeader.vue'
@@ -25,6 +26,7 @@ const store = usePondsStore()
 const auth = useAuthStore()
 const farmer = computed(() => auth.user?.role === 'FARMER')
 const { items, loading, saving, error } = storeToRefs(store)
+const { askConfirmation } = useFeedbackDialog()
 const farmId = computed(() => String(route.params.farmId))
 const farmName = ref('')
 const canManageFarm = ref(false)
@@ -39,7 +41,7 @@ function chooseRecordAction(event: Event, action?: () => void) {
 const showForm = ref(false)
 const editingId = ref<string | null>(null)
 const formError = ref('')
-const success = ref('')
+const loadError = ref('')
 const editingPond = computed(() => items.value.find((pond) => pond.id === editingId.value) ?? null)
 
 const query = ref(''); const filterStatus = ref(''); const listPage = ref(1); const listPageSize = 9
@@ -108,7 +110,10 @@ function openEdit(pond: Pond) {
   showForm.value = true
 }
 
-const formDismiss = draftDismiss(() => form, () => saving.value, showForm).dismiss
+const formDismiss = draftDismiss(() => form, () => saving.value, {
+  opened: showForm,
+  context: () => [{ label: 'Biểu mẫu', value: editingId.value ? 'Cập nhật ao nuôi' : 'Tạo ao nuôi mới' }],
+}).dismiss
 function close() {
   showForm.value = false
   reset()
@@ -118,7 +123,6 @@ async function submit() {
   if (saving.value || loading.value) return
   const version = contextVersion
   formError.value = ''
-  success.value = ''
 
   if (!form.pondName.trim()) {
     formError.value = 'Vui lòng nhập tên ao'
@@ -137,45 +141,56 @@ async function submit() {
     if (editingId.value) {
       await store.update(farmId.value, editingId.value, payload)
       if (version !== contextVersion) return
-      success.value = 'Đã cập nhật thông tin ao nuôi.'
+      notify('success', 'Đã cập nhật thông tin ao nuôi.')
     } else {
       await store.create(farmId.value, payload)
       if (version !== contextVersion) return
-      success.value = 'Đã tạo ao nuôi mới thành công.'
+      notify('success', 'Đã tạo ao nuôi mới thành công.')
     }
     close()
     if (organizations.activeId) void organizations.load()
   } catch {
-    if (version === contextVersion) formError.value = error.value
+    if (version === contextVersion) notify('error', error.value || 'Không thể lưu ao nuôi.')
   }
 }
 
 async function remove(pond: Pond) {
   if (saving.value || loading.value) return
   const version = contextVersion
-  if (!confirm(`Bạn có chắc chắn muốn xóa ao “${pond.pond_name}”? Dữ liệu không thể khôi phục.`)) return
-  success.value = ''
-  try {
-    await store.remove(farmId.value, pond.id)
-    if (version !== contextVersion) return
-    success.value = 'Đã xóa ao nuôi khỏi hệ thống.'
-    if (organizations.activeId) void organizations.load()
-  } catch { }
+  await askConfirmation({
+    title: 'Xóa ao nuôi?',
+    message: 'Dữ liệu của ao sẽ không thể khôi phục sau khi xóa.',
+    variant: 'danger',
+    icon: 'delete_outline',
+    context: [{ label: 'Ao nuôi', value: pond.pond_name }, { label: 'Mã ao', value: pond.pond_code, code: true }],
+    confirmLabel: 'Xóa ao',
+    async onConfirm() {
+      if (version !== contextVersion || saving.value || loading.value) return
+      try {
+        await store.remove(farmId.value, pond.id)
+        if (version !== contextVersion) return
+        notify('success', { title: 'Đã xóa ao nuôi', description: `${pond.pond_name} đã được xóa khỏi danh sách.` })
+        if (organizations.activeId) void organizations.load()
+      } catch { if (version === contextVersion) notify('error', error.value || 'Không thể xóa ao nuôi.') }
+    },
+  })
 }
 
 async function loadContext() {
   const version = ++contextVersion; const id = farmId.value
   canManageFarm.value = false
-showForm.value = false; reset(); success.value = ''; farmName.value = ''; query.value = ''; filterStatus.value = ''
+showForm.value = false; reset(); farmName.value = ''; query.value = ''; filterStatus.value = ''
+  loadError.value = ''
   await store.load(id)
   if (version !== contextVersion) return
+  loadError.value = error.value
   try {
     const res = await api.get<FarmResponse>(`/farms/${id}`)
     if (version === contextVersion) {
       farmName.value = res.farm.farm_name
       canManageFarm.value = res.farm.can_manage === true
     }
-  } catch (e) { if (version === contextVersion) store.error = e instanceof Error ? e.message : 'Không tải được cơ sở nuôi.' }
+  } catch (e) { if (version === contextVersion) loadError.value = e instanceof Error ? e.message : 'Không tải được cơ sở nuôi.' }
 }
 watch(farmId, loadContext, { immediate: true })
 
@@ -194,21 +209,18 @@ onUnmounted(() => { ++contextVersion })
     </PageHeader>
 
     <!-- Thông báo -->
-    <va-alert v-if="success" color="success" class="mb-4" icon="check_circle" outline closeable role="status">
-      {{ success }}
-    </va-alert>
-    <va-alert v-if="error" color="danger" class="mb-4" icon="warning" outline closeable role="alert">
-      {{ error }} <va-button preset="secondary" size="small" @click="loadContext()">Thử lại</va-button>
+    <va-alert v-if="loadError" color="danger" class="mb-4" icon="warning" outline closeable role="alert">
+      {{ loadError }} <va-button preset="secondary" size="small" @click="loadContext()">Thử lại</va-button>
     </va-alert>
 
     <CollectionToolbar :board="farmer" v-model:query="query" v-model:status="filterStatus" v-model:page="listPage" :statuses="statuses" search-placeholder="Mã ao hoặc tên ao…"  :total="filteredItems.length" :page-size="listPageSize" :loading="loading" label="ao trong danh sách đã tải">
     <LoadingState v-if="loading" />
     <va-inner-loading v-else :loading="false">
       <!-- Empty State -->
-      <EmptyState v-if="!loading && !error && !items.length" title="Chưa có ao nuôi nào" :description="canManageFarm ? 'Thêm ao đầu tiên tại cơ sở này.' : undefined" icon="water">
+      <EmptyState v-if="!loading && !loadError && !items.length" title="Chưa có ao nuôi nào" :description="canManageFarm ? 'Thêm ao đầu tiên tại cơ sở này.' : undefined" icon="water">
         <va-button v-if="canManageFarm" icon="add" @click="openCreate">Thêm ao nuôi</va-button>
       </EmptyState>
-      <EmptyState v-else-if="!loading && !error && !filteredItems.length" title="Không có ao phù hợp" description="Thử đổi từ khóa hoặc trạng thái." />
+      <EmptyState v-else-if="!loading && !loadError && !filteredItems.length" title="Không có ao phù hợp" description="Thử đổi từ khóa hoặc trạng thái." />
 
       <ul v-else-if="farmer" class="pond-records" aria-label="Danh sách ao nuôi">
         <li v-for="pond in visibleItems" :key="pond.id" class="pond-record">

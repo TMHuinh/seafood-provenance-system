@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import { notify } from '../../components/feedback'
 import { computed, nextTick, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { VaAlert, VaButton, VaInput } from 'vuestic-ui'
+import { VaButton, VaInput } from 'vuestic-ui'
 
 import { ApiError, StaleRequestError } from '../../api/client'
 import { useAuthStore } from '../../stores/auth.store'
@@ -13,7 +14,6 @@ const route = useRoute()
 
 const email = ref('')
 const password = ref('')
-const errorMessage = ref('')
 const isPasswordVisible = ref(false)
 
 const fieldErrors = ref<{ email?: string; password?: string }>({})
@@ -41,7 +41,6 @@ function validate(): boolean {
 
 async function handleSubmit(event: SubmitEvent) {
   if (isSubmitting.value) return
-  errorMessage.value = ''
   if (!validate()) {
     const form = event.currentTarget as HTMLFormElement
     await nextTick()
@@ -59,8 +58,7 @@ async function handleSubmit(event: SubmitEvent) {
     if (staffToken && !(error instanceof StaleRequestError)) {
       saveStaffActivation({ token: staffToken, authTokenHash: null })
     }
-    errorMessage.value =
-      error instanceof ApiError ? error.message : 'Đăng nhập thất bại. Vui lòng thử lại'
+    notify('error', error instanceof ApiError ? error.message : 'Đăng nhập thất bại. Vui lòng thử lại')
   }
 }
 </script>
@@ -92,9 +90,6 @@ async function handleSubmit(event: SubmitEvent) {
         </div>
 
         <form novalidate @submit.prevent="handleSubmit">
-          <va-alert v-if="errorMessage" color="danger" class="mb-4 alert-smooth" role="alert">
-            {{ errorMessage }}
-          </va-alert>
 
           <div class="input-group mb-4">
             <span class="form-label" id="login-email-label">Địa chỉ Email</span>

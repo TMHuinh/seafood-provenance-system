@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { VaAlert, VaButton } from 'vuestic-ui'
+import { notify } from '../../components/feedback'
 import LotPackagingDetails from '../../components/LotPackagingDetails.vue'
 import { api, ApiError } from '../../api/client'
 import { FARMING_LOG_TYPE_LABELS, SPECIES_LABELS } from '../../types'
@@ -18,7 +19,6 @@ import { summarizeLogs, filterLogs } from './trace-logs'
 const route = useRoute()
 const result = ref<PublicTraceResponse | null>(null)
 const loading = ref(false)
-const sourceError = ref('')
 const error = ref('')
 let expiryTimer: ReturnType<typeof setTimeout> | undefined
 const filters = reactive({ type: '', query: '', from: '', to: '' })
@@ -180,7 +180,6 @@ function technicalDetails(details: Record<string, unknown> | null | undefined) {
 }
 function resetSource() {
   sourceVersion++
-  sourceError.value = ''
 }
 function readTrace() {
   return api.get<PublicTraceResponse>(
@@ -278,14 +277,14 @@ async function showSource(source: TraceReference) {
       Object.assign(filters, { type: '', query: '', from: '', to: '' })
       logPage.value = Math.floor(filteredLogs.value.indexOf(target.log) / 20) + 1
     }
-    if ((!target || !(await reveal(target.id, stillCurrent))) && stillCurrent()) sourceError.value = unavailable
+    if ((!target || !(await reveal(target.id, stillCurrent))) && stillCurrent()) notify('warning', unavailable)
   } catch (failure) {
     if (!stillCurrent()) return
     if (failure instanceof ApiError && failure.status === 404) {
       void load()
       return
     }
-    sourceError.value = 'Chưa thể kiểm tra nguồn tham chiếu. Vui lòng thử lại.'
+    notify('error', 'Chưa thể kiểm tra nguồn tham chiếu. Vui lòng thử lại.')
   }
 }
 async function reveal(id: string, stillCurrent = () => true) {
@@ -802,7 +801,6 @@ onBeforeUnmount(() => {
               <TraceAssistant
                 :key="String(route.params.traceCode)"
                 :trace-code="String(route.params.traceCode)"
-                :source-error="sourceError"
                 @asking="resetSource"
                 @unavailable="closeAssistantTrace"
                 @source="showSource"

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { notify } from '../../components/feedback'
 import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { VaButton, VaInput } from 'vuestic-ui'
@@ -59,8 +60,8 @@ const history = ref<PrintRequest[]>([])
 const historyPage = ref(1)
 const historyMore = ref(false)
 const busy = ref(false)
-const error = ref('')
-const message = ref('')
+const searchError = ref('')
+const historyError = ref('')
 const previewOverflow = ref(false)
 const availablePages = computed(() => Math.max(1, Math.ceil(availableTotal.value / 15)))
 const current = computed(() => selected.value[active.value])
@@ -139,12 +140,13 @@ let retryPrint: { key: string; id: string } | undefined
 
 async function findCodes() {
   const token = ++searchVersion
+  searchError.value = ''
   searching.value = true
   try {
     const result = await api.get<{ items: DistributorQr[]; total: number }>('/distributor/qr?' +
       new URLSearchParams({ search: search.value, page: String(page.value) }))
     if (token === searchVersion) { rows.value = result.items; availableTotal.value = result.total }
-  } catch (cause) { if (token === searchVersion) error.value = errorMessage(cause) }
+  } catch (cause) { if (token === searchVersion) searchError.value = errorMessage(cause) }
   finally { if (token === searchVersion) searching.value = false }
 }
 watch(search, () => {
@@ -154,10 +156,11 @@ watch(search, () => {
 watch(page, findCodes, { immediate: true })
 async function getHistory() {
   const requestedPage = historyPage.value
+  historyError.value = ''
   try {
     const data = await api.get<{ items: PrintRequest[]; hasMore: boolean }>(`/distributor/labels/print-requests?page=${requestedPage}`)
     if (!disposed && requestedPage === historyPage.value) { history.value = data.items; historyMore.value = data.hasMore }
-  } catch (cause) { if (!disposed) error.value = errorMessage(cause) }
+  } catch (cause) { if (!disposed && requestedPage === historyPage.value) historyError.value = errorMessage(cause) }
 }
 watch(historyPage, getHistory, { immediate: true })
 onScopeDispose(() => { disposed = true; searchVersion++; clearTimeout(searchTimer) })
@@ -198,14 +201,14 @@ async function fetchCode(code: string, row?: DistributorQr) {
 }
 async function choose(code: string, row?: DistributorQr) {
   if (busy.value) return
-  busy.value = true; error.value = ''; message.value = ''
+  busy.value = true
   try {
     const entry = await fetchCode(code, row)
     if (!disposed) {
       if (active.value !== code) openVersion(code, entry.versionId)
       lotPicker.value?.close()
     }
-  } catch (cause) { if (!disposed) error.value = errorMessage(cause) }
+  } catch (cause) { if (!disposed) notify('error', errorMessage(cause)) }
   finally { busy.value = false }
 }
 watch(() => route.query.qr, value => {
@@ -243,7 +246,7 @@ function append() {
 }
 async function save() {
   if (!active.value || !form.value || saveReason.value) return
-  busy.value = true; error.value = ''; message.value = ''
+  busy.value = true
   const code = active.value
   const configuration = { ...form.value }
   try {
@@ -255,13 +258,13 @@ async function save() {
     entry.record.versions = [version, ...entry.record.versions.filter(item => item.id !== version.id)]
     retrySave = undefined
     openVersion(code, version.id)
-    message.value = 'Đã lưu phiên bản ' + version.version + '.'
-  } catch (cause) { if (!disposed) error.value = errorMessage(cause) }
+    notify('success', 'Đã lưu phiên bản ' + version.version + '.')
+  } catch (cause) { if (!disposed) notify('error', errorMessage(cause)) }
   finally { busy.value = false }
 }
 async function restore(request: PrintRequest) {
   if (busy.value) return
-  busy.value = true; error.value = ''; message.value = ''
+  busy.value = true
   try {
     const restored: Queued[] = []
     const entries = new Map<string, Selected>()
@@ -293,13 +296,13 @@ async function restore(request: PrintRequest) {
     versionHistory.value?.close()
     if (restored[0]) openQueued(restored[0])
     if (!pdfMode.value && pdfMenu.value) pdfMenu.value.open = true
-    message.value = 'Đã mở lại các mẫu nhãn và số bản của yêu cầu in.'
-  } catch (cause) { if (!disposed) error.value = errorMessage(cause) }
+    notify('success', 'Đã mở lại các mẫu nhãn và số bản của yêu cầu in.')
+  } catch (cause) { if (!disposed) notify('error', errorMessage(cause)) }
   finally { busy.value = false }
 }
 async function output(operation: 'PDF' | 'PRINT') {
   if (busy.value || !canPrint.value || (operation === 'PDF' && !pdfMode.value)) return
-  busy.value = true; error.value = ''; message.value = ''
+  busy.value = true
   try {
     const mode = pdfMode.value || 'templates'
     const pageCount = pdfPages.value
@@ -332,10 +335,10 @@ async function output(operation: 'PDF' | 'PRINT') {
     if (bytes) renderer.downloadPdf(bytes)
     else await renderer.printLabels(documents, prepared)
     retryPrint = undefined
-    message.value = operation === 'PDF'
+    notify('success', operation === 'PDF'
       ? `Đã tạo PDF ${kg.format(pageCount)} trang.`
-      : 'Đã gửi yêu cầu mở hộp thoại in. Số bản thực tế đã in chưa được xác minh.'
-  } catch (cause) { if (!disposed) error.value = errorMessage(cause) }
+      : 'Đã gửi yêu cầu mở hộp thoại in. Số bản thực tế đã in chưa được xác minh.')
+  } catch (cause) { if (!disposed) notify('error', errorMessage(cause)) }
   finally { busy.value = false }
 }
 </script>
@@ -365,7 +368,6 @@ async function output(operation: 'PDF' | 'PRINT') {
           <span class="material-icons" aria-hidden="true">history</span>Lịch sử phiên bản
         </button>
       </header>
-      <p v-if="error" class="dist-error studio-feedback" role="alert">{{ error }}</p>
 
       <div class="labels-grid">
         <div class="editor-column">
@@ -581,7 +583,6 @@ async function output(operation: 'PDF' | 'PRINT') {
           <template v-if="printPlan.dialogCopies > 1">Chọn {{ kg.format(printPlan.dialogCopies) }} bản sao trong hộp thoại in. Nếu không có mục bản sao, chọn PDF đủ số bản rồi in 1 bản sao.</template>
           <template v-else>Tài liệu in có {{ kg.format(printPlan.pages) }} trang. Chọn 1 bản sao trong hộp thoại in.</template>
         </p>
-        <p v-if="message" class="studio-feedback" role="status">{{ message }}</p>
       </section>
     </div>
 
@@ -615,7 +616,7 @@ async function output(operation: 'PDF' | 'PRINT') {
       <va-input v-model="search" type="search" label="Tìm mã QR, mã lô hoặc mã chuyến" input-aria-label="Tìm mã QR, mã lô hoặc mã chuyến" maxlength="160" placeholder="Nhập mã hoặc nguồn nuôi">
         <template #prependInner><span class="material-icons" aria-hidden="true">search</span></template>
       </va-input>
-      <p v-if="error" class="dist-error" role="alert">{{ error }}</p>
+      <p v-if="searchError" class="dist-error" role="alert">{{ searchError }}</p>
       <p v-if="searching" class="dist-muted" role="status">Đang tải lô hàng…</p>
       <p v-else-if="!rows.length" class="dist-muted">Không tìm thấy mã QR phù hợp.</p>
       <ul v-else class="code-options">
@@ -639,7 +640,7 @@ async function output(operation: 'PDF' | 'PRINT') {
       <SectionHeading id="version-history-title" icon="history" title="Lịch sử phiên bản">
         <button type="button" class="icon-button" aria-label="Đóng lịch sử phiên bản" @click="versionHistory?.close()"><span class="material-icons" aria-hidden="true">close</span></button>
       </SectionHeading>
-      <p v-if="error" class="dist-error" role="alert">{{ error }}</p>
+      <p v-if="historyError" class="dist-error" role="alert">{{ historyError }}</p>
       <div v-if="current && lot" class="version-list">
         <h3 :title="lot.lotCode">Lô {{ shortCode(lot.lotCode) }}</h3>
         <p v-if="!current.record.versions.length" class="dist-muted">Lô này chưa có phiên bản đã lưu.</p>
@@ -855,8 +856,6 @@ button.template-card:hover, .template-card[aria-pressed=true] { border-color: va
 .pdf-options { position: absolute; right: 0; bottom: calc(100% + 4px); z-index: 2; min-width: 213px; margin: 0; padding: 10px; border: 1px solid var(--studio-line); border-radius: 10px; background: var(--app-surface); box-shadow: var(--app-shadow); }
 .pdf-options legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .pdf-options label { display: flex; align-items: center; gap: 7px; min-height: 34px; cursor: pointer; }
-.studio-feedback { font-size: 12px; }
-.studio-feedback:not(.dist-error) { color: var(--app-success); }
 
 .studio-dialog { width: min(600px, calc(100vw - 28px)); max-height: min(780px, 88dvh); padding: 14px; color: var(--app-ink); }
 .studio-dialog[open] { display: grid; gap: 10px; }

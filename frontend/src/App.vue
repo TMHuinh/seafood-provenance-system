@@ -8,6 +8,8 @@ import LoadingState from './components/LoadingState.vue'
 import OrganizationDashboard from './pages/organizations/OrganizationDashboard.vue'
 import { useOrganizationsStore } from './stores/organizations.store'
 import AppNavbar from './components/AppNavbar.vue'
+import AppToasts from './components/AppToasts.vue'
+import FeedbackDialog from './components/FeedbackDialog.vue'
 import { useAuthStore } from './stores/auth.store'
 import { STAFF_ACTIVATION_ROUTE } from './pages/organizations/staff-activation'
 import './assets/farming-workspace.css'
@@ -132,6 +134,8 @@ onBeforeUnmount(() => {
       <OrganizationDashboard v-else-if="isFarmer && route.name === 'home'" :key="routeSession" />
       <RouterView v-else :key="routeSession" />
     </div>
+    <AppToasts />
+    <FeedbackDialog />
   </div>
 </template>
 

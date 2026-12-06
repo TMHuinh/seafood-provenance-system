@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import { notify } from '../../components/feedback'
 import { computed, nextTick, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { VaAlert, VaButton, VaInput, VaSelect } from 'vuestic-ui'
+import { VaButton, VaInput, VaSelect } from 'vuestic-ui'
 
 import { ApiError } from '../../api/client'
 import { useAuthStore } from '../../stores/auth.store'
@@ -21,8 +22,6 @@ const organizationName = ref('')
 const organizationType = ref('')
 const farmingUnitName = ref('')
 
-const errorMessage = ref('')
-const successMessage = ref('')
 const isPasswordVisible = ref(false)
 
 const fieldErrors = ref<Record<string, string>>({})
@@ -83,8 +82,6 @@ function validate(): boolean {
 }
 
 async function handleSubmit(event: SubmitEvent) {
-  errorMessage.value = ''
-  successMessage.value = ''
   if (!validate()) {
     const form = event.currentTarget as HTMLFormElement
     await nextTick()
@@ -108,16 +105,14 @@ async function handleSubmit(event: SubmitEvent) {
     })
 
     if (result.requiresConfirmation) {
-      successMessage.value =
-        'Đăng ký thành công! Vui lòng kiểm tra email để xác nhận tài khoản, sau đó đăng nhập.'
+      notify('success', 'Đăng ký thành công! Vui lòng kiểm tra email để xác nhận tài khoản, sau đó đăng nhập.')
       setTimeout(() => router.push({ name: 'login' }), 2500)
     } else {
-      successMessage.value = 'Đăng ký thành công! Đang chuyển hướng...'
+      notify('success', 'Đăng ký thành công! Đang chuyển hướng...')
       setTimeout(() => router.push({ name: 'home' }), 800)
     }
   } catch (error) {
-    errorMessage.value =
-      error instanceof ApiError ? error.message : 'Đăng ký thất bại. Vui lòng thử lại'
+    notify('error', error instanceof ApiError ? error.message : 'Đăng ký thất bại. Vui lòng thử lại')
   }
 }
 </script>
@@ -144,12 +139,6 @@ async function handleSubmit(event: SubmitEvent) {
         </div>
 
         <form novalidate @submit.prevent="handleSubmit" class="auth-form-scroll">
-          <va-alert v-if="successMessage" color="success" class="mb-4 alert-smooth" role="status">
-            {{ successMessage }}
-          </va-alert>
-          <va-alert v-if="errorMessage" color="danger" class="mb-4 alert-smooth" role="alert">
-            {{ errorMessage }}
-          </va-alert>
 
           <h2 v-if="role === 'FARMER'" class="auth-section-title">Thông tin tài khoản</h2>
           <div class="input-group mb-4">

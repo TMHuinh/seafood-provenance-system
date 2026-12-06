@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { notify } from '../../components/feedback'
 import { dismissOnBackdrop } from '../../components/overlay-dismiss'
 import LoadingState from '../../components/LoadingState.vue'
 import PageHeader from '../../components/PageHeader.vue'
@@ -29,8 +30,6 @@ const loading = ref(true)
 const loadedTrips = ref(false)
 const busyId = ref<string | null>(null)
 const loadError = ref('')
-const confirmationError = ref('')
-const notice = ref<{ tripId: string; text: string }>()
 
 const tabs = [
   { value: '', label: 'Tất cả' },
@@ -92,7 +91,6 @@ watch([selectedTrip, drawer], ([trip, element]) => {
   if (!trip && element.open) element.close()
 }, { flush: 'post' })
 
-watch(selectedId, () => { confirmationError.value = '' })
 
 function clearFilters() {
   query.value = ''
@@ -164,16 +162,14 @@ async function load() {
 async function confirmReceipt(trip: ReceivingTrip, receipt: ReceiptInput) {
   if (busyId.value || shipmentStatus(trip) !== 'PENDING') return
   busyId.value = trip.id
-  confirmationError.value = ''
-  notice.value = undefined
   try {
     const result = await api.post<{ transport: LotTransport }>(`/transports/${trip.id}/confirm-delivery`, receipt)
     const savedTrip = trips.value.find((item) => item.id === trip.id)
     if (savedTrip) Object.assign(savedTrip, result.transport)
-    notice.value = { tripId: trip.id, text: `Đã lưu phiếu thực nhận cho chuyến ${trip.transport_code}.` }
+    notify('success', `Đã lưu phiếu thực nhận cho chuyến ${trip.transport_code}.`)
     await load()
   } catch (cause) {
-    confirmationError.value = cause instanceof Error ? cause.message : 'Không xác nhận được đã nhận hàng.'
+    notify('error', cause instanceof Error ? cause.message : 'Không xác nhận được đã nhận hàng.')
     if (cause instanceof ApiError && cause.status === 409) await load()
   } finally {
     busyId.value = null
@@ -194,7 +190,6 @@ onMounted(load)
     </PageHeader>
 
     <va-alert v-if="loadError" color="danger" role="alert" class="message">{{ loadError }}</va-alert>
-    <va-alert v-if="notice && !selectedTrip" color="success" role="status" class="message">{{ notice.text }}</va-alert>
     <va-alert v-if="loadedTrips && selectedId && !selectedTrip" color="warning" role="status" class="message">
       Chuyến này không có trong danh sách hàng nhận hiện tại.
       <button type="button" class="text-button" @click="closeDetail">Về danh sách</button>
@@ -280,8 +275,6 @@ onMounted(load)
         </header>
 
         <div class="drawer-body">
-          <va-alert v-if="notice?.tripId === selectedTrip.id" color="success" role="status">{{ notice.text }}</va-alert>
-          <va-alert v-if="loadError" color="danger" role="alert">{{ loadError }}</va-alert>
 
           <section class="detail-card">
             <h3>Thông tin giao nhận</h3>
@@ -308,7 +301,7 @@ onMounted(load)
           </section>
 
           <ReceiptForm v-if="shipmentStatus(selectedTrip) === 'PENDING'" :key="selectedTrip.id"
-            :trip="selectedTrip" :busy="Boolean(busyId) || loading" :error="confirmationError"
+            :trip="selectedTrip" :busy="Boolean(busyId) || loading"
             @confirm="confirmReceipt(selectedTrip, $event)" />
           <ReceiptSummary v-else :trip="selectedTrip" />
 

@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { VaAlert, VaButton, VaInput } from 'vuestic-ui'
 
 import { ApiError, api } from '../../api/client'
+import { notify } from '../../components/feedback'
 
 const accessToken = ref('')
 const refreshToken = ref('')
@@ -46,10 +47,11 @@ async function handleSubmit() {
       password: password.value,
     }, false)
     isComplete.value = true
+    notify('success', 'Mật khẩu đã được cập nhật. Bạn có thể đăng nhập bằng mật khẩu mới.')
   } catch (error) {
-    errorMessage.value = error instanceof ApiError
+    notify('error', error instanceof ApiError
       ? error.message
-      : 'Không thể cập nhật mật khẩu. Liên kết có thể đã hết hạn.'
+      : 'Không thể cập nhật mật khẩu. Liên kết có thể đã hết hạn.')
   } finally {
     isSubmitting.value = false
   }
@@ -76,10 +78,7 @@ async function handleSubmit() {
         <va-alert v-if="errorMessage" color="danger" class="mb-4" role="alert">
           {{ errorMessage }}
         </va-alert>
-        <va-alert v-if="isComplete" color="success" class="mb-4" role="status">
-          Mật khẩu đã được cập nhật. Bạn có thể đăng nhập bằng mật khẩu mới.
-        </va-alert>
-        <va-alert v-else-if="!isLinkValid" color="warning" class="mb-4" role="status">
+        <va-alert v-if="!isComplete && !isLinkValid" color="warning" class="mb-4" role="status">
           Liên kết không hợp lệ hoặc đã hết hạn. Hãy yêu cầu gửi lại liên kết đặt lại mật khẩu.
         </va-alert>
         <form v-if="isLinkValid && !isComplete" novalidate @submit.prevent="handleSubmit">

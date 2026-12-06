@@ -33,7 +33,7 @@ async function distributorScreenshot(page, name) {
 async function waitDistributorView(page, name) {
   const selector = name === 'receipt-detail' ? '.steps'
     : name === 'qr-detail' ? '.qr-figure img'
-      : name === 'label-editor' ? '.label-preview svg' : '.dist-kpi'
+      : name === 'label-editor' ? '#label-live-preview svg' : '.dist-kpi'
   await page.locator(selector).first().waitFor({ timeout: 12000 })
 }
 async function api(method, endpoint, token, body, expected = 200, headers = {}) {
@@ -1006,11 +1006,12 @@ async function main() {
 
   await distributorPage.goto(`${webUrl}/distributor/labels?qr=${code}`)
   await distributorPage.getByRole('heading', { name: 'In nhãn sản phẩm' }).waitFor()
+  await distributorPage.locator('summary').filter({ hasText: 'Cài đặt nâng cao' }).click()
   await distributorPage.getByLabel('Tên thương mại (tùy chọn)').waitFor({ timeout: 30000 })
-  await distributorPage.locator('.label-preview svg').waitFor({ timeout: 30000 })
-  assert.ok(await distributorPage.locator('.label-preview svg image').count())
-  await distributorPage.getByRole('combobox', { name: 'Khổ nhãn' }).click()
-  await distributorPage.getByRole('option', { name: '100 × 150 mm' }).click()
+  const labelPreview = distributorPage.locator('#label-live-preview svg')
+  await labelPreview.waitFor({ timeout: 30000 })
+  assert.ok(await labelPreview.locator('image').count())
+  await distributorPage.getByRole('combobox', { name: 'Khổ nhãn' }).selectOption({ label: '100 × 150 mm' })
   await distributorScreenshot(distributorPage, '07-label-editor-desktop')
   for (const [viewportName, viewport] of distributorViewports) {
     await distributorPage.setViewportSize(viewport)
@@ -1022,14 +1023,6 @@ async function main() {
   const saveButton = distributorPage.getByRole('button', { name: 'Lưu phiên bản', exact: true })
   assert.ok(await saveButton.isEnabled(), 'label should fit before saving: ' +
     (await distributorPage.locator('[role="alert"]').allTextContents()).join(' | '))
-  const labelForm = distributorPage.locator('form')
-  const validity = await labelForm.evaluate(form => {
-    form.addEventListener('submit', () => { form.dataset.e2eSubmitted = 'true' }, { once: true })
-    return { valid: form.checkValidity(), invalid: [...form.elements]
-      .filter(element => element.willValidate && !element.validity.valid)
-      .map(element => ({ name: element.name, type: element.type, value: element.value, message: element.validationMessage })) }
-  })
-  assert.ok(validity.valid, `label form should pass native validation: ${JSON.stringify(validity.invalid)}`)
   const labelPosts = []
   const trackLabelPost = request => {
     if (request.method() === 'POST' && request.url().includes('/distributor/labels/')) labelPosts.push(request.url())
@@ -1042,8 +1035,7 @@ async function main() {
   distributorPage.off('request', trackLabelPost)
   const addToPrint = distributorPage.getByRole('button', { name: /Thêm vào danh sách in/ })
   const saveResponse = await saveResponsePromise
-  const submitObserved = await labelForm.getAttribute('data-e2e-submitted')
-  assert.ok(saveResponse, `saving the label version should send and receive the version API request; POSTs: ${labelPosts.join(' | ')}; form submit: ${submitObserved}; page errors: ${errors.join(' | ')}`)
+  assert.ok(saveResponse, `saving the label version should send and receive the version API request; POSTs: ${labelPosts.join(' | ')}; page errors: ${errors.join(' | ')}`)
   const saveBody = await saveResponse.json().catch(() => null)
   assert.equal(saveResponse.status(), 200, `saving label API returned ${saveResponse.status()}: ${JSON.stringify(saveBody)}`)
   assert.equal(saveBody?.version?.version, 2)
@@ -1057,9 +1049,13 @@ async function main() {
   assert.equal(browserSavedLabels.versions[0].configuration.commercialName, 'Tôm sú E2E qua trình duyệt')
   await addToPrint.click()
   await distributorScreenshot(distributorPage, '07-label-editor-ready')
-  await distributorPage.getByRole('checkbox', { name: 'Xuất PDF đủ số bản' }).check()
+  const pdfMenu = distributorPage.locator('summary[aria-label="Chế độ xuất PDF"]')
+  const allCopies = distributorPage.getByRole('radio', { name: 'Xuất PDF đủ số bản' })
+  const pdfButton = distributorPage.getByRole('button', { name: 'Xuất PDF', exact: true })
+  await pdfMenu.click()
+  await allCopies.check()
   const pdfDownloadPromise = distributorPage.waitForEvent('download', { timeout: 60000 }).catch(() => null)
-  await distributorPage.getByRole('button', { name: 'Tải PDF', exact: true }).click()
+  await pdfButton.click()
   const labelDownload = await pdfDownloadPromise
   assert.ok(labelDownload, 'PDF export should download; visible UI errors: ' +
     (await distributorPage.locator('[role="alert"]').allTextContents()).join(' | '))
@@ -1067,27 +1063,31 @@ async function main() {
   const labelPdfPath = await labelDownload.path()
   assert.ok(labelPdfPath && readFileSync(labelPdfPath).length > 1000)
   await distributorPage.getByText(/^Đã tạo PDF .+ trang\.$/).waitFor()
-  const pdfHistoryRows = distributorPage.getByRole('row').filter({ hasText: 'Xuất PDF' })
+  const historyButton = distributorPage.getByRole('button', { name: 'Lịch sử phiên bản', exact: true })
+  const pdfHistoryRows = distributorPage.getByRole('dialog', { name: 'Lịch sử phiên bản' }).getByRole('row').filter({ hasText: 'Xuất PDF' })
+  await historyButton.click()
   await pdfHistoryRows.nth(2).waitFor()
   await pdfHistoryRows.first().getByRole('button', { name: 'Mở lại yêu cầu' }).click()
-  await distributorPage.getByText('Đã mở lại các phiên bản và số bản của yêu cầu in.', { exact: true }).waitFor()
-  assert.equal(await distributorPage.getByRole('checkbox', { name: 'Xuất PDF đủ số bản' }).isChecked(), true)
+  await distributorPage.getByText('Đã mở lại các mẫu nhãn và số bản của yêu cầu in.', { exact: true }).waitFor()
+  await pdfMenu.click()
+  assert.equal(await allCopies.isChecked(), true)
+  await distributorPage.keyboard.press('Escape')
   await distributorPage.getByRole('button', { name: 'In nhãn', exact: true }).click()
   await distributorPage.getByText('Đã gửi yêu cầu mở hộp thoại in. Số bản thực tế đã in chưa được xác minh.', { exact: true }).waitFor()
+  await historyButton.click()
   const legacyHistoryRow = pdfHistoryRows.nth(1)
   await legacyHistoryRow.getByRole('button', { name: 'Mở lại yêu cầu' }).click()
   await distributorPage.getByText(/Yêu cầu cũ chưa lưu chế độ xuất PDF/).waitFor()
-  const pdfButton = distributorPage.getByRole('button', { name: 'Tải PDF', exact: true })
   const printButton = distributorPage.getByRole('button', { name: 'In nhãn', exact: true })
   assert.equal(await pdfButton.isDisabled(), true)
   assert.equal(await printButton.isEnabled(), true)
-  await distributorPage.getByLabel('Chế độ xuất PDF', { exact: true }).selectOption('templates')
+  await distributorPage.getByRole('radio', { name: 'Một trang mỗi mẫu' }).check()
   assert.equal(await pdfButton.isEnabled(), true)
 
   updatedPublication = await publication('CLOSE')
   publicationVersion = updatedPublication.qr.publication_version
   await pdfButton.click()
-  await distributorPage.getByText('Chỉ có thể in hoặc xuất PDF khi tất cả mã QR trong danh sách đang công khai.').waitFor()
+  await distributorPage.getByText('Chỉ có thể in hoặc xuất PDF khi tất cả mã QR được chọn đang công khai.', { exact: true }).waitFor()
   assert.equal(await pdfButton.isDisabled(), true)
   assert.equal(await printButton.isDisabled(), true)
   updatedPublication = await publication('REOPEN')

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { notify } from '../../components/feedback'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { VaButton, VaInput, VaTextarea, VaSelect, VaAlert, VaCard, VaCardContent, VaBadge } from 'vuestic-ui'
 import { draftDismiss } from '../../components/overlay-dismiss'
@@ -29,7 +30,7 @@ const recipientAssignments = ref<Record<string, string>>({})
 const transportSaving = ref(false)
 watch(transportSaving, value => emit('busy', value))
 const transportDataLoaded = ref(false)
-const transportLoading = ref(false); const transportError = ref(''); const transportNotice = ref('')
+const transportLoading = ref(false); const transportError = ref('')
 let transportVersion = 0
 let active = true
 onUnmounted(() => { active = false; ++transportVersion })
@@ -45,7 +46,9 @@ const remainingTransportQuantity = computed(() => {
 const localDateTime = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16)
 const transportRequestId = ref(crypto.randomUUID())
 const transportForm = reactive({ transportDate: localDateTime(), quantity: '' as string | number, fromLocation: '', toLocation: '', recipientOrganizationId: '', note: '' })
-const transportDismiss = draftDismiss(() => transportForm, () => transportSaving.value)
+const transportDismiss = draftDismiss(() => transportForm, () => transportSaving.value, {
+  context: () => [{ label: 'Biểu mẫu', value: 'Tạo chuyến vận chuyển' }, { label: 'Mã lô', value: props.lot.lot_code, code: true }],
+})
 const transportEventLabels: Record<string, string> = { REQUESTED: 'Tạo yêu cầu', CLAIMED: 'Người vận chuyển nhận chuyến', IN_TRANSIT: 'Bắt đầu vận chuyển', CHECKPOINT: 'Điểm kiểm tra', DELIVERY_REPORTED: 'Người vận chuyển báo giao', RECIPIENT_ASSIGNED: 'Gán nhà phân phối nhận', TRACKING_UPDATE: 'Cập nhật hành trình', DELIVERED: 'Nhà phân phối xác nhận đã nhận', REJECTED: 'Nhà phân phối từ chối nhận', CANCELLED: 'Hủy chuyến' }
 const blockchainStatusLabels: Record<string, string> = { SUCCESS: 'Đã xác nhận trên blockchain', PENDING: 'Đang chờ blockchain', FAILED: 'Sẽ tự động thử lại' }
 const harvestDay = (value: string) => new Intl.DateTimeFormat('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date(value))
@@ -81,7 +84,7 @@ async function openTransport(lot: HarvestLot) {
   if (transportSaving.value) return
   const version = ++transportVersion
   const sameLot = transportLot.value?.id === lot.id
-  transportLoading.value = true; transportError.value = ''; transportNotice.value = ''
+  transportLoading.value = true; transportError.value = ''
   if (!sameLot) {
     tripFilter.value = ''
     transportRequestId.value = crypto.randomUUID()
@@ -113,7 +116,7 @@ function recipientName(trip: LotTransport) {
 async function assignTripRecipient(trip: LotTransport) {
   const recipientOrganizationId = recipientAssignments.value[trip.id]
   if (!canAssignRecipient(trip) || !recipientOrganizationId || transportSaving.value || !transportLot.value) return
-  transportSaving.value = true; transportError.value = ''; transportNotice.value = ''
+  transportSaving.value = true; transportError.value = ''
   try {
     const path = base.replace('/harvests', `/lots/${transportLot.value.id}/transports`)
     await api.patch(`/transports/${trip.id}/recipient`, { recipientOrganizationId })
@@ -121,8 +124,8 @@ async function assignTripRecipient(trip: LotTransport) {
     if (!active) return
     transports.value = result.items
     recipientAssignments.value = Object.fromEntries(transports.value.map((item) => [item.id, '']))
-    transportNotice.value = `Đã gán nhà phân phối nhận chuyến ${trip.transport_code}.`
-  } catch (e) { transportError.value = e instanceof Error ? e.message : 'Không gán được nhà phân phối cho chuyến' }
+    notify('success', `Đã gán nhà phân phối nhận chuyến ${trip.transport_code}.`)
+  } catch (e) { notify('error', e instanceof Error ? e.message : 'Không gán được nhà phân phối cho chuyến') }
   finally { transportSaving.value = false }
 }
 async function saveTransport() {
@@ -146,11 +149,11 @@ async function saveTransport() {
     })
     if (!active) return
     transports.value = [result.transport, ...transports.value]
-    transportNotice.value = `Đã tạo chuyến ${result.transport.transport_code}.`
+    notify('success', `Đã tạo chuyến ${result.transport.transport_code}.`)
     transportRequestId.value = crypto.randomUUID()
     Object.assign(transportForm, { transportDate: localDateTime(), quantity: '', fromLocation: '', toLocation: '', recipientOrganizationId: '', note: '' })
     transportDismiss.markClean()
-  } catch (e) { transportError.value = e instanceof Error ? e.message : 'Không lưu được chuyến vận chuyển' }
+  } catch (e) { notify('error', e instanceof Error ? e.message : 'Không lưu được chuyến vận chuyển') }
   finally { transportSaving.value = false }
 }
 onMounted(() => openTransport(props.lot))
@@ -164,7 +167,6 @@ defineExpose({ requestBack })
       <p v-if="canCreateTransport">Chọn nhà phân phối nhận lô. Người vận chuyển cập nhật tiến độ, nhà phân phối xác nhận đã nhận hàng.</p>
       <va-alert v-if="canCreateTransport && transportDataLoaded && !recipients.length" color="warning" class="message">Chưa có nhà phân phối liên kết với tài khoản đang hoạt động.</va-alert>
       <va-alert v-if="transportError" color="danger" class="message" role="alert">{{ transportError }} <va-button v-if="!transportDataLoaded" preset="secondary" size="small" @click="openTransport(transportLot)">Thử lại</va-button></va-alert>
-      <va-alert v-if="transportNotice" color="success" class="message" role="status">{{ transportNotice }}</va-alert>
       <p v-if="transportLoading" role="status">Đang tải lịch sử để tính khối lượng còn lại…</p>
       <template v-if="transportDataLoaded && canCreateTransport">
         <p>Khối lượng còn có thể vận chuyển: <strong>{{ remainingTransportQuantity.toLocaleString('vi-VN') }} kg</strong></p>

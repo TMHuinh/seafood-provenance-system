@@ -33,6 +33,7 @@ const data = moduleUrl(`
   export const useRoute = () => ({ params: { farmId: 'farm', pondId: 'pond', batchId: 'batch' }, query: {} })
   export const useRouter = () => ({})
   export const useAuthStore = () => ({ user: { role: 'FARMER' } })
+  export const useOrganizationsStore = () => ({ current: undefined })
   export const usePondBatchesStore = () => globalThis.batchCorrectionFixture.store
   export const useFarmingLogsStore = () => globalThis.batchCorrectionFixture.logStore
   export const usePondsStore = () => ({ scope: 'farm', items: [
@@ -49,7 +50,7 @@ const js = transpile(compiled.content).replace(/from (['"])([^'"]+)\1/g, (_, _qu
   const resolved = specifier === './HarvestModal.vue' ? harvestModal
     : specifier.endsWith('/VietnamDateField.vue') ? moduleUrl(`import {h} from '${import.meta.resolve('vue')}'; export default {setup(_, {attrs}) { return () => h('input', attrs) }}`)
     : specifier.endsWith('/CollectionToolbar.vue') ? collection
-    : specifier.endsWith('/PageHeader.vue') ? pageHeader
+    : /\/(PageHeader|FarmerHero)\.vue$/.test(specifier) ? pageHeader
     : specifier.endsWith('.vue') ? stub
     : specifier === '../../types' ? typesUrl
     : specifier === '../../utils/vietnam-date' ? new URL('../src/utils/vietnam-date.ts', import.meta.url).href

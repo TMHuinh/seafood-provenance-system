@@ -1,18 +1,20 @@
 <script setup lang="ts">
 import { vietnamDay } from '../../utils/vietnam-date'
 import { computed, ref } from 'vue'
-import { VaAlert, VaButton } from 'vuestic-ui'
+import { VaAlert, VaButton, VaIcon } from 'vuestic-ui'
 import { api } from '../../api/client'
 import EmptyState from '../../components/EmptyState.vue'
 import LoadingState from '../../components/LoadingState.vue'
-import PageHeader from '../../components/PageHeader.vue'
+import FarmerHero from '../../components/farming/FarmerHero.vue'
+import FarmerMetrics from '../../components/farming/FarmerMetrics.vue'
+import { recordingStatuses } from '../batches/batch-lifecycle'
 import OwnerDashboard from './OwnerDashboard.vue'
 import EmployeeDashboard from './EmployeeDashboard.vue'
 import { useAuthStore } from '../../stores/auth.store'
 import { useOrganizationsStore } from '../../stores/organizations.store'
-import { FARMING_LOG_TYPE_LABELS, SPECIES_LABELS, STATUS_LABELS, type BatchItem, type BatchListResponse, type FarmingLogListResponse, type HarvestDraft } from '../../types'
+import { FARMING_LOG_TYPE_LABELS, SPECIES_LABELS, STATUS_LABELS, type BatchItem, type BatchListResponse, type FarmingLogListResponse, type HarvestLot } from '../../types'
 import type { ProductionResponse } from '../../types/lots'
-import { date } from '../lots/lot-utils'
+import { date, quantity } from '../lots/lot-utils'
 import { organizationQuery } from './access'
 import { organizationsPath, type StaffDirectory } from './model'
 import { useOrganizationData } from './useOrganizationData'
@@ -47,20 +49,18 @@ const { data, loading, error, load } = useOrganizationData(() => [organizations.
     ? api.get<ProductionResponse>(organizationQuery('/lots/production?' + reportQuery, organizations.activeId))
     : Promise.resolve(null)
   const [summary, staffResult, reportResult] = await Promise.all([production, staff, report])
+  // ponytail: Activity covers the same eight recent batches as the dashboard. A full timeline needs a paginated feed.
   const detailed = await Promise.all(summary.items.map(async batch => {
     const pond = ponds.value.find(item => item.pondId === batch.pond?.id)
-    if (!pond) return { batch, logs: [], harvests: [], canConfirm: false, ownLogs: [] }
-    const canConfirm = owner.value || pond.actions.includes('LOG_CONFIRM')
-    const farmingLogs = employee.value || canConfirm
-      ? api.get<FarmingLogListResponse>(`/farming-logs/batch/${batch.id}`)
+    if (!pond) return { batch, logs: [], harvests: [], ownLogs: [] }
+    const farmingLogs = api.get<FarmingLogListResponse>(`/farming-logs/batch/${batch.id}`)
+    const harvestLots = owner.value
+      ? api.get<{ items: HarvestLot[] }>(`/farms/${pond.farmId}/ponds/${pond.pondId}/batches/${batch.id}/harvests`)
       : Promise.resolve(null)
-    const harvestDrafts = (owner.value || pond.actions.includes('HARVEST_CONFIRM'))
-      ? api.get<{ drafts?: HarvestDraft[] }>(`/farms/${pond.farmId}/ponds/${pond.pondId}/batches/${batch.id}/harvests`)
-      : Promise.resolve(null)
-    const [logs, harvest] = await Promise.all([farmingLogs, harvestDrafts])
+    const [logs, harvest] = await Promise.all([farmingLogs, harvestLots])
     return {
-      batch, canConfirm, logs: logs?.items ?? [], harvests: harvest?.drafts ?? [],
-      ownLogs: (logs?.items ?? []).filter(log => log.created_by === auth.user?.id),
+      batch, logs: logs.items, harvests: harvest?.items ?? [],
+      ownLogs: employee.value ? logs.items.filter(log => log.created_by === auth.user?.id) : [],
     }
   }))
   return { summary, detailed, report: reportResult, staff: staffResult?.staff ?? [], activations: staffResult?.activations ?? [] }
@@ -74,13 +74,23 @@ const canRecord = computed(() => ponds.value.some(pond => pond.actions.includes(
 const readyBatches = computed(() => data.value?.summary.summary.byStatus?.READY_FOR_HARVEST ?? 0)
 const activeBatches = computed(() => (data.value?.summary.summary.byStatus?.GROWING ?? 0) + readyBatches.value)
 const todaysLogs = computed(() => (data.value?.detailed ?? []).flatMap(item => item.ownLogs.filter(log => vietnamDay(log.log_date) === today && log.lifecycle_status !== 'REVOKED')))
-const tasks = computed(() => (data.value?.detailed ?? []).flatMap(item => {
-  const logs = item.canConfirm ? item.logs.filter(log => log.lifecycle_status === 'DRAFT') : []
+const activity = computed(() => (data.value?.detailed ?? []).flatMap(({ batch, logs, harvests }) => {
+  const pond = batch.pond
+  if (!pond?.farm_id) return []
+  const params = { farmId: pond.farm_id, pondId: pond.id }
   return [
-    ...logs.map(log => ({ id: log.id, title: 'Nhật ký chờ xác nhận', destination: logLink(item.batch, { logId: log.id }), detail: item.batch.batch_code })),
-    ...item.harvests.map(draft => ({ id: draft.id, title: 'Thu hoạch chờ xác nhận', destination: harvestLink(item.batch, draft.id), detail: item.batch.batch_code })),
+    ...logs.filter(log => log.lifecycle_status === 'CONFIRMED').map(log => ({
+      id: `log-${log.id}`, icon: 'description', timestamp: log.confirmed_at ?? log.updated_at,
+      title: `Xác nhận nhật ký · ${pond.pond_name}`, detail: batch.batch_code,
+      destination: { name: 'farming-logs', params: { ...params, batchId: batch.id }, query: { logId: log.id } },
+    })),
+    ...harvests.map(lot => ({
+      id: `lot-${lot.id}`, icon: 'agriculture', timestamp: lot.created_at,
+      title: `Thu hoạch · ${pond.pond_name}`, detail: `${quantity(lot.quantity)} kg · ${batch.batch_code}`,
+      destination: { name: 'pond-batches', params, query: { harvest: batch.id, view: 'lots' } },
+    })),
   ]
-}).flatMap(item => item.destination ? [{ ...item, destination: item.destination }] : []))
+}).sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp)).slice(0, 3))
 const yieldRows = computed(() => data.value?.report?.byMonth.slice(-6) ?? [])
 const farmYield = computed(() => data.value?.report?.byFarm ?? [])
 const pondRecords = computed(() => ponds.value.map(pond => ({
@@ -118,26 +128,30 @@ function logLink(batch: BatchItem, query?: { create?: string; logId?: string }) 
   if (!pond?.farm_id) return null
   return { name: 'farming-logs', params: { farmId: pond.farm_id, pondId: pond.id, batchId: batch.id }, query }
 }
-function harvestLink(batch: BatchItem, draftId: string) {
-  const pond = batch.pond
-  if (!pond?.farm_id) return null
-  return { name: 'pond-batches', params: { farmId: pond.farm_id, pondId: pond.id }, query: { harvest: batch.id, draftId } }
-}
 function canLog(batch: BatchItem) {
-  return ponds.value.some(pond => pond.pondId === batch.pond?.id && (owner.value || pond.actions.includes('LOG_CREATE')))
+  return recordingStatuses.has(batch.status) && ponds.value.some(pond => pond.pondId === batch.pond?.id && (owner.value || pond.actions.includes('LOG_CREATE')))
 }
 </script>
 
 <template>
-  <main class="page-container farming-dashboard">
-    <PageHeader :title="`Xin chào, ${auth.fullName}`"
+  <main class="page-container farming-dashboard farmer-v2-page farmer-overview">
+    <FarmerHero overview :title="`Xin chào,\n${auth.fullName}`"
       :context="owner ? undefined : facilities[0]?.name"
-      :description="owner ? 'Theo dõi hoạt động nuôi trồng và các hồ sơ cần xử lý.' : 'Theo dõi ao được giao và công việc của bạn.'">
+      :description="owner ? 'Theo dõi hoạt động nuôi trồng, sản lượng và tiến độ vụ nuôi tại các cơ sở của bạn.' : 'Theo dõi ao được giao và công việc của bạn.'">
       <template #actions>
-        <VaButton v-if="employee && canRecord" icon="edit_note" :to="recordDestination">Ghi nhật ký</VaButton>
-        <VaButton v-else-if="owner" icon="domain" :to="{ name: 'farms' }">Quản lý cơ sở</VaButton>
+        <RouterLink v-if="employee && canRecord" class="overview-hero-link" :to="recordDestination">
+          <VaIcon name="edit_note" aria-hidden="true" />Ghi nhật ký<VaIcon name="chevron_right" aria-hidden="true" />
+        </RouterLink>
+        <template v-else-if="owner">
+          <RouterLink class="overview-hero-link" :to="{ name: 'farms' }">
+            <VaIcon name="domain" aria-hidden="true" />Quản lý cơ sở<VaIcon name="chevron_right" aria-hidden="true" />
+          </RouterLink>
+          <RouterLink class="overview-hero-link overview-hero-link--secondary" :to="{ name: 'farm-batches', query: { farmId: farmId || undefined } }">
+            <VaIcon name="layers" aria-hidden="true" />Xem vụ nuôi<VaIcon name="chevron_right" aria-hidden="true" />
+          </RouterLink>
+        </template>
       </template>
-    </PageHeader>
+    </FarmerHero>
 
     <EmptyState v-if="!member" title="Chưa có đơn vị nuôi trồng"
       description="Mở liên kết trong email xác nhận khi bạn có nơi làm việc mới.">
@@ -148,29 +162,39 @@ function canLog(batch: BatchItem) {
       <VaButton preset="secondary" :to="{ name: 'organizations' }">Thông tin đơn vị</VaButton>
     </EmptyState>
     <template v-else>
-      <label v-if="owner && facilities.length > 1" class="org-select dashboard-filter">
-        Phạm vi cơ sở
-        <select v-model="farmId">
-          <option value="">Tất cả cơ sở</option>
-          <option v-for="farm in facilities" :key="farm.id" :value="farm.id">{{ farm.name }}</option>
-        </select>
-      </label>
       <LoadingState v-if="loading" />
       <VaAlert v-else-if="error" color="danger" role="alert">
         {{ error }} <VaButton preset="secondary" size="small" @click="load">Thử lại</VaButton>
+        <VaButton v-if="owner && farmId" preset="secondary" size="small" @click="farmId = ''">Tất cả cơ sở</VaButton>
       </VaAlert>
       <template v-else-if="data">
-        <OwnerDashboard v-if="owner" :tasks="tasks" :batches="recentBatches" :yield-rows="yieldRows" :farm-yield="farmYield" :ponds="pondRecords"
+        <OwnerDashboard v-if="owner" :activity="activity" :has-batches="!!data.summary.summary.total" :yield-rows="yieldRows" :farm-yield="farmYield"
           :farm-count="farmId ? 1 : facilities.length" :pond-count="ponds.length" :active-batches="activeBatches"
           :ready-batches="readyBatches" :staff-count="activeStaff.length" :pending-activations="pendingActivations" :unassigned="unassigned"
-          :organization-id="organizations.activeId" :farm-id="farmId" />
-        <EmployeeDashboard v-else :ponds="pondRecords" :batches="recentBatches" :drafts="ownDrafts" :tasks="tasks"
-          :today-count="todaysLogs.length" />
+          :organization-id="organizations.activeId" :farm-id="farmId">
+          <template #scope>
+            <label v-if="facilities.length > 1" class="org-select dashboard-filter">
+              Phạm vi cơ sở
+              <select v-model="farmId">
+                <option value="">Tất cả cơ sở</option>
+                <option v-for="farm in facilities" :key="farm.id" :value="farm.id">{{ farm.name }}</option>
+              </select>
+            </label>
+          </template>
+        </OwnerDashboard>
+        <template v-else>
+          <FarmerMetrics :metrics="[
+            { label: 'Cơ sở nuôi', value: facilities.length, icon: 'domain' },
+            { label: 'Ao được giao', value: ponds.length, icon: 'waves', tone: 'blue' },
+            { label: 'Vụ đang hoạt động', value: activeBatches, icon: 'calendar_month', tone: 'green' },
+            { label: 'Sẵn sàng thu hoạch', value: readyBatches, icon: 'task_alt', tone: 'amber' },
+          ]" aria-label="Tóm tắt sản xuất" />
+          <EmployeeDashboard :ponds="pondRecords" :batches="recentBatches" :drafts="ownDrafts"
+            :today-count="todaysLogs.length" />
+        </template>
       </template>
     </template>
   </main>
 </template>
 
-<style scoped>
-.dashboard-filter { max-width: 360px; margin-bottom: var(--app-space-6); }
-</style>
+<style src="./overview.css"></style>

@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { VaAlert, VaButton } from 'vuestic-ui'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
+import FarmerHero from '../../components/farming/FarmerHero.vue'
 import PageHeader from '../../components/PageHeader.vue'
 import EmptyState from '../../components/EmptyState.vue'
 import ProductionScopePicker from '../../components/farming/ProductionScopePicker.vue'
@@ -23,6 +24,7 @@ const farmId = ref('')
 const pondId = ref('')
 const batchId = ref('')
 const unavailableScope = ref(false)
+const farmerV2 = computed(() => props.section === 'ponds' || props.section === 'batches')
 const needsPond = computed(() => props.section !== 'ponds')
 const needsBatch = computed(() => ['logs', 'harvest', 'transport'].includes(props.section))
 const titles = { ponds: 'Ao nuôi', batches: 'Vụ nuôi', logs: 'Nhật ký nuôi', harvest: 'Thu hoạch & Lô hàng', transport: 'Vận chuyển' }
@@ -117,8 +119,10 @@ onMounted(() => { farmsRequested = true; void farms.load() })
 </script>
 
 <template>
-  <main class="page-container">
-    <PageHeader :title="titles[section]" description="Chọn phạm vi làm việc để mở dữ liệu tương ứng." />
+  <main class="page-container" :class="{ 'farmer-v2-page': farmerV2 }">
+    <FarmerHero v-if="farmerV2" :title="titles[section]" :context="organizations.current?.organizationName"
+      :description="section === 'ponds' ? 'Chọn cơ sở để quản lý ao nuôi.' : 'Chọn cơ sở và ao để quản lý vụ nuôi.'" />
+    <PageHeader v-else :title="titles[section]" description="Chọn phạm vi làm việc để mở dữ liệu tương ứng." />
     <va-alert v-if="error" color="danger" role="alert">{{ error }} <va-button size="small" preset="secondary" @click="retry">Thử lại</va-button></va-alert>
     <va-alert v-else-if="unavailableScope" color="warning" role="status">Không tìm thấy phạm vi trong liên kết. Chọn lại từ danh sách bên dưới.</va-alert>
     <EmptyState v-if="!farms.loading && !farms.error && !farms.items.length" title="Chưa có cơ sở nuôi">

@@ -13,6 +13,7 @@ import {
   type FarmResponse, type HarvestLot, type Pond,
 } from '../../types'
 import BatchVersionList from './BatchVersionList.vue'
+import { recordingStatuses } from './batch-lifecycle'
 import { detailsRows } from './farming-log-details'
 
 type Section = 'general' | 'logs' | 'harvest' | 'history'
@@ -40,7 +41,7 @@ const tabs = [
 const logStatuses = { DRAFT: 'Bản nháp', CONFIRMED: 'Đã chứng thực', REVOKED: 'Đã thu hồi' }
 const logColors = { DRAFT: 'secondary', CONFIRMED: 'success', REVOKED: 'danger' }
 const params = computed(() => ({ farmId: props.farmId, pondId: props.pondId, batchId: props.batch.id }))
-const canCreateLog = computed(() => props.pond?.permissions?.includes('LOG_CREATE'))
+const canCreateLog = computed(() => recordingStatuses.has(props.batch.status) && props.pond?.permissions?.includes('LOG_CREATE'))
 const canEditBatch = computed(() => props.pond?.permissions?.includes('BATCH_EDIT'))
 const number = new Intl.NumberFormat('vi-VN')
 
@@ -82,9 +83,9 @@ watch([section, retry], async ([current], _, onCleanup) => {
           <RouterLink :to="{ name: 'farms' }">{{ farmName || 'Cơ sở nuôi' }}</RouterLink>
           <span aria-hidden="true">/</span>
           <RouterLink :to="{ name: 'ponds', params: { farmId } }">{{ pond?.pond_name || 'Ao nuôi' }}</RouterLink>
-          <span aria-hidden="true">/</span><span aria-current="page">{{ batch.batch_code }}</span>
+          <span aria-hidden="true">/</span><span class="farmer-code" :title="batch.batch_code" aria-current="page">{{ batch.batch_code }}</span>
         </nav>
-        <h2 id="batch-detail-name">{{ SPECIES_LABELS[batch.species] }} · {{ batch.batch_code }}</h2>
+        <h2 id="batch-detail-name">{{ SPECIES_LABELS[batch.species] }}</h2>
         <va-badge :color="badgeColor" :text="STATUS_LABELS[batch.status]" />
       </div>
       <va-button preset="secondary" icon="close" @click="emit('close')">Đóng</va-button>
@@ -115,7 +116,7 @@ watch([section, retry], async ([current], _, onCleanup) => {
         <section class="detail-card">
           <h3>Thông tin vụ nuôi</h3>
           <dl class="facts">
-            <div><dt>Mã vụ</dt><dd>{{ batch.batch_code }}</dd></div>
+            <div class="drawer-batch-code"><dt>Mã vụ</dt><dd><input :value="batch.batch_code" readonly aria-label="Mã vụ nuôi" @focus="($event.target as HTMLInputElement).select()" /></dd></div>
             <div><dt>Loại thủy sản</dt><dd>{{ SPECIES_LABELS[batch.species] }}</dd></div>
             <div><dt>{{ batch.status === 'PREPARING' ? 'Ngày dự kiến thả giống' : 'Ngày thả giống' }}</dt><dd>{{ day(batch.stocking_date) }}</dd></div>
             <div><dt>Số lượng giống</dt><dd>{{ number.format(batch.seed_quantity) }}</dd></div>
@@ -133,7 +134,7 @@ watch([section, retry], async ([current], _, onCleanup) => {
           </dl>
         </section>
         <section class="detail-card">
-          <h3>Trạng thái và tiến độ</h3>
+          <h3>Trạng thái và mốc thời gian</h3>
           <dl class="facts">
             <div><dt>Trạng thái hiện tại</dt><dd>{{ STATUS_LABELS[batch.status] }}</dd></div>
             <div><dt>{{ batch.status === 'PREPARING' ? 'Ngày dự kiến thả giống' : 'Bắt đầu vụ' }}</dt><dd>{{ day(batch.stocking_date) }}</dd></div>
@@ -224,6 +225,8 @@ h3 { margin: 0 0 10px; font-size: 1rem; }
 .facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 0; }
 dt, small { display: block; color: var(--app-muted); font-size: .8rem; }
 dd { margin: 4px 0 0; font-weight: 600; }
+.drawer-batch-code { grid-column: 1 / -1; }
+.drawer-batch-code input { width: 100%; min-height: 48px; padding: 6px 10px; border: 1px solid var(--app-line); border-radius: 8px; background: var(--app-canvas); color: inherit; font: inherit; }
 .record-list { list-style: none; padding: 0; margin: 10px 0 0; }
 .record-list li + li { border-top: 1px solid var(--app-line); }
 summary { display: list-item; padding: 10px 0; min-height: 44px; cursor: pointer; }

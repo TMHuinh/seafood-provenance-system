@@ -7,6 +7,7 @@ import { useAuthStore } from '../stores/auth.store'
 import { useOrganizationsStore } from '../stores/organizations.store'
 import { roleLabels as organizationRoleLabels } from '../pages/organizations/model'
 import { ROLE_LABELS } from '../types'
+import FarmingDialog from './farming/FarmingDialog.vue'
 import { farmingNavigation, matchesFarmingRoute } from './farming/farming-navigation'
 
 defineProps<{ collapsed?: boolean }>()
@@ -25,6 +26,11 @@ function switchOrganization(event: Event) {
 }
 
 const mobileMenuOpen = ref(false)
+const farmerSheet = ref<'production' | 'more'>()
+const farmerSheetOpen = computed({
+  get: () => !!farmerSheet.value,
+  set: (open: boolean) => { if (!open) farmerSheet.value = undefined },
+})
 const mobileToggle = ref<HTMLButtonElement | null>(null)
 const distributorToggle = ref<HTMLButtonElement | null>(null)
 const drawerTrigger = ref<HTMLElement | null>(null)
@@ -36,6 +42,10 @@ watch(
   () => {
     if (mobileMenuOpen.value) {
       mobileMenuOpen.value = false
+      document.getElementById('main-content')?.focus()
+    }
+    if (farmerSheetOpen.value) {
+      farmerSheetOpen.value = false
       document.getElementById('main-content')?.focus()
     }
     if (accountMenu.value) accountMenu.value.open = false
@@ -156,13 +166,13 @@ const navigation = computed(() => {
       : []),
   ]
 })
-const farmerMobileNavigation = computed(() => {
-  const names = ['home', 'farm-ponds', 'farm-batches', 'farm-logs']
-  return names.flatMap(name => {
-    const item = navigation.value.find(entry => entry.name === name)
-    return item ? [item] : []
-  })
-})
+const productionNames = ['farms', 'farm-ponds', 'farm-batches']
+const farmerPrimaryNames = ['home', 'farm-logs', 'farm-harvest']
+const farmerProduction = computed(() => navigation.value.filter(item => productionNames.includes(item.name)))
+const farmerMore = computed(() => navigation.value.filter(item => ![...productionNames, ...farmerPrimaryNames].includes(item.name)))
+function farmerTab(name: string) {
+  return navigation.value.find(item => item.name === name)
+}
 const pageTitles: Record<string, string> = {
   home: 'Tổng quan',
   organizations: 'Thông tin đơn vị',
@@ -233,6 +243,10 @@ const breadcrumbs = computed(() => {
     label: isTransporter.value && name === 'home' ? 'Tổng quan vận chuyển' : pageTitles[name],
     params: name === 'ponds' ? { farmId } : name === 'pond-batches' ? { farmId, pondId } : {},
   }))
+})
+const mobileParent = computed(() => {
+  if (route.name === 'ponds' && employee.value && activeOrg.value?.farms.length === 1) return undefined
+  return breadcrumbs.value.at(-2)
 })
 const roleName = computed(() => activeOrg.value
   ? organizationRoleLabels[activeOrg.value.role] : authStore.user?.role ? ROLE_LABELS[authStore.user.role] : '')
@@ -338,6 +352,8 @@ async function handleHome() {
         </div>
       </div>
 
+      <div v-if="isFarmer" class="farmer-sidebar-art" aria-hidden="true" />
+
       <div v-if="!isAuthenticated" class="navbar-actions">
         <va-button preset="secondary" size="small" @click="router.push({ name: 'login' })"
           >Đăng nhập</va-button
@@ -346,9 +362,9 @@ async function handleHome() {
       </div>
     </div>
   </header>
-  <header v-if="showNavbar && isAuthenticated" class="workspace-topbar" :class="{ 'is-distributor': usesDrawer }">
+  <header v-if="showNavbar && isAuthenticated" class="workspace-topbar" :class="{ 'is-distributor': usesDrawer, 'farmer-topbar': isFarmer }">
     <div class="topbar-leading">
-      <button v-if="usesDrawer" ref="distributorToggle" type="button" class="distributor-mobile-toggle sidebar-toggle"
+      <button v-if="isDistributor" ref="distributorToggle" type="button" class="distributor-mobile-toggle sidebar-toggle"
         aria-label="Mở điều hướng" :aria-expanded="mobileMenuOpen" aria-controls="workspace-navigation" @click="openDistributorNavigation">
         <va-icon name="menu" size="22px" aria-hidden="true" />
       </button>
@@ -363,6 +379,13 @@ async function handleHome() {
       >
         <va-icon :name="collapsed ? 'menu_open' : 'menu'" size="22px" aria-hidden="true" />
       </button>
+      <RouterLink v-if="isFarmer && mobileParent" class="farmer-mobile-back" :aria-label="'Về ' + mobileParent.label"
+        :to="{ name: mobileParent.name, params: mobileParent.params }">
+        <VaIcon name="arrow_back" aria-hidden="true" />
+      </RouterLink>
+      <RouterLink v-else-if="isFarmer" class="farmer-mobile-brand" :to="{ name: 'home' }" aria-label="Thủy sản Xanh — Trang chủ">
+        <img src="/logo.png" alt="" width="32" height="32" />
+      </RouterLink>
       <nav class="breadcrumbs" aria-label="Vị trí hiện tại">
         <ol>
           <li v-if="isDistributor && route.name !== 'distributor-overview'" class="distributor-home-crumb">
@@ -419,15 +442,48 @@ async function handleHome() {
     </details>
   </header>
   <nav v-if="showNavbar && isAuthenticated && isFarmer" class="farmer-bottom-nav" aria-label="Điều hướng nhanh">
-    <RouterLink v-for="item in farmerMobileNavigation" :key="item.name" :to="{ name: item.name }"
-      :class="{ active: item.active }" :aria-current="item.active ? 'page' : undefined">
-      <VaIcon :name="item.icon" size="22px" aria-hidden="true" />
-      <span>{{ item.name === 'farm-logs' ? 'Nhật ký' : item.label }}</span>
+    <RouterLink :to="{ name: 'home' }" :class="{ active: route.name === 'home' }">
+      <VaIcon name="dashboard" aria-hidden="true" /><span>Tổng quan</span>
     </RouterLink>
-    <button type="button" :aria-expanded="mobileMenuOpen" aria-controls="workspace-navigation" @click="openDistributorNavigation">
-      <VaIcon name="more_horiz" size="22px" aria-hidden="true" /><span>Khác</span>
+    <button v-if="farmerProduction.length" type="button" aria-haspopup="dialog" :aria-expanded="farmerSheet === 'production'"
+      :class="{ active: farmerProduction.some(item => item.active) }" @click="farmerSheet = 'production'">
+      <VaIcon name="layers" aria-hidden="true" /><span>Sản xuất</span>
+    </button>
+    <RouterLink v-if="farmerTab('farm-logs')" :to="{ name: 'farm-logs' }"
+      :class="{ active: farmerTab('farm-logs')?.active }" :aria-current="farmerTab('farm-logs')?.active ? 'page' : undefined">
+      <VaIcon name="edit_note" aria-hidden="true" /><span>Nhật ký</span>
+    </RouterLink>
+    <RouterLink v-if="farmerTab('farm-harvest')" :to="{ name: 'farm-harvest' }"
+      :class="{ active: farmerTab('farm-harvest')?.active }" :aria-current="farmerTab('farm-harvest')?.active ? 'page' : undefined">
+      <VaIcon name="agriculture" aria-hidden="true" /><span>Thu hoạch</span>
+    </RouterLink>
+    <button type="button" aria-haspopup="dialog" :aria-expanded="farmerSheet === 'more'"
+      :class="{ active: route.name === 'personal-profile' || farmerMore.some(item => item.active) }" @click="farmerSheet = 'more'">
+      <VaIcon name="more_horiz" aria-hidden="true" /><span>Thêm</span>
     </button>
   </nav>
+  <FarmingDialog v-if="showNavbar && isAuthenticated && isFarmer" v-model="farmerSheetOpen" class="farmer-nav-sheet"
+    :title="farmerSheet === 'production' ? 'Sản xuất' : 'Thêm'">
+    <nav :aria-label="farmerSheet === 'production' ? 'Sản xuất' : 'Chức năng khác'">
+      <RouterLink v-for="item in (farmerSheet === 'production' ? farmerProduction : farmerMore)" :key="item.name"
+        :class="{ active: item.active }" :aria-current="item.active ? 'page' : undefined"
+        :to="{ name: item.name, params: 'orgId' in item ? { orgId: String(item.orgId) } : {} }" @click="farmerSheetOpen = false">
+        <VaIcon :name="item.icon" aria-hidden="true" />{{ item.label }}<VaIcon name="chevron_right" aria-hidden="true" />
+      </RouterLink>
+      <RouterLink v-if="farmerSheet === 'more'" :to="{ name: 'personal-profile' }" @click="farmerSheetOpen = false">
+        <VaIcon name="person" aria-hidden="true" />Hồ sơ cá nhân<VaIcon name="chevron_right" aria-hidden="true" />
+      </RouterLink>
+    </nav>
+    <label v-if="farmerSheet === 'more' && organizations.memberships.length > 1">
+      Đơn vị đang làm việc
+      <select :value="organizations.activeId" @change="switchOrganization($event); farmerSheetOpen = false">
+        <option v-for="item in organizations.memberships" :key="item.organizationId" :value="item.organizationId">
+          {{ item.organizationName }} · {{ organizationRoleLabels[item.role] }}
+        </option>
+      </select>
+    </label>
+    <template #actions><VaButton preset="secondary" @click="farmerSheetOpen = false">Đóng</VaButton></template>
+  </FarmingDialog>
 </template>
 
 <style scoped>
@@ -933,11 +989,5 @@ async function handleHome() {
 }
 @media (max-width: 600px) {
   .workspace-topbar.is-distributor .account-label--distributor { display: none; }
-}
-@media (max-width: 767px) {
-  .farmer-bottom-nav { position: fixed; z-index: 90; inset: auto 0 0; display: flex; justify-content: space-around; padding: 6px 6px calc(6px + env(safe-area-inset-bottom)); border-top: 1px solid var(--app-line); background: var(--app-surface); box-shadow: 0 -4px 16px rgb(18 68 78 / 8%); }
-  .farmer-bottom-nav :is(a, button) { flex: 1 1 0; min-width: 0; min-height: 52px; display: grid; place-content: center; justify-items: center; gap: 2px; padding: 4px; border: 0; border-radius: 10px; background: transparent; color: var(--app-muted); font: inherit; font-size: 11px; line-height: 1.2; text-decoration: none; cursor: pointer; }
-  .farmer-bottom-nav .active { color: var(--app-primary-dark); background: var(--app-primary-soft); font-weight: 700; }
-  .farmer-bottom-nav :is(a, button):focus-visible { outline: 2px solid var(--app-primary); outline-offset: -2px; }
 }
 </style>

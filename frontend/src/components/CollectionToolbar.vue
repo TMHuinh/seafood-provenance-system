@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { VaInput, VaSelect } from 'vuestic-ui'
+import { computed, ref, useId, watch } from 'vue'
+import { VaIcon, VaInput, VaSelect } from 'vuestic-ui'
 defineOptions({ inheritAttrs: false })
 const props = withDefaults(
   defineProps<{
@@ -20,6 +20,7 @@ const props = withDefaults(
     quickStatusValues?: string[]
     statusCounts?: Record<string, number>
     searchIcon?: boolean
+    farmer?: boolean
   }>(),
   {
     status: '',
@@ -39,6 +40,32 @@ const emit = defineEmits<{
   clear: []
 }>()
 const pages = computed(() => Math.max(1, Math.ceil(props.total / props.pageSize)))
+const filtersOpen = ref(false)
+const filtersId = useId()
+const statusTabs = ref<HTMLElement>()
+const moreTabs = ref(false)
+function measureTabs() {
+  const tabs = statusTabs.value
+  moreTabs.value = Boolean(tabs && tabs.scrollLeft + tabs.clientWidth < tabs.scrollWidth - 2)
+}
+
+watch(statusTabs, (tabs, _, onCleanup) => {
+  if (!props.farmer || !tabs) return
+  const observer = new ResizeObserver(measureTabs)
+  observer.observe(tabs)
+  onCleanup(() => observer.disconnect())
+  measureTabs()
+})
+
+watch(() => props.status, () => {
+  const tabs = statusTabs.value
+  const active = tabs?.querySelector<HTMLElement>('[aria-pressed="true"]')
+  if (!props.farmer || !tabs || !active) return
+  const start = active.offsetLeft
+  const end = start + active.offsetWidth
+  if (start < tabs.scrollLeft) tabs.scrollLeft = start
+  else if (end > tabs.scrollLeft + tabs.clientWidth - 18) tabs.scrollLeft = end - tabs.clientWidth + 26
+}, { flush: 'post' })
 const quickStatusOptions = computed(() => props.quickStatusValues.length
   ? props.statuses.filter(option => props.quickStatusValues.includes(option.value))
   : props.statuses)
@@ -50,17 +77,20 @@ function clearFilters() {
 }
 </script>
 <template>
-  <div v-bind="$attrs" class="collection-toolbar" :class="{ 'collection-board': board }">
-    <div v-if="board && statuses.length" class="status-tabs" role="group" aria-label="Lọc theo trạng thái">
-      <button type="button" :aria-pressed="!status" @click="emit('update:status', '')">Tất cả<span v-if="statusCounts"> ({{ (statusCounts[''] ?? 0).toLocaleString('vi-VN') }})</span></button>
-      <button v-for="option in quickStatusOptions" :key="option.value" type="button"
-        :aria-pressed="status === option.value" @click="emit('update:status', option.value)">
-        {{ option.label }}<span v-if="statusCounts"> ({{ (statusCounts[option.value] ?? 0).toLocaleString('vi-VN') }})</span>
-      </button>
+  <div v-bind="$attrs" class="collection-toolbar" :class="{ 'collection-board': board && !farmer, 'farmer-collection': farmer }">
+    <div v-if="board && statuses.length && !(farmer && compactStatuses)" :class="farmer ? 'farmer-tabs-frame' : 'collection-filter-contents'">
+      <div ref="statusTabs" class="status-tabs" role="group" aria-label="Lọc theo trạng thái" @scroll.passive="farmer && measureTabs()">
+        <button type="button" :aria-pressed="!status" @click="emit('update:status', '')">Tất cả<span v-if="statusCounts"> ({{ (statusCounts[''] ?? 0).toLocaleString('vi-VN') }})</span></button>
+        <button v-for="option in quickStatusOptions" :key="option.value" type="button"
+          :aria-pressed="status === option.value" @click="emit('update:status', option.value)">
+          {{ option.label }}<span v-if="statusCounts"> ({{ (statusCounts[option.value] ?? 0).toLocaleString('vi-VN') }})</span>
+        </button>
+      </div>
+      <span v-if="farmer && moreTabs" class="farmer-tabs-more" aria-hidden="true"><VaIcon name="chevron_right" /></span>
     </div>
     <div class="filters">
-      <label v-if="!vuestic"
-        >Tìm kiếm<input
+      <label v-if="!vuestic" :class="{ 'farmer-search': farmer }"
+        ><span :class="{ 'farmer-visually-hidden': farmer }">Tìm kiếm</span><VaIcon v-if="farmer" name="search" aria-hidden="true" /><input
           type="search"
           :value="query"
           :placeholder="searchPlaceholder"
@@ -70,7 +100,12 @@ function clearFilters() {
         @update:model-value="emit('update:query', String($event ?? ''))">
         <template v-if="searchIcon" #prependInner><span class="material-icons" aria-hidden="true">search</span></template>
       </va-input>
-      <slot name="status-filter">
+      <button v-if="farmer && (compactStatuses || $slots.filters)" type="button" class="farmer-filter-toggle"
+        :aria-expanded="filtersOpen" :aria-controls="filtersId" @click="filtersOpen = !filtersOpen">
+        <VaIcon name="tune" aria-hidden="true" /> Bộ lọc
+      </button>
+      <div :class="farmer ? ['farmer-filter-controls', { 'is-open': filtersOpen }] : 'collection-filter-contents'" :id="farmer ? filtersId : undefined">
+        <slot name="status-filter">
         <label v-if="(!board || compactStatuses) && statuses.length && !vuestic">
           Trạng thái
           <select :value="status" @change="emit('update:status', ($event.target as HTMLSelectElement).value)">
@@ -81,8 +116,9 @@ function clearFilters() {
         <va-select v-if="(!board || compactStatuses) && statuses.length && vuestic"
           :model-value="status" :options="statusOptions" value-by="value" text-by="label" label="Trạng thái" input-aria-label="Trạng thái"
           @update:model-value="emit('update:status', String($event ?? ''))" />
-      </slot>
-      <slot name="filters" />
+        </slot>
+        <slot name="filters" />
+      </div>
       <button v-if="board && (query || status || extraFiltersActive)" type="button" class="clear-filters" @click="clearFilters">
         Xóa bộ lọc
       </button>
@@ -223,6 +259,7 @@ button:focus-visible {
   border-radius: var(--app-radius);
   background: var(--app-surface);
 }
+.collection-filter-contents { display: contents; }
 .collection-board :is(.status-tabs, .filters, .collection-navigation) {
   padding: 12px clamp(12px, 2vw, 20px);
 }

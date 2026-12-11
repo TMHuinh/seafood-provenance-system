@@ -71,8 +71,8 @@ const activeStaff = computed(() => (data.value?.staff ?? []).filter(item =>
 const pendingActivations = computed(() => (data.value?.activations ?? []).filter(item =>
   !farmId.value || item.farmId === farmId.value).length)
 const canRecord = computed(() => ponds.value.some(pond => pond.actions.includes('LOG_CREATE')))
-const activeBatches = computed(() => (data.value?.summary.summary.byStatus?.GROWING ?? 0)
-  + (data.value?.summary.summary.byStatus?.READY_FOR_HARVEST ?? 0))
+const readyBatches = computed(() => data.value?.summary.summary.byStatus?.READY_FOR_HARVEST ?? 0)
+const activeBatches = computed(() => (data.value?.summary.summary.byStatus?.GROWING ?? 0) + readyBatches.value)
 const todaysLogs = computed(() => (data.value?.detailed ?? []).flatMap(item => item.ownLogs.filter(log => vietnamDay(log.log_date) === today && log.lifecycle_status !== 'REVOKED')))
 const tasks = computed(() => (data.value?.detailed ?? []).flatMap(item => {
   const logs = item.canConfirm ? item.logs.filter(log => log.lifecycle_status === 'DRAFT') : []
@@ -130,9 +130,9 @@ function canLog(batch: BatchItem) {
 
 <template>
   <main class="page-container farming-dashboard">
-    <PageHeader :title="owner ? 'Tổng quan nuôi trồng' : 'Việc của tôi'"
+    <PageHeader :title="`Xin chào, ${auth.fullName}`"
       :context="owner ? undefined : facilities[0]?.name"
-      :description="owner ? 'Theo dõi sản xuất và xử lý hồ sơ của đơn vị.' : undefined">
+      :description="owner ? 'Theo dõi hoạt động nuôi trồng và các hồ sơ cần xử lý.' : 'Theo dõi ao được giao và công việc của bạn.'">
       <template #actions>
         <VaButton v-if="employee && canRecord" icon="edit_note" :to="recordDestination">Ghi nhật ký</VaButton>
         <VaButton v-else-if="owner" icon="domain" :to="{ name: 'farms' }">Quản lý cơ sở</VaButton>
@@ -162,7 +162,7 @@ function canLog(batch: BatchItem) {
       <template v-else-if="data">
         <OwnerDashboard v-if="owner" :tasks="tasks" :batches="recentBatches" :yield-rows="yieldRows" :farm-yield="farmYield" :ponds="pondRecords"
           :farm-count="farmId ? 1 : facilities.length" :pond-count="ponds.length" :active-batches="activeBatches"
-          :staff-count="activeStaff.length" :pending-activations="pendingActivations" :unassigned="unassigned"
+          :ready-batches="readyBatches" :staff-count="activeStaff.length" :pending-activations="pendingActivations" :unassigned="unassigned"
           :organization-id="organizations.activeId" :farm-id="farmId" />
         <EmployeeDashboard v-else :ponds="pondRecords" :batches="recentBatches" :drafts="ownDrafts" :tasks="tasks"
           :today-count="todaysLogs.length" />

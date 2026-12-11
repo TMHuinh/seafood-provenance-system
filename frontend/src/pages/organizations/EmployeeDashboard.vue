@@ -13,12 +13,12 @@ defineProps<{
 
 <template>
   <div class="dashboard-layout dashboard-columns">
-    <section class="dashboard-panel dashboard-priority">
+    <section class="dashboard-panel dashboard-ponds">
       <header class="dashboard-panel-head">
         <div class="dashboard-heading"><VaIcon name="water" aria-hidden="true" /><h2>Ao được giao</h2></div>
         <RouterLink :to="{ name: 'farm-ponds' }">Xem tất cả ({{ ponds.length }})</RouterLink>
       </header>
-      <DashboardRecords :records="ponds.slice(0, 6)" empty="Chưa có ao được giao." />
+      <DashboardRecords :records="ponds.slice(0, 6)" icon="water" empty="Chưa có ao được giao." />
     </section>
     <section class="dashboard-panel">
       <header class="dashboard-panel-head">

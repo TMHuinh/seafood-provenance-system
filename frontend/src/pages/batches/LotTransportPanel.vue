@@ -164,13 +164,18 @@ defineExpose({ requestBack })
 <template>
   <section v-if="transportLot" aria-labelledby="lot-transport-title">
     <h2 id="lot-transport-title" tabindex="-1">{{ canCreateTransport ? 'Vận chuyển' : 'Lịch sử vận chuyển' }} {{ lot.lot_code }}</h2>
-      <p>Khối lượng lô: {{ transportLot.quantity }} kg</p>
+      <div v-if="auth.user?.role === 'FARMER'" class="transport-context">
+        <div><span>Lô thu hoạch</span><strong>{{ lot.lot_code }}</strong></div>
+        <div><span>Khối lượng lô</span><strong>{{ transportLot.quantity.toLocaleString('vi-VN') }} kg</strong></div>
+        <div v-if="transportDataLoaded && canCreateTransport"><span>Còn có thể vận chuyển</span><strong>{{ remainingTransportQuantity.toLocaleString('vi-VN') }} kg</strong></div>
+      </div>
+      <p v-else>Khối lượng lô: {{ transportLot.quantity }} kg</p>
       <p v-if="canCreateTransport">Chọn nhà phân phối nhận lô. Người vận chuyển cập nhật tiến độ, nhà phân phối xác nhận đã nhận hàng.</p>
       <va-alert v-if="canCreateTransport && transportDataLoaded && !recipients.length" color="warning" class="message">Chưa có nhà phân phối liên kết với tài khoản đang hoạt động.</va-alert>
       <va-alert v-if="transportError" color="danger" class="message" role="alert">{{ transportError }} <va-button v-if="!transportDataLoaded" preset="secondary" size="small" @click="openTransport(transportLot)">Thử lại</va-button></va-alert>
       <p v-if="transportLoading" role="status">Đang tải lịch sử để tính khối lượng còn lại…</p>
       <template v-if="transportDataLoaded && canCreateTransport">
-        <p>Khối lượng còn có thể vận chuyển: <strong>{{ remainingTransportQuantity.toLocaleString('vi-VN') }} kg</strong></p>
+        <p v-if="auth.user?.role !== 'FARMER'">Khối lượng còn có thể vận chuyển: <strong>{{ remainingTransportQuantity.toLocaleString('vi-VN') }} kg</strong></p>
         <va-alert v-if="remainingTransportQuantity === 0" color="success" class="message" role="status">Lô này đã vận chuyển đủ {{ transportLot.quantity.toLocaleString('vi-VN') }} kg. Không thể tạo thêm chuyến.</va-alert>
         <form v-else class="harvest-form" @submit.prevent="saveTransport">
           <p class="generated-code-hint wide">Mã chuyến sẽ được tạo tự động khi lưu.</p>
@@ -237,6 +242,11 @@ defineExpose({ requestBack })
 .transport-filter { display: grid; max-width: 260px; gap: 6px; }
 .transport-filter select { min-height: 44px; width: 100%; padding: 6px 12px; border: 1px solid var(--app-control-line); border-radius: var(--app-control-radius); background: var(--app-surface); color: var(--app-ink); font: inherit; }
 .trip-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; color: var(--app-primary-dark); }
+.transport-context { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 16px; border: 1px solid var(--app-line); border-radius: var(--app-radius); background: var(--app-primary-soft); }
+.transport-context div { display: grid; gap: 5px; min-width: 0; }
+.transport-context span { color: var(--app-muted); font-size: .8rem; }
+.transport-context strong { overflow-wrap: anywhere; font-size: .9rem; font-variant-numeric: tabular-nums; }
+@media (max-width: 600px) { .transport-context { grid-template-columns: 1fr 1fr; padding: 12px; } .transport-context div:first-child { grid-column: 1 / -1; } }
 .trip-status { padding: 4px 8px; border-radius: var(--app-pill-radius); color: var(--app-muted); background: var(--app-canvas); font-size: var(--app-text-xs); font-weight: 650; }
 .trip-status[data-status="IN_TRANSIT"] { color: var(--app-info); background: var(--app-info-soft); }
 .trip-status[data-status="PENDING"] { color: var(--app-warning); background: var(--app-warning-soft); }

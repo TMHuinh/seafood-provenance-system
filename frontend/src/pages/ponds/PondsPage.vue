@@ -213,6 +213,11 @@ onUnmounted(() => { ++contextVersion })
       {{ loadError }} <va-button preset="secondary" size="small" @click="loadContext()">Thử lại</va-button>
     </va-alert>
 
+    <div v-if="farmer && !loading && !loadError" class="farm-list-summary" aria-label="Ao trong danh sách đã tải">
+      <div><va-icon name="water" aria-hidden="true" /><span>Ao nuôi</span><strong>{{ items.length }}</strong></div>
+      <div><va-icon name="check_circle" aria-hidden="true" /><span>Hoạt động</span><strong>{{ items.filter(pond => pond.status === 'ACTIVE').length }}</strong></div>
+      <div><va-icon name="build" aria-hidden="true" /><span>Bảo trì</span><strong>{{ items.filter(pond => pond.status === 'MAINTENANCE').length }}</strong></div>
+    </div>
     <CollectionToolbar :board="farmer" v-model:query="query" v-model:status="filterStatus" v-model:page="listPage" :statuses="statuses" search-placeholder="Mã ao hoặc tên ao…"  :total="filteredItems.length" :page-size="listPageSize" :loading="loading" label="ao trong danh sách đã tải">
     <LoadingState v-if="loading" />
     <va-inner-loading v-else :loading="false">
@@ -230,7 +235,7 @@ onUnmounted(() => { ++contextVersion })
           <dl class="record-facts">
             <div><dt>Trạng thái</dt><dd><va-badge :color="statusColors[pond.status]" :text="statusLabels[pond.status]" /></dd></div>
             <div><dt>Diện tích</dt><dd>{{ pond.area === null ? '—' : `${pond.area} ha` }}</dd></div>
-            <div><dt>Điều kiện ao</dt><dd>{{ pond.water_type || 'Chưa cập nhật' }}<span v-if="pond.depth !== null"> · {{ pond.depth }} m</span></dd></div>
+            <div><dt>Điều kiện ao</dt><dd>{{ pond.water_type || 'Chưa cập nhật' }}<span v-if="pond.depth != null"> · {{ pond.depth }} m</span></dd></div>
           </dl>
           <div class="record-actions">
             <va-button preset="secondary" :to="{ name: 'pond-detail', params: { farmId, pondId: pond.id } }">Chi tiết</va-button>
@@ -297,7 +302,7 @@ onUnmounted(() => { ++contextVersion })
     </CollectionToolbar>
 
     <!-- Modal Form -->
-    <va-modal title="pond-form-title" :model-value="showForm" @update:model-value="(open: boolean) => { if (!open) close() }" :mobile-fullscreen="farmer" :before-close="formDismiss" close-button aria-close-label="Đóng biểu mẫu" :no-dismiss="saving" hide-default-actions overlay-opacity="0.5">
+    <va-modal :class="{ 'farmer-modal': farmer }" title="pond-form-title" :model-value="showForm" @update:model-value="(open: boolean) => { if (!open) close() }" :mobile-fullscreen="farmer" :before-close="formDismiss" close-button aria-close-label="Đóng biểu mẫu" :no-dismiss="saving" hide-default-actions overlay-opacity="0.5">
       <template #header>
         <h2 id="pond-form-title" class="modal-title">{{ editingId ? 'Cập nhật ao nuôi' : 'Tạo ao nuôi mới' }}</h2>
       </template>

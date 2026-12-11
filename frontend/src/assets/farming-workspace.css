@@ -1,4 +1,45 @@
-/* Farming views use the same workspace tokens and shell as dispatch and receiving. */
+/* Farm workspace and its teleported dialogs share a palette. */
+.farming-workspace, .farmer-modal {
+  --app-ink: #102a36;
+  --app-muted: #506578;
+  --app-primary: #0d9488;
+  --app-primary-dark: #08675d;
+  --app-primary-soft: #e1f6f1;
+  --app-success: #08783f;
+  --app-warning: #965506;
+  --app-danger: #b42323;
+  --app-info: #075985;
+  --app-success-soft: #e0f7e9;
+  --app-warning-soft: #fff4df;
+  --app-danger-soft: #fff0ed;
+  --app-info-soft: #e6f4ff;
+  --app-canvas: #f3f7f8;
+  --app-surface: #fff;
+  --app-line: #dbe8ed;
+  --app-sidebar: #092d35;
+  --dist-sidebar-end: #12434b;
+  --dist-sidebar-active: #087b72;
+  --app-sidebar-text: #d4eaed;
+  --app-accent: #b8ecd9;
+  --app-divider: #31626a;
+  --app-control-line: #bacbd2;
+  --app-radius: 15px;
+  --app-control-radius: 10px;
+  --app-sidebar-width: 232px;
+  --app-sidebar-collapsed-width: 72px;
+  --app-content-width: 1680px;
+  --app-shadow: 0 1px 2px rgb(16 42 54 / 5%);
+  --va-primary: var(--app-primary-dark);
+  --va-success: var(--app-success);
+  --va-warning: var(--app-warning);
+  --va-danger: var(--app-danger);
+  --va-info: var(--app-info);
+}
+.farmer-modal :is(.va-modal__inner, .va-modal__container) { border-radius: var(--app-radius); box-shadow: 0 20px 60px rgb(6 52 61 / 20%); }
+.farmer-modal .va-modal__dialog h2 { color: var(--app-ink); font-weight: 700; }
+.farmer-modal .form-section-heading { color: var(--app-primary-dark); }
+.farmer-modal :is(.modern-form, .harvest-form) { gap: 16px; }
+.farming-workspace > .workspace-content { background: var(--app-canvas); }
 .farming-workspace .workspace-content {
   min-width: 0;
 }
@@ -45,11 +86,11 @@
   display: grid;
   place-items: center;
   width: 42px;
-  height: 42px;
-  border-radius: 14px;
+  min-height: 42px;
+  border-radius: 12px;
   background: var(--app-primary-soft);
 }
-.farming-dashboard .dashboard-metrics .va-icon { color: var(--app-primary); }
+.farming-dashboard .dashboard-metrics .va-icon { color: var(--app-primary-dark); }
 .farming-dashboard .dashboard-metrics [data-tone="info"] .va-icon { color: var(--app-info); background: var(--app-info-soft); }
 .farming-dashboard .dashboard-metrics [data-tone="success"] .va-icon { color: var(--app-success); background: var(--app-success-soft); }
 .farming-dashboard .dashboard-metrics dt, .farming-dashboard .dashboard-muted { color: var(--app-muted); font-size: .875rem; }
@@ -59,11 +100,6 @@
 .farming-dashboard .dashboard-panel-head a { min-height: var(--app-control-height); }
 .farming-dashboard .dashboard-heading { display: flex; align-items: flex-start; gap: var(--app-space-3); }
 .farming-dashboard .dashboard-heading > .va-icon { color: var(--app-primary-dark); }
-.farming-dashboard .dashboard-priority .dashboard-panel-head {
-  padding: var(--app-space-3);
-  background: var(--app-primary-soft);
-  border-radius: var(--app-control-radius);
-}
 .farming-dashboard .dashboard-muted { margin: 4px 0; }
 .farming-dashboard .dashboard-count { padding: 2px 10px; color: var(--app-primary); background: var(--app-primary-soft); border-radius: var(--app-pill-radius); font-weight: 700; }
 .farming-dashboard :is(.dashboard-records, .dashboard-yield, .dashboard-checklist) { list-style: none; margin: 0; padding: 0; }
@@ -72,21 +108,284 @@
 .farming-dashboard .dashboard-records a:hover strong { color: var(--app-primary); text-decoration: underline; }
 .farming-dashboard .dashboard-records small { display: block; color: var(--app-muted); }
 .farming-dashboard .dashboard-record-action { font-size: .8rem; color: var(--app-primary); }
-.farming-dashboard :is(.dashboard-panel-head, .dashboard-checklist) a { display: inline-flex; align-items: center; color: var(--app-primary); }
+.farming-dashboard :is(.dashboard-panel-head, .dashboard-checklist) a { display: inline-flex; align-items: center; color: var(--app-primary-dark); }
 .farming-dashboard .dashboard-checklist a { min-height: 44px; padding-block: 6px; }
 .farming-dashboard .dashboard-yield { display: grid; gap: 10px; }
 .farming-dashboard .dashboard-yield li { display: grid; grid-template-columns: 4rem minmax(12px, 1fr) auto; gap: 8px; align-items: center; font-size: .875rem; }
 .farming-dashboard .dashboard-yield-track { height: 10px; border-radius: var(--app-pill-radius); background: var(--app-primary-soft); }
 .farming-dashboard .dashboard-yield-track span { display: block; height: 100%; border-radius: inherit; background: var(--app-primary); }
+@media (max-width: 1023px) {
+  .farming-workspace .owner-dashboard { grid-template-columns: minmax(0, 1fr); }
+}
 @media (max-width: 767px) {
   .farming-dashboard .dashboard-columns { grid-template-columns: minmax(0, 1fr); }
   .farming-dashboard .dashboard-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .farming-dashboard .dashboard-metrics > div { gap: 4px 8px; min-height: 88px; }
   .farming-dashboard .dashboard-metrics > div:nth-child(odd) { border-inline-start: 0; }
   .farming-dashboard .dashboard-metrics > div:nth-child(n + 3) { border-top: 1px solid var(--app-line); }
-  .farming-dashboard .dashboard-metrics .va-icon { width: 32px; height: 32px; border-radius: 10px; }
+  .farming-dashboard .dashboard-metrics .va-icon { width: 32px; min-height: 32px; border-radius: 10px; }
 }
 .farming-dashboard .dashboard-subheading { margin: 16px 0 4px; font-size: .9rem; }
 .farming-dashboard .dashboard-farm-yield { margin: 0; }
 .farming-dashboard .dashboard-farm-yield > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding-block: 6px; border-bottom: 1px solid var(--app-line); }
 .farming-dashboard .dashboard-farm-yield dd { margin: 0; font-weight: 650; font-variant-numeric: tabular-nums; }
+
+/* Shared surfaces apply to the production, harvest, transport and report views. */
+.farming-workspace .workspace-content :is(.farms-page, .ponds-page, .page-container) {
+  padding: 26px clamp(20px, 2.4vw, 36px) 48px;
+}
+.farming-workspace .record-header {
+  margin-bottom: 20px;
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.farming-workspace .record-header h1 {
+  font-weight: 700;
+  letter-spacing: -.035em;
+}
+.farming-workspace .workspace-content :is(.farms-page, .ponds-page, .page-container):not(.farming-dashboard) > .record-header {
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--app-line);
+}
+.farming-workspace :is(.collection-board, .dashboard-panel, .filter-card, .farmer-production .panel, .farmer-lots .table-scroll) {
+  box-shadow: var(--app-shadow);
+}
+.farming-workspace .collection-board .status-tabs {
+  background: var(--app-surface);
+  border-radius: var(--app-radius) var(--app-radius) 0 0;
+}
+.farming-workspace .collection-board .status-tabs button[aria-pressed="true"] {
+  background: var(--app-primary-soft);
+  color: var(--app-primary-dark);
+  font-weight: 700;
+}
+.farming-workspace :is(.farm-record, .pond-record, .batch-row) { transition: background var(--app-motion); }
+.farming-workspace :is(.record-icon, .species-icon) { color: var(--app-primary-dark); background: var(--app-primary-soft); }
+.farming-workspace :is(.record-facts, .row-facts, table) { font-variant-numeric: tabular-nums; }
+.farming-workspace :is(.filter-card, .farmer-production .panel) { border-color: var(--app-line); }
+.farming-workspace :is(.farmer-lots, .farmer-production) th { background: #eef7f6; color: var(--app-ink); }
+.farming-workspace .farmer-lots .list-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; }
+.farming-workspace .farmer-lots .list-heading p { margin: 0; color: var(--app-ink); font-weight: 650; }
+.farming-workspace .farmer-lots .lot-card { box-shadow: var(--app-shadow); }
+.farming-workspace .farmer-lots .card-actions a { display: inline-flex; align-items: center; min-height: 44px; }
+.farming-workspace .loading-state__card { gap: 16px; box-shadow: var(--app-shadow); }
+.farming-workspace .list-empty { border-style: solid; box-shadow: var(--app-shadow); }
+.farming-workspace .farming-dialog { box-shadow: 0 20px 60px rgb(6 52 61 / 20%); }
+.farming-workspace .farming-dialog h2 { color: var(--app-ink); letter-spacing: -.02em; }
+.farming-workspace .batch-drawer { box-shadow: -12px 0 36px rgb(6 52 61 / 14%); }
+.farming-workspace .batch-drawer .drawer-header { border-bottom: 1px solid var(--app-line); }
+.farming-workspace .batch-drawer .drawer-summary > div { background: var(--app-canvas); border-color: var(--app-line); }
+.farming-workspace .batch-drawer .detail-card { box-shadow: var(--app-shadow); }
+/* Keep the printable document intact while aligning its management controls with the workspace. */
+@media screen {
+  .farming-workspace .lot-report-page .report-toolbar { gap: 16px; }
+  .farming-workspace .lot-report-page .report-toolbar > div { gap: 8px; }
+  .farming-workspace .lot-report-page .report-toolbar a { display: inline-flex; align-items: center; min-height: 44px; }
+  .farming-workspace .lot-report-page .report-sections { gap: 4px 16px; }
+  .farming-workspace .lot-report-page .report-sections a { display: inline-flex; align-items: center; min-height: 40px; color: var(--app-primary-dark); }
+  .farming-workspace .lot-report-page .report-document { box-shadow: var(--app-shadow); }
+}
+.farming-workspace .batch-summary > div { box-shadow: var(--app-shadow); }
+.farming-workspace .batch-summary > div:nth-child(2) .va-icon { color: var(--app-info); background: var(--app-info-soft); }
+.farming-workspace .batch-summary > div:nth-child(3) .va-icon { color: var(--app-success); background: var(--app-success-soft); }
+.farming-workspace .farm-list-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+.farming-workspace .farm-list-summary > div { display: grid; grid-template-columns: 44px minmax(0, 1fr); align-content: center; align-items: center; gap: 3px 12px; min-width: 0; min-height: 94px; padding: 14px 16px; border: 1px solid var(--app-line); border-radius: var(--app-radius); background: var(--app-surface); box-shadow: var(--app-shadow); }
+.farming-workspace .farm-list-summary .va-icon { grid-row: span 2; display: grid; place-items: center; width: 44px; min-width: 44px; height: 44px; min-height: 44px; border-radius: 12px; background: var(--app-primary-soft); color: var(--app-primary-dark); }
+.farming-workspace .farm-list-summary span { color: var(--app-muted); font-size: .82rem; }
+.farming-workspace .farm-list-summary strong { font-size: 1.25rem; font-variant-numeric: tabular-nums; }
+.farming-workspace .dashboard-metrics { gap: 14px; background: transparent; border: 0; }
+.farming-workspace .dashboard-metrics > div {
+  background: var(--app-surface);
+  border: 1px solid var(--app-line);
+  border-radius: var(--app-radius);
+  box-shadow: var(--app-shadow);
+}
+.farming-workspace .dashboard-metrics > div + div { border-inline-start: 1px solid var(--app-line); }
+.farming-workspace .dashboard-panel { box-shadow: var(--app-shadow); }
+.farming-workspace .dashboard-panel-head h2 { color: var(--app-ink); font-weight: 700; }
+.farming-workspace .dashboard-yield-track { height: 12px; }
+.farming-workspace .dashboard-records a { gap: 10px; }
+.farming-workspace .dashboard-quick-actions {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: 1 / -1;
+  gap: 8px;
+}
+.farming-workspace .dashboard-quick-actions a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 1px solid var(--app-line);
+  border-radius: var(--app-control-radius);
+  background: var(--app-surface);
+  color: var(--app-primary-dark);
+  text-align: center;
+  text-decoration: none;
+  font-size: .875rem;
+  font-weight: 650;
+}
+.farming-workspace .dashboard-quick-actions a:hover { background: var(--app-primary-soft); }
+.farming-workspace :is(.owner-dashboard-rail, .owner-dashboard-main) {
+  display: grid;
+  align-content: start;
+  gap: 14px;
+  min-width: 0;
+}
+.farming-workspace .dashboard-ponds .dashboard-records { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.farming-workspace .dashboard-ponds .dashboard-records li { min-width: 0; border: 1px solid var(--app-line); border-radius: var(--app-control-radius); background: var(--app-surface-muted, #f6fafb); }
+.farming-workspace .dashboard-ponds .dashboard-records a { min-height: 72px; padding: 12px; }
+.farming-workspace :is(button, a, input, select, textarea):focus-visible { outline: 3px solid var(--app-primary); outline-offset: 2px; }
+
+@media (min-width: 1024px) {
+  .farming-workspace .owner-dashboard { grid-template-columns: minmax(250px, 1fr) minmax(0, 2.15fr); }
+  .farming-workspace .app-navbar .navbar-inner { gap: 20px; padding: 24px 14px; }
+  .farming-workspace .app-navbar .navbar-links { gap: 4px; }
+  .farming-workspace .app-navbar .nav-link { min-height: 46px; border-radius: 10px; }
+  .farming-workspace .app-navbar .nav-group-label { margin: 14px 0 4px; }
+  .farming-workspace .app-navbar.is-collapsed .navbar-inner { padding-inline: 12px; }
+}
+@media (max-width: 767px) {
+  .farming-workspace > .workspace-content { padding-bottom: calc(68px + env(safe-area-inset-bottom)); }
+  .farming-workspace .dashboard-metrics { gap: 8px; }
+  .farming-workspace .dashboard-metrics > div:nth-child(n) { border: 1px solid var(--app-line); }
+  .farming-workspace .dashboard-quick-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .farming-workspace .dashboard-quick-actions a { flex-direction: column; min-height: 62px; padding: 8px 4px; }
+  .farming-workspace .dashboard-ponds .dashboard-records { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .farming-workspace .farm-list-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .farming-workspace .farm-list-summary > div { grid-template-columns: 36px minmax(0, 1fr); min-height: 76px; gap: 3px 8px; padding: 10px; }
+  .farming-workspace .farm-list-summary .va-icon { width: 36px; min-width: 36px; height: 36px; min-height: 36px; }
+}
+@media (max-width: 600px) {
+  .farming-workspace .workspace-content :is(.farms-page, .ponds-page, .page-container) { padding: 20px 16px 36px; }
+  .farming-workspace .record-header { gap: 12px; }
+}
+
+.farming-workspace .farming-dashboard > .record-header {
+  min-height: 128px;
+  padding: clamp(16px, 2.4vw, 28px);
+  border: 1px solid var(--app-sidebar);
+  border-radius: 16px;
+  background:
+    linear-gradient(90deg, var(--app-sidebar) 20%, rgb(9 45 53 / 95%) 42%, rgb(9 45 53 / 62%) 72%, rgb(9 45 53 / 35%)),
+    url('./aquaculture.webp') right 48% / cover;
+}
+.farming-workspace .farming-dashboard .record-header__copy { max-width: 42rem; }
+.farming-workspace .farming-dashboard .record-header h1 {
+  color: #fff;
+  font-size: clamp(1.55rem, 2.5vw, 2rem);
+  text-wrap: balance;
+}
+.farming-workspace .farming-dashboard .record-header p { color: #d4eaed; }
+.farming-workspace .farming-dashboard .record-header .va-button {
+  outline: 1px solid rgb(255 255 255 / 48%);
+  outline-offset: -1px;
+}
+.farming-workspace .farming-dashboard .record-header .va-button:focus-visible { outline: 3px solid #fff; }
+.farming-workspace .dashboard-metrics > div {
+  grid-template-rows: auto auto;
+  column-gap: 14px;
+  min-height: 102px;
+}
+.farming-workspace .dashboard-panel-head {
+  align-items: center;
+  min-height: 40px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--app-line);
+}
+.farming-workspace .dashboard-heading { align-items: center; }
+.farming-workspace .dashboard-tasks { border-block-start: 3px solid #d9994e; }
+.farming-workspace .dashboard-tasks .dashboard-heading > .va-icon { color: var(--app-warning); }
+.farming-workspace .dashboard-tasks .dashboard-count {
+  color: var(--app-warning);
+  background: var(--app-warning-soft);
+}
+.farming-workspace .dashboard-records-with-icon a {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  min-height: 72px;
+  padding: 10px;
+  border-radius: inherit;
+}
+.farming-workspace .dashboard-records-with-icon a:hover { background: var(--app-primary-soft); }
+.farming-workspace .dashboard-records-with-icon .dashboard-record-icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  min-height: 32px;
+  border-radius: 9px;
+  color: var(--app-primary-dark);
+  background: var(--app-primary-soft);
+  font-size: 18px;
+}
+.farming-workspace .dashboard-yield-track span {
+  inline-size: var(--yield-ratio);
+  background: var(--app-primary-dark);
+}
+@media (min-width: 1024px) {
+  .farming-workspace .dashboard-yield {
+    display: flex;
+    justify-content: center;
+    gap: clamp(12px, 3vw, 36px);
+    padding: 8px 12px 0;
+  }
+  .farming-workspace .dashboard-yield li {
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: 128px;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 104px auto;
+    justify-items: center;
+    text-align: center;
+  }
+  .farming-workspace .dashboard-yield li > strong { grid-row: 1; overflow-wrap: anywhere; }
+  .farming-workspace .dashboard-yield li > span:first-child { grid-row: 3; }
+  .farming-workspace .dashboard-yield-track {
+    display: flex;
+    align-items: flex-end;
+    grid-row: 2;
+    inline-size: min(100%, 46px);
+    block-size: 100%;
+    border-radius: 7px;
+  }
+  .farming-workspace .dashboard-yield-track span {
+    inline-size: 100%;
+    block-size: var(--yield-ratio);
+  }
+}
+.farming-workspace .farmer-batches .batch-row {
+  grid-template-columns: minmax(10rem, 1fr) minmax(16rem, 1.65fr) max-content;
+  min-height: 78px;
+}
+.farming-workspace .farmer-batches .row-facts dd { white-space: normal; }
+.farming-workspace .farmer-batches .batch-row:nth-child(even) { background-color: #f8fbfb; }
+@media (min-width: 1280px) {
+  .farming-workspace .dashboard-ponds .dashboard-records { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+.farmer-modal .form-section-heading {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--app-primary-soft);
+}
+@media (max-width: 1360px) {
+  .farming-workspace .farmer-batches .batch-row {
+    grid-template-columns: minmax(9rem, 1fr) minmax(0, 1.65fr);
+  }
+}
+@media (max-width: 767px) {
+  .farming-workspace .farming-dashboard > .record-header {
+    align-items: flex-end;
+    min-height: 164px;
+    background:
+      linear-gradient(90deg, #06343d 12%, rgb(6 52 61 / 92%) 49%, rgb(6 52 61 / 66%)),
+      url('./aquaculture.webp') center / cover;
+  }
+  .farming-workspace .farming-dashboard .record-header :is(h1, p) { color: #fff; }
+}
+@media (max-width: 600px) {
+  .farming-workspace .farmer-batches .batch-row { grid-template-columns: minmax(0, 1fr); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .farming-workspace :is(.farm-record, .pond-record, .batch-row) { transition: none; }
+}

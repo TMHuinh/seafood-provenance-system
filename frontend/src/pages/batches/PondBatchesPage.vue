@@ -357,7 +357,12 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
             :aria-describedby="occupyingBatch ? 'pond-occupancy' : undefined" @click="openCreate">{{ farmer ? 'Thêm vụ nuôi' : 'Tạo vụ nuôi mới' }}</va-button>
           <div v-if="occupyingBatch" id="pond-occupancy" class="pond-occupancy" role="status">
             <va-icon name="water" aria-hidden="true" />
-            <div>
+            <div v-if="farmer">
+              <strong>Ao đang có vụ nuôi</strong>
+              <span>{{ occupyingBatch.batch_code }} · {{ STATUS_LABELS[occupyingBatch.status] }}</span>
+              <span>Thêm vụ sau khi thu hoạch cuối hoặc hủy vụ hiện tại.</span>
+            </div>
+            <div v-else>
               <strong>Ao đang có vụ {{ occupyingBatch.batch_code }}</strong>
               <span>{{ STATUS_LABELS[occupyingBatch.status] }} · Thêm vụ sau khi vụ này thu cuối hoặc được hủy.</span>
             </div>
@@ -372,9 +377,9 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
     </va-alert>
 
     <div v-if="farmer && !loading && !error" class="batch-summary" aria-label="Tóm tắt vụ nuôi đã tải">
-      <div><span>Tất cả vụ nuôi</span><strong>{{ items.length }}</strong></div>
-      <div><span>Đang nuôi</span><strong>{{ items.filter(item => item.status === 'GROWING').length }}</strong></div>
-      <div><span>Sẵn sàng thu hoạch</span><strong>{{ items.filter(item => item.status === 'READY_FOR_HARVEST').length }}</strong></div>
+      <div><va-icon name="layers" aria-hidden="true" /><span>Tất cả vụ nuôi</span><strong>{{ items.length }}</strong></div>
+      <div><va-icon name="water" aria-hidden="true" /><span>Đang nuôi</span><strong>{{ items.filter(item => item.status === 'GROWING').length }}</strong></div>
+      <div><va-icon name="task_alt" aria-hidden="true" /><span>Sẵn sàng thu hoạch</span><strong>{{ items.filter(item => item.status === 'READY_FOR_HARVEST').length }}</strong></div>
     </div>
     <CollectionToolbar :board="farmer" v-model:query="query" v-model:status="filterStatus" v-model:page="listPage"
       class="batch-toolbar" :statuses="statusOptions" :total="filteredItems.length" :page-size="listPageSize"
@@ -424,13 +429,13 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
             <va-button size="small" preset="secondary" icon="edit_document"
               :to="{ name: 'farming-logs', params: { farmId, pondId, batchId: item.id } }">Nhật ký</va-button>
             <va-button size="small" preset="secondary" icon="agriculture" @click="harvestBatchId = item.id">Thu hoạch &amp; Lô</va-button>
-            <va-button size="small" preset="secondary" @click="openDetail(item)">Xem chi tiết</va-button>
             <details class="batch-menu" name="batch-actions"
               @keydown.esc.stop="chooseAction($event)">
               <summary :aria-label="`Thao tác khác cho vụ ${item.batch_code}`" title="Thao tác khác">
-                <va-icon name="more_horiz" aria-hidden="true" />
+                <va-icon name="more_horiz" size="20px" aria-hidden="true" />
               </summary>
               <div class="menu-actions">
+                <button type="button" @click="chooseAction($event, () => openDetail(item))">Xem chi tiết</button>
                 <button v-if="canEditBatch" type="button" :disabled="saving" @click="chooseAction($event, () => openEdit(item))">Đính chính</button>
                 <button type="button" @click="chooseAction($event, () => openDetail(item, 'history'))">Lịch sử</button>
                 <button v-if="canRemoveBatch" type="button" class="menu-danger" :disabled="saving" @click="chooseAction($event, () => remove(item))">Xóa vụ nuôi</button>
@@ -511,7 +516,7 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
       :permissions="permissions" :initial-section="route.query.view === 'lots' ? 'lots' : 'harvest'" @close="closeHarvest" @updated="updateHarvestBatch" />
 
     <!-- Modal Form -->
-    <va-modal title="batch-form-title" :model-value="showForm" @update:model-value="(open: boolean) => { if (!open) close() }"
+    <va-modal :class="{ 'farmer-modal': farmer }" title="batch-form-title" :model-value="showForm" @update:model-value="(open: boolean) => { if (!open) close() }"
       :size="starting ? 'small' : undefined" :mobile-fullscreen="farmer && !starting" :before-close="formDismiss"
       close-button aria-close-label="Đóng biểu mẫu" :no-dismiss="saving" hide-default-actions overlay-opacity="0.5">
       <template #header>
@@ -590,7 +595,7 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
       </form>
     </va-modal>
 
-    <va-modal title="batch-history-title" :mobile-fullscreen="false" :model-value="Boolean(historyTitle)" hide-default-actions size="large"
+    <va-modal :class="{ 'farmer-modal': farmer }" title="batch-history-title" :mobile-fullscreen="false" :model-value="Boolean(historyTitle)" hide-default-actions size="large"
       @update:model-value="toggleHistory">
       <template #header>
         <h2 id="batch-history-title" class="modal-title">Lịch sử vụ {{ historyTitle }}</h2>
@@ -624,31 +629,35 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
   .create-controls { justify-items: start; }
 }
 .batch-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
-.batch-summary > div { display: grid; gap: 6px; min-width: 0; padding: 14px 16px; border: 1px solid var(--app-line); border-radius: var(--app-radius); background: var(--app-surface); }
+.batch-summary > div { display: grid; grid-template-columns: 44px minmax(0, 1fr); align-content: center; align-items: center; gap: 3px 12px; min-width: 0; min-height: 94px; padding: 14px 16px; border: 1px solid var(--app-line); border-radius: var(--app-radius); background: var(--app-surface); }
+.batch-summary .va-icon { grid-row: span 2; display: grid; place-items: center; width: 44px; min-width: 44px; height: 44px; min-height: 44px; border-radius: 12px; color: var(--app-primary-dark); background: var(--app-primary-soft); }
 .batch-summary span { color: var(--app-muted); font-size: .82rem; }.batch-summary strong { color: var(--app-ink); font-size: 1.25rem; }
-@media (max-width: 600px) { .batch-summary { gap: 8px; }.batch-summary > div { padding: 10px; }.batch-summary span { font-size: .75rem; } }
+@media (max-width: 600px) { .batch-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }.batch-summary > div { grid-template-columns: 36px minmax(0, 1fr); gap: 3px 8px; min-height: 76px; padding: 10px; }.batch-summary .va-icon { width: 36px; min-width: 36px; height: 36px; min-height: 36px; }.batch-summary span { font-size: .75rem; } }
 
 .farmer-batches .batch-toolbar { margin-bottom: 14px; }
 .farmer-batches .species-filter { flex: 1; display: grid; gap: 8px; min-width: 150px; font-size: 12px; font-weight: 500; }
 .species-filter select { width: 100%; min-height: 44px; border: 1px solid var(--app-control-line); border-radius: var(--app-control-radius); background: var(--app-surface); color: var(--app-ink); padding: 8px 12px; font: inherit; font-size: 1rem; }
 .batch-rows { display: grid; list-style: none; margin: 0; padding: 0; }
-.batch-row { display: grid; min-height: 104px; box-sizing: border-box; grid-template-columns: minmax(150px, 1fr) minmax(240px, 1.5fr) auto; align-items: center; gap: 16px; padding: 14px 16px; border-top: 1px solid var(--app-line); overflow-wrap: anywhere; }
+.batch-row { display: grid; min-height: 104px; box-sizing: border-box; grid-template-columns: minmax(220px, 1fr) minmax(330px, 1.5fr) auto; align-items: center; gap: 16px; padding: 14px 16px; border-top: 1px solid var(--app-line); overflow-wrap: anywhere; }
 .batch-row:hover, .batch-row:focus-within { border-color: var(--app-control-line); }
 .batch-identity { display: flex; min-width: 0; gap: 10px; align-items: center; }
 .species-icon { display: grid; place-items: center; width: 40px; height: 40px; flex: 0 0 40px; border-radius: var(--app-control-radius); background: var(--app-primary-soft); color: var(--app-primary-dark); }
 .batch-identity h2 { margin: 0; font-size: 1rem; }
-.batch-code { display: block; margin: 2px 0 4px; color: var(--app-muted); font-size: .8rem; }
+.batch-code { display: block; margin: 2px 0 4px; color: var(--app-muted); font-size: .8rem; overflow-wrap: anywhere; }
 .row-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0; }
 .row-facts dt { color: var(--app-muted); font-size: .78rem; }
-.row-facts dd { margin: 4px 0 0; font-size: .9rem; font-weight: 650; }
-.row-actions { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
-.row-actions :deep(.va-button), .batch-menu summary { min-height: 44px; }
+.row-facts dd { margin: 4px 0 0; font-size: .9rem; font-weight: 650; white-space: nowrap; }
+.row-actions { display: flex; gap: 4px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+.row-actions :deep(.va-button), .batch-menu summary { min-height: 44px; white-space: nowrap; }
+.row-actions :deep(.va-button__content) { gap: 4px; }
+.row-actions .row-hint { min-width: 0; max-width: 20rem; text-align: end; }
 .batch-menu { position: relative; }
-.batch-menu summary { display: grid; place-items: center; width: 44px; cursor: pointer; border: 1px solid var(--app-line); border-radius: var(--app-control-radius); color: var(--app-primary-dark); }
+.batch-menu summary { display: grid; place-items: center; width: 44px; cursor: pointer; border-radius: var(--app-control-radius); color: var(--app-muted); }
 .batch-menu summary::-webkit-details-marker { display: none; }
 .menu-actions { position: absolute; top: calc(100% + 4px); right: 0; z-index: 4; min-width: 152px; padding: 4px; border: 1px solid var(--app-line); border-radius: var(--app-control-radius); background: var(--app-surface); box-shadow: 0 6px 18px rgb(0 0 0 / 12%); }
-.menu-actions button { display: block; width: 100%; min-height: 44px; text-align: start; padding: 6px 9px; color: var(--app-ink); background: transparent; border: 0; cursor: pointer; }
-.menu-actions button:hover, .batch-menu summary:hover { background: var(--app-primary-soft); }
+.menu-actions button { display: block; width: 100%; min-height: 44px; text-align: start; padding: 6px 9px; color: var(--app-ink); background: transparent; border: 0; border-radius: 6px; cursor: pointer; }
+.menu-actions button:hover, .batch-menu summary:hover, .batch-menu[open] summary { background: var(--app-primary-soft); color: var(--app-primary-dark); }
+.batch-menu :is(summary, button):focus-visible { outline: 2px solid var(--app-primary-dark); outline-offset: -2px; }
 .menu-actions .menu-danger { color: var(--va-danger); }
 .menu-actions button:disabled { opacity: .6; cursor: default; }
 .batch-skeleton { min-height: 70px; }
@@ -660,7 +669,10 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
 }
 @media (max-width: 600px) {
   .batch-row { grid-template-columns: minmax(0, 1fr); }
-  .row-actions { justify-content: start; }
+  .row-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .row-actions { justify-content: start; border-block-start: 1px solid var(--app-line); padding-block-start: 8px; }
+  .row-actions .row-hint { text-align: start; }
+  .batch-menu { margin-inline-start: auto; }
 }
 .batch-secondary-actions { width: 100%; display: flex; gap: 4px; align-items: center; border-top: 1px solid var(--app-line); padding-top: 8px; margin-top: 4px; flex-wrap: wrap; }
 .batch-secondary-actions :last-child { margin-left: auto; }

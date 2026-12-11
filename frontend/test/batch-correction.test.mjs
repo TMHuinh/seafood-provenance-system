@@ -144,6 +144,8 @@ async function withCorrection(status, readHarvests, verify, { action = 'Đính c
 
 test('correction preserves operating choices and routes harvest through its own workflow', async () => {
   await withCorrection('GROWING', async () => ({ items: [] }), async ({ dialog, root, statuses }) => {
+    const menu = nodes(root).find(el => el.type === 'details' && el.props.name === 'batch-actions')
+    assert.equal(content(nodes(menu).find(el => el.type === 'button')), 'Xem chi tiết')
     assert.deepEqual(statuses(), ['GROWING', 'READY_FOR_HARVEST', 'CANCELLED'])
     assert.match(content(dialog), /Thu hoạch & Lô/)
     const reason = nodes(dialog).find(el => el.props.label === 'Lý do đính chính *')
@@ -204,7 +206,8 @@ test('create disables after a conflict refresh finds the occupying batch', async
     await nodes(root).find(el => el.type === 'form').props.onSubmit({ preventDefault() {} })
     await settle()
     assert.equal(add().props.disabled, true)
-    assert.match(content(root), /Ao đang có vụ VU-2/)
+    assert.match(content(root), /Ao đang có vụ nuôi/)
+    assert.match(content(root), /VU-2 · Chuẩn bị/)
     assert.equal(loads, 2)
     assert.ok(toasts.value.some(item => item.message === 'Ao đang có vụ nuôi hoạt động'))
   } finally {

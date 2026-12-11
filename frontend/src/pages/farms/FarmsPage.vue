@@ -187,6 +187,11 @@ onMounted(load)
       {{ loadError }} <va-button preset="secondary" size="small" @click="load">Thử lại</va-button>
     </va-alert>
 
+    <div v-if="authStore.user?.role === 'FARMER' && !loading && !loadError" class="farm-list-summary" aria-label="Cơ sở trong danh sách đã tải">
+      <div><va-icon name="domain" aria-hidden="true" /><span>Cơ sở nuôi</span><strong>{{ items.length }}</strong></div>
+      <div><va-icon name="check_circle" aria-hidden="true" /><span>Đang hoạt động</span><strong>{{ items.filter(farm => farm.status).length }}</strong></div>
+      <div><va-icon name="pause_circle" aria-hidden="true" /><span>Tạm ngưng</span><strong>{{ items.filter(farm => !farm.status).length }}</strong></div>
+    </div>
     <section class="farms-panel" aria-label="Danh sách cơ sở nuôi">
       <CollectionToolbar :board="authStore.user?.role === 'FARMER'" v-model:query="query" v-model:status="filterStatus" v-model:page="listPage" :statuses="statuses" search-placeholder="Tên cơ sở hoặc địa chỉ…" :total="filteredItems.length" :page-size="listPageSize" :loading="loading" label="cơ sở trong danh sách đã tải">
     <LoadingState v-if="loading" />
@@ -277,7 +282,7 @@ onMounted(load)
     </section>
 
     <!-- Vuestic Modal Form -->
-    <va-modal title="farm-form-title" :model-value="showForm" @update:model-value="(open: boolean) => { if (!open) closeForm() }" :mobile-fullscreen="authStore.user?.role === 'FARMER'" :before-close="formDismiss" close-button aria-close-label="Đóng biểu mẫu" :no-dismiss="saving" hide-default-actions overlay-opacity="0.5">
+    <va-modal :class="{ 'farmer-modal': authStore.user?.role === 'FARMER' }" title="farm-form-title" :model-value="showForm" @update:model-value="(open: boolean) => { if (!open) closeForm() }" :mobile-fullscreen="authStore.user?.role === 'FARMER'" :before-close="formDismiss" close-button aria-close-label="Đóng biểu mẫu" :no-dismiss="saving" hide-default-actions overlay-opacity="0.5">
       <template #header>
         <h2 id="farm-form-title" class="modal-title">{{ formTitle }}</h2>
       </template>

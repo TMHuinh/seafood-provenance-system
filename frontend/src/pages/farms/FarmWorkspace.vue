@@ -132,6 +132,9 @@ onMounted(() => { farmsRequested = true; void farms.load() })
       <div class="scope-actions">
         <va-button icon="arrow_forward" :disabled="!ready" :loading="loading" @click="open()">Mở {{ titles[section].toLocaleLowerCase('vi') }}</va-button>
         <va-button v-if="section === 'logs' && canCreateLog" preset="secondary" icon="add" :disabled="!ready" @click="open(true)">Ghi nhật ký mới</va-button>
+        <p v-if="!ready && !loading && !error && !unavailableScope" class="scope-hint" role="status">
+          {{ !farmId ? 'Chọn cơ sở nuôi để tiếp tục.' : needsPond && !pondId ? 'Chọn ao nuôi để tiếp tục.' : 'Chọn vụ nuôi để tiếp tục.' }}
+        </p>
         <RouterLink v-if="needsPond && farmId && !ponds.loading && !ponds.error && !availablePonds.length" :to="{ name: 'ponds', params: { farmId } }">Xem ao tại cơ sở này</RouterLink>
         <RouterLink v-if="needsBatch && pondId && !batches.loading && !batches.error && !availableBatches.length" :to="{ name: 'pond-batches', params: { farmId, pondId } }">Quản lý vụ tại ao này</RouterLink>
       </div>
@@ -144,6 +147,7 @@ onMounted(() => { farmsRequested = true; void farms.load() })
 .scope-layout > :deep(.scope-stage + .scope-stage) { border-inline-start: 1px solid var(--app-line); }
 .scope-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: var(--app-space-4); border-top: 1px solid var(--app-line); }
 .scope-actions :deep(.va-button) { min-height: 44px; }
+.scope-hint { margin: 0; color: var(--app-muted); font-size: .875rem; }
 a { color: var(--app-primary); text-decoration: underline; }
 @media (max-width: 767px) {
   .scope-layout { grid-template-columns: 1fr; }

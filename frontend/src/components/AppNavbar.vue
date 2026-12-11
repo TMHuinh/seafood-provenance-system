@@ -27,6 +27,7 @@ function switchOrganization(event: Event) {
 const mobileMenuOpen = ref(false)
 const mobileToggle = ref<HTMLButtonElement | null>(null)
 const distributorToggle = ref<HTMLButtonElement | null>(null)
+const drawerTrigger = ref<HTMLElement | null>(null)
 const sidebar = ref<HTMLElement | null>(null)
 const accountMenu = ref<HTMLDetailsElement | null>(null)
 const accountToggle = ref<HTMLElement | null>(null)
@@ -44,18 +45,19 @@ watch(
 function closeMobileMenu() {
   if (!mobileMenuOpen.value) return
   mobileMenuOpen.value = false
-  const toggle = isDistributor.value ? distributorToggle.value : mobileToggle.value
+  const toggle = usesDrawer.value ? drawerTrigger.value : mobileToggle.value
   toggle?.focus()
 }
 
-async function openDistributorNavigation() {
+async function openDistributorNavigation(event: Event) {
+  drawerTrigger.value = event.currentTarget instanceof HTMLElement ? event.currentTarget : distributorToggle.value
   mobileMenuOpen.value = true
   await nextTick()
   sidebar.value?.querySelector<HTMLElement>('.distributor-drawer-close')?.focus()
 }
 
 function keepDrawerFocus(event: KeyboardEvent) {
-  if (!isDistributor.value || !mobileMenuOpen.value || !distributorToggle.value?.getClientRects().length) return
+  if (!usesDrawer.value || !mobileMenuOpen.value || !distributorToggle.value?.getClientRects().length) return
   const items = sidebar.value?.querySelectorAll<HTMLElement>('.navbar-inner button, .navbar-inner a[href]')
   if (!items?.length) return
   const first = items[0]
@@ -84,6 +86,7 @@ function dismissAccountMenu(event: KeyboardEvent) {
 
 const isTransporter = computed(() => authStore.user?.role === 'TRANSPORTER')
 const isDistributor = computed(() => authStore.user?.role === 'DISTRIBUTOR')
+const usesDrawer = computed(() => isDistributor.value || isFarmer.value)
 const isAuthenticated = computed(() => authStore.isAuthenticated)
 const showNavbar = computed(() => !['login', 'register'].includes(String(route.name)))
 const initials = computed(() => {
@@ -152,6 +155,13 @@ const navigation = computed(() => {
         ]
       : []),
   ]
+})
+const farmerMobileNavigation = computed(() => {
+  const names = ['home', 'farm-ponds', 'farm-batches', 'farm-logs']
+  return names.flatMap(name => {
+    const item = navigation.value.find(entry => entry.name === name)
+    return item ? [item] : []
+  })
 })
 const pageTitles: Record<string, string> = {
   home: 'Tổng quan',
@@ -255,14 +265,15 @@ async function handleHome() {
     @keydown.tab="keepDrawerFocus"
     :class="{
       'workspace-sidebar': isAuthenticated,
-      'is-distributor': isDistributor,
+      'is-distributor': usesDrawer,
+      'is-farmer': isFarmer,
       'is-collapsed': collapsed,
       'menu-open': mobileMenuOpen,
     }"
   >
-    <button v-if="isDistributor && mobileMenuOpen" class="distributor-drawer-backdrop" type="button"
+    <button v-if="usesDrawer && mobileMenuOpen" class="distributor-drawer-backdrop" type="button"
       aria-label="Đóng điều hướng" tabindex="-1" @click="closeMobileMenu" />
-    <div class="navbar-inner" :class="{ 'distributor-drawer': isDistributor }">
+    <div class="navbar-inner" :class="{ 'distributor-drawer': usesDrawer }">
       <button
         type="button"
         class="brand"
@@ -278,12 +289,12 @@ async function handleHome() {
           <small>Truy xuất nguồn gốc</small>
         </span>
       </button>
-      <button v-if="isDistributor" type="button" class="distributor-drawer-close" aria-label="Đóng điều hướng" @click="closeMobileMenu">
+      <button v-if="usesDrawer" type="button" class="distributor-drawer-close" aria-label="Đóng điều hướng" @click="closeMobileMenu">
         <va-icon name="close" size="20px" aria-hidden="true" />
       </button>
 
       <button
-        v-if="isAuthenticated && !isDistributor"
+        v-if="isAuthenticated && !usesDrawer"
         ref="mobileToggle"
         type="button"
         class="mobile-menu-toggle"
@@ -294,7 +305,7 @@ async function handleHome() {
         <va-icon :name="mobileMenuOpen ? 'close' : 'menu'" aria-hidden="true" />
         <span>Điều hướng</span>
       </button>
-      <button v-if="isAuthenticated && mobileMenuOpen && !isDistributor" class="mobile-nav-backdrop" type="button"
+      <button v-if="isAuthenticated && mobileMenuOpen && !usesDrawer" class="mobile-nav-backdrop" type="button"
         aria-label="Đóng điều hướng" tabindex="-1" @click="closeMobileMenu" />
       <nav
         v-if="isAuthenticated"
@@ -335,9 +346,9 @@ async function handleHome() {
       </div>
     </div>
   </header>
-  <header v-if="showNavbar && isAuthenticated" class="workspace-topbar" :class="{ 'is-distributor': isDistributor }">
+  <header v-if="showNavbar && isAuthenticated" class="workspace-topbar" :class="{ 'is-distributor': usesDrawer }">
     <div class="topbar-leading">
-      <button v-if="isDistributor" ref="distributorToggle" type="button" class="distributor-mobile-toggle sidebar-toggle"
+      <button v-if="usesDrawer" ref="distributorToggle" type="button" class="distributor-mobile-toggle sidebar-toggle"
         aria-label="Mở điều hướng" :aria-expanded="mobileMenuOpen" aria-controls="workspace-navigation" @click="openDistributorNavigation">
         <va-icon name="menu" size="22px" aria-hidden="true" />
       </button>
@@ -407,10 +418,21 @@ async function handleHome() {
       </div>
     </details>
   </header>
+  <nav v-if="showNavbar && isAuthenticated && isFarmer" class="farmer-bottom-nav" aria-label="Điều hướng nhanh">
+    <RouterLink v-for="item in farmerMobileNavigation" :key="item.name" :to="{ name: item.name }"
+      :class="{ active: item.active }" :aria-current="item.active ? 'page' : undefined">
+      <VaIcon :name="item.icon" size="22px" aria-hidden="true" />
+      <span>{{ item.name === 'farm-logs' ? 'Nhật ký' : item.label }}</span>
+    </RouterLink>
+    <button type="button" :aria-expanded="mobileMenuOpen" aria-controls="workspace-navigation" @click="openDistributorNavigation">
+      <VaIcon name="more_horiz" size="22px" aria-hidden="true" /><span>Khác</span>
+    </button>
+  </nav>
 </template>
 
 <style scoped>
 .organization-switcher { min-width: 0; margin-inline-start: auto; }
+.farmer-bottom-nav { display: none; }
 .organization-switcher select { max-width: min(230px, 32vw); min-height: 40px; text-overflow: ellipsis; color: var(--app-ink); background: var(--app-surface); border: 1px solid var(--app-line); border-radius: var(--app-control-radius); padding-inline: .5rem; font: inherit; }
 @media (max-width: 530px) {
   .organization-switcher select { max-width: min(175px, 32vw); }
@@ -830,6 +852,11 @@ async function handleHome() {
   background: rgb(255 255 255 / 8%);
 }
 .app-navbar.is-distributor .nav-link.active :deep(.va-icon) { color: #fff; }
+.app-navbar.is-farmer .nav-link.active {
+  color: #064e45;
+  background: var(--app-accent);
+}
+.app-navbar.is-farmer .nav-link.active :deep(.va-icon) { color: inherit; }
 .workspace-topbar.is-distributor {
   min-height: var(--app-header-height);
   background: var(--app-surface);
@@ -906,5 +933,11 @@ async function handleHome() {
 }
 @media (max-width: 600px) {
   .workspace-topbar.is-distributor .account-label--distributor { display: none; }
+}
+@media (max-width: 767px) {
+  .farmer-bottom-nav { position: fixed; z-index: 90; inset: auto 0 0; display: flex; justify-content: space-around; padding: 6px 6px calc(6px + env(safe-area-inset-bottom)); border-top: 1px solid var(--app-line); background: var(--app-surface); box-shadow: 0 -4px 16px rgb(18 68 78 / 8%); }
+  .farmer-bottom-nav :is(a, button) { flex: 1 1 0; min-width: 0; min-height: 52px; display: grid; place-content: center; justify-items: center; gap: 2px; padding: 4px; border: 0; border-radius: 10px; background: transparent; color: var(--app-muted); font: inherit; font-size: 11px; line-height: 1.2; text-decoration: none; cursor: pointer; }
+  .farmer-bottom-nav .active { color: var(--app-primary-dark); background: var(--app-primary-soft); font-weight: 700; }
+  .farmer-bottom-nav :is(a, button):focus-visible { outline: 2px solid var(--app-primary); outline-offset: -2px; }
 }
 </style>

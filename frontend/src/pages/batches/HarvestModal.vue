@@ -216,11 +216,16 @@ onMounted(load)
 </script>
 
 <template>
-  <va-modal title="harvest-dialog-title" :mobile-fullscreen="farmer" :before-close="beforeClose" :model-value="true" hide-default-actions size="large" :no-dismiss="saving || transportSaving"
+  <va-modal :class="{ 'farmer-modal': farmer }" title="harvest-dialog-title" :mobile-fullscreen="farmer" :before-close="beforeClose" :model-value="true" hide-default-actions size="large" :no-dismiss="saving || transportSaving"
     @update:model-value="(value: boolean) => { if (!value && !saving && !transportSaving) emit('close') }">
     <template #header><h2 id="harvest-dialog-title">Thu hoạch và lô hàng — {{ batch.batch_code }}</h2></template>
     <template v-if="!transportLot || !farmer">
-    <p>Mỗi lần thu hoạch được xác nhận tạo một lô riêng. Tổng sản lượng: {{ batch.yield_quantity ?? 0 }} kg.</p>
+    <div v-if="farmer" class="harvest-context">
+      <div><span>Vụ nuôi</span><strong>{{ batch.batch_code }}</strong></div>
+      <div><span>Loài nuôi</span><strong>{{ SPECIES_LABELS[batch.species] }}</strong></div>
+      <div><span>Sản lượng đã ghi nhận</span><strong>{{ Number(batch.yield_quantity ?? 0).toLocaleString('vi-VN') }} kg</strong></div>
+    </div>
+    <p>Mỗi lần thu hoạch được xác nhận tạo một lô riêng<span v-if="!farmer">. Tổng sản lượng: {{ batch.yield_quantity ?? 0 }} kg</span>.</p>
     <va-alert v-if="error" color="danger" class="message" role="alert">{{ error }}</va-alert>
     <va-button v-if="error && !saving" preset="secondary" size="small" :loading="loading" @click="conflict ? reloadConflict() : load()">{{ conflict ? 'Tải phiên bản hiện hành' : 'Tải lại danh sách' }}</va-button>
     <p v-if="currentDraft">Bản hiện hành: {{ harvestDay(currentDraft.harvest_date) }} · {{ Number(currentDraft.quantity).toLocaleString('vi-VN') }} kg · {{ currentDraft.is_final ? 'Kết thúc thu hoạch' : 'Thu một phần' }} · {{ currentDraft.note || 'Không có ghi chú' }}</p>
@@ -235,7 +240,8 @@ onMounted(load)
       </p>
       <va-button v-if="canCreateTransport" type="button" icon="local_shipping" @click="openTransport(savedLot)">Tạo yêu cầu vận chuyển</va-button>
     </div>
-    <form v-if="harvestable && (editingDraft ? canEdit : canCreate)" class="harvest-form" @submit.prevent="submit(false)">
+    <div v-if="harvestable && (editingDraft ? canEdit : canCreate)" class="harvest-entry" :class="{ 'farmer-harvest-entry': farmer }">
+    <form class="harvest-form" @submit.prevent="submit(false)">
       <h3 class="form-section-heading">{{ editingDraft ? 'Chỉnh sửa bản nháp' : 'Ghi nhận lần thu hoạch' }}</h3>
       <VietnamDateField v-model="form.harvestDate" required label="Ngày thu hoạch *" :min="vietnamDay(batch.stocking_date)" :max="today" :disabled="saving" />
       <DecimalField v-model="form.quantity" label="Khối lượng (kg) *" :disabled="saving" />
@@ -247,6 +253,21 @@ onMounted(load)
         <va-button v-else-if="canConfirm" type="button" preset="secondary" :disabled="saving || loading || conflict" @click="submit(true)">Lưu thu hoạch và tạo lô</va-button>
       </div>
     </form>
+    <aside v-if="farmer" class="harvest-preview" aria-label="Tóm tắt thông tin thu hoạch">
+      <header class="harvest-preview-heading">
+        <h3><VaIcon name="fact_check" aria-hidden="true" /> Tóm tắt thu hoạch</h3>
+        <p>Kiểm tra thông tin trước khi lưu.</p>
+      </header>
+      <dl>
+        <div><dt>Vụ nuôi</dt><dd>{{ batch.batch_code }}</dd></div>
+        <div><dt>Loài nuôi</dt><dd>{{ SPECIES_LABELS[batch.species] }}</dd></div>
+        <div><dt>Ngày thu hoạch</dt><dd>{{ form.harvestDate ? harvestDay(form.harvestDate) : 'Chưa nhập' }}</dd></div>
+        <div><dt>Khối lượng</dt><dd>{{ form.quantity ? `${form.quantity} kg` : 'Chưa nhập' }}</dd></div>
+        <div><dt>Loại thu hoạch</dt><dd>{{ form.isFinal ? 'Kết thúc thu hoạch' : 'Thu một phần' }}</dd></div>
+        <div v-if="form.note"><dt>Ghi chú</dt><dd>{{ form.note }}</dd></div>
+      </dl>
+    </aside>
+    </div>
     <p v-else-if="!harvestable" class="harvest-hint" role="status">
       <va-icon name="info" size="small" aria-hidden="true" /> {{ harvestLockedHint }}
     </p>
@@ -329,7 +350,7 @@ onMounted(load)
     </template>
     </template>
     <LotTransportPanel v-if="transportLot && farmer" ref="transportPanel" :farm-id="farmId" :pond-id="pondId" :batch-id="batch.id" :lot="transportLot" :permissions="permissions" :can-create-transport="canCreateTransport" @back="closeTransport" @busy="transportSaving = $event" />
-    <va-modal v-if="transportLot && !farmer" title="lot-transport-title" :model-value="true" :mobile-fullscreen="false" hide-default-actions
+    <va-modal :class="{ 'farmer-modal': farmer }" v-if="transportLot && !farmer" title="lot-transport-title" :model-value="true" :mobile-fullscreen="false" hide-default-actions
       overlay-opacity="0.5" :no-dismiss="transportSaving" :before-close="() => transportPanel?.requestBack()">
       <LotTransportPanel ref="transportPanel" :farm-id="farmId" :pond-id="pondId" :batch-id="batch.id" :lot="transportLot" :permissions="permissions" :can-create-transport="canCreateTransport" @back="closeTransport" @busy="transportSaving = $event" />
     </va-modal>
@@ -339,6 +360,29 @@ onMounted(load)
 
 <style scoped>
 .harvest-hint { color: var(--app-muted); font-size: .875rem; line-height: 1.45; }
+.harvest-context { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 16px; border: 1px solid var(--app-line); border-radius: var(--app-radius); background: var(--app-surface); box-shadow: var(--app-shadow); }
+.harvest-context div { display: grid; align-content: start; gap: 5px; min-width: 0; }
+.harvest-context div + div { padding-inline-start: 12px; border-inline-start: 1px solid var(--app-line); }
+.harvest-context span { color: var(--app-muted); font-size: .8rem; }
+.harvest-context strong { color: var(--app-ink); font-size: .9rem; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.farmer-harvest-entry { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(220px, .8fr); gap: 16px; align-items: start; margin: 16px 0; }
+.farmer-harvest-entry .harvest-form { margin: 0; background: var(--app-surface); }
+.harvest-preview { padding: 20px; border: 1px solid var(--app-line); border-radius: var(--app-radius); background: var(--app-surface); }
+.harvest-preview-heading {
+  margin: -20px -20px 12px;
+  padding: 16px 20px;
+  border-radius: calc(var(--app-radius) - 1px) calc(var(--app-radius) - 1px) 0 0;
+  background: var(--app-primary-soft);
+}
+.harvest-preview h3 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 1rem; }
+.harvest-preview h3 .va-icon { color: var(--app-primary-dark); }
+.harvest-preview p { margin: 6px 0 0; color: var(--app-muted); font-size: .85rem; }
+.harvest-preview dl { margin: 0; }
+.harvest-preview dl > div { display: grid; grid-template-columns: minmax(90px, 1fr) minmax(0, 1.4fr); gap: 12px; padding: 9px 0; border-top: 1px solid var(--app-line); }
+.harvest-preview dt { color: var(--app-muted); font-size: .85rem; }
+.harvest-preview dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+@media (max-width: 767px) { .farmer-harvest-entry { grid-template-columns: 1fr; } }
+@media (max-width: 600px) { .harvest-context { grid-template-columns: 1fr 1fr; padding: 12px; } .harvest-context div:first-child { grid-column: 1 / -1; }.harvest-context div:nth-child(2) { padding-inline-start: 0; border-inline-start: 0; } }
 .confirmation-panel { padding: 16px; margin: 16px 0; border: 1px solid var(--app-line); border-radius: var(--app-radius); background: var(--app-surface); }
 .selected-lot, .selected-draft { outline: 2px solid var(--app-primary); outline-offset: 3px; }
 .harvest-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }

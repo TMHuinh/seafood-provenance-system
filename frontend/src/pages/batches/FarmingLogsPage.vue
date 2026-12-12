@@ -11,6 +11,8 @@ import DecimalField from '../../components/DecimalField.vue'
 import PageHeader from '../../components/PageHeader.vue'
 import EmptyState from '../../components/EmptyState.vue'
 import FarmingDialog from '../../components/farming/FarmingDialog.vue'
+import FarmerHero from '../../components/farming/FarmerHero.vue'
+import FarmerMetrics from '../../components/farming/FarmerMetrics.vue'
 import { computed, reactive, ref, watch, onUnmounted, nextTick } from 'vue'
 import CollectionToolbar from '../../components/CollectionToolbar.vue'
 import { storeToRefs } from 'pinia'
@@ -72,8 +74,25 @@ const verifyResults = ref<FarmingLogVerifyResponse | null>(null); const verifyEr
 const showHistoryModal = computed({ get: () => !!historyResult.value, set: (val) => { if (!val) historyResult.value = null } })
 const showVerifyModal = computed({ get: () => !!verifyResults.value, set: (val) => { if (!val) verifyResults.value = null } })
 
+const activityIcons: Record<FarmingLogType, string> = {
+  WATER_QUALITY: 'water_drop', ENVIRONMENT: 'waves', FEEDING: 'rice_bowl',
+  MEDICINE: 'medication', CARE: 'favorite_border', MORTALITY: 'monitor_heart', OTHER: 'edit_note',
+}
 const logTypes = Object.entries(FARMING_LOG_TYPE_LABELS).map(([value, label]) => ({ value: value as FarmingLogType, label }))
 const form = reactive({ logType: 'FEEDING' as FarmingLogType, logDate: '', feedType: '', feedAmount: '' as string | number, temperature: '' as string | number, salinity: '' as string | number, ph: '' as string | number, dissolvedOxygen: '' as string | number, medicineName: '', dose: '', mortalityCount: '' as string | number, cause: '', description: '', imageUrl: '', correctionReason: '' })
+const formTitle = computed(() => editingId.value
+  ? (editingMode.value === 'CORRECTION' ? 'Đính chính nhật ký' : 'Chỉnh sửa bản nháp')
+  : 'Ghi nhật ký nuôi')
+const logContext = computed(() => [farmName.value, pondName.value, batchInfo.value?.batch_code].filter(Boolean).join(' · '))
+const contextMetrics = computed(() => {
+  const batch = batchInfo.value
+  return batch ? [
+    { label: 'Ao nuôi', value: pondName.value, icon: 'waves', tone: 'blue' },
+    { label: 'Vụ nuôi', value: batch.batch_code, icon: 'event', tone: 'blue' },
+    { label: 'Loài nuôi', value: SPECIES_LABELS[batch.species], icon: 'set_meal', tone: 'green' },
+    { label: 'Trạng thái vụ', value: STATUS_LABELS[batch.status], icon: 'layers', tone: 'amber' },
+  ] : []
+})
 const numeric = (value: string | number) => value === '' ? null : Number(value)
 
 const query = ref(''); const filterStatus = ref(''); const listPage = ref(1); const listPageSize = 12
@@ -89,12 +108,12 @@ const filteredLogs = computed(() => items.value.filter((log) => {
     const date = logDay(new Date(log.log_date))
     if ((fromDate.value && date < fromDate.value) || (toDate.value && date > toDate.value)) return false
   }
-  const text = `${FARMING_LOG_TYPE_LABELS[log.log_type]} ${Object.values(log.details ?? {}).join(' ')}`
+  const text = `${FARMING_LOG_TYPE_LABELS[log.log_type]} ${Object.values(log.details ?? {}).join(' ')}${farmer.value ? ' ' + log.id : ''}`
   return text.toLocaleLowerCase('vi').includes(query.value.trim().toLocaleLowerCase('vi'))
 }))
 watch([query, filterStatus, filterType, fromDate, toDate], () => { listPage.value = 1 })
 watch(() => filteredLogs.value.length, (length) => { listPage.value = Math.min(listPage.value, Math.max(1, Math.ceil(length / listPageSize))) })
-// shortcut: the batch endpoint returns the complete collection, switch to server pagination when the API supports it.
+// ponytail: The batch endpoint returns the full list. Switch to server pagination when available.
 const visibleLogs = computed(() => [...filteredLogs.value]
   .sort((a, b) => Date.parse(b.log_date) - Date.parse(a.log_date))
   .slice((listPage.value - 1) * listPageSize, listPage.value * listPageSize))
@@ -159,11 +178,15 @@ const formatDateTime = (value: string) => formatVietnamDate(value, true)
 
 function reset() { formConflict.value = false; reloadedLog.value = null; Object.assign(form, { logType: 'FEEDING', logDate: '', feedType: '', feedAmount: '', temperature: '', salinity: '', ph: '', dissolvedOxygen: '', medicineName: '', dose: '', mortalityCount: '', cause: '', description: '', imageUrl: '', correctionReason: '' }); formError.value = ''; imageError.value = ''; imageUploading.value = false }
 
-async function uploadImage(event: Event) {
+function chooseImage(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
-  if (!file) return
+  if (file) void uploadImage(file)
+}
+
+async function uploadImage(file: File) {
+  if (imageUploading.value || saving.value) return
   imageError.value = ''
   if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
     imageError.value = 'Chỉ hỗ trợ ảnh JPG, PNG hoặc WebP'
@@ -182,7 +205,11 @@ async function uploadImage(event: Event) {
     const result = await api.upload<{ success: boolean; imageUrl: string }>(`/farming-logs/batch/${batchId.value}/images`, payload)
     if (context === contextVersion) form.imageUrl = result.imageUrl
   } catch (error) {
-    if (context === contextVersion) notify('error', error instanceof ApiError ? error.message : 'Không thể tải ảnh lên. Vui lòng thử lại.')
+    if (context === contextVersion) {
+      const message = error instanceof ApiError ? error.message : 'Không thể tải ảnh lên. Vui lòng thử lại.'
+      if (farmer.value) imageError.value = message
+      else notify('error', message)
+    }
   } finally {
     if (context === contextVersion) imageUploading.value = false
   }
@@ -444,9 +471,9 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
 </script>
 
 <template>
-  <main class="page-container" :class="{ 'farmer-logs': farmer }" :aria-busy="loading">
+  <main class="page-container" :class="{ 'farmer-logs farmer-v2-page farmer-production-page': farmer }" :aria-busy="loading">
 
-    <nav v-if="batchInfo" class="log-breadcrumb" aria-label="Đường dẫn nhật ký">
+    <nav v-if="batchInfo && !farmer" class="log-breadcrumb" aria-label="Đường dẫn nhật ký">
       <RouterLink :to="{ name: 'farms' }">{{ farmName || 'Cơ sở nuôi' }}</RouterLink>
       <span aria-hidden="true">/</span>
       <RouterLink :to="{ name: 'ponds', params: { farmId } }">{{ pondName }}</RouterLink>
@@ -454,29 +481,28 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
       <RouterLink :to="{ name: 'pond-batches', params: { farmId, pondId } }">{{ batchInfo.batch_code }}</RouterLink>
       <span aria-hidden="true">/</span><span aria-current="page">Nhật ký nuôi</span>
     </nav>
-    <PageHeader :context="batchInfo ? SPECIES_LABELS[batchInfo.species] : undefined" title="Nhật ký nuôi" description="Theo dõi và ghi nhận các hoạt động trong quá trình nuôi trồng.">
+    <component :is="farmer ? FarmerHero : PageHeader"
+      :context="batchInfo ? (farmer ? logContext : SPECIES_LABELS[batchInfo.species]) : undefined"
+      title="Nhật ký nuôi" description="Theo dõi và ghi nhận các hoạt động trong quá trình nuôi trồng.">
       <template #actions>
-        <va-button preset="secondary" icon="sync" :loading="verifying" :disabled="loading || !batchInfo" @click="checkSync">Kiểm tra Blockchain</va-button>
+        <va-button preset="secondary" :class="{ 'log-verify-button': farmer }" :icon="farmer ? 'link' : 'sync'" :loading="verifying" :disabled="loading || !batchInfo" @click="checkSync">Kiểm tra Blockchain</va-button>
         <div v-if="canCreateLog" class="log-record-control">
           <va-button icon="add" :disabled="loading || saving || !canRecordLog"
             :aria-describedby="logRecordingHint ? 'log-recording-hint' : undefined" @click="openCreate">Ghi nhật ký</va-button>
-          <small v-if="logRecordingHint" id="log-recording-hint">{{ logRecordingHint }}</small>
+          <small v-if="!farmer && logRecordingHint" id="log-recording-hint">{{ logRecordingHint }}</small>
         </div>
       </template>
-    </PageHeader>
+    </component>
 
-    <section v-if="farmer && batchInfo" class="log-context" aria-label="Vụ nuôi đang xem">
-      <va-icon name="water" aria-hidden="true" />
-      <div><span>Ao nuôi</span><strong>{{ pondName }}</strong></div>
-      <div><span>Vụ nuôi</span><strong>{{ batchInfo.batch_code }}</strong></div>
-      <div><span>Loài nuôi</span><strong>{{ SPECIES_LABELS[batchInfo.species] }}</strong></div>
-      <div><span>Trạng thái</span><strong>{{ STATUS_LABELS[batchInfo.status] }}</strong></div>
-    </section>
+    <FarmerMetrics v-if="farmer && batchInfo" class="production-context" :metrics="contextMetrics" aria-label="Vụ nuôi đang xem" />
+    <p v-if="farmer && canCreateLog && logRecordingHint" id="log-recording-hint" class="production-note" role="status">
+      <VaIcon name="info_outline" aria-hidden="true" /> {{ logRecordingHint }}
+    </p>
 
     <va-alert v-if="error" color="danger" class="mb-4" icon="warning" outline closeable role="alert">{{ error }} <va-button size="small" preset="secondary" @click="loadContext">Thử lại</va-button></va-alert>
 
-    <CollectionToolbar :board="farmer" v-model:query="query" v-model:status="filterStatus" v-model:page="listPage"
-      :statuses="filterOptions" search-placeholder="Loại nhật ký hoặc nội dung…" :total="filteredLogs.length"
+    <CollectionToolbar :board="farmer" :farmer="farmer" v-model:query="query" v-model:status="filterStatus" v-model:page="listPage"
+      :statuses="filterOptions" :search-placeholder="farmer ? 'Tìm theo nội dung, mã hoặc loại nhật ký…' : 'Loại nhật ký hoặc nội dung…'" :total="filteredLogs.length"
       :page-size="listPageSize" :loading="loading" label="nhật ký"
       :extra-filters-active="Boolean(filterType || fromDate || toDate)"
       @clear="filterType = ''; fromDate = ''; toDate = ''">
@@ -512,8 +538,8 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
           <template v-for="(log, index) in visibleLogs" :key="log.id">
           <tr v-if="farmer && (index === 0 || logDay(new Date(log.log_date)) !== logDay(new Date(visibleLogs[index - 1]!.log_date)))" class="log-day-row"><th colspan="6" scope="colgroup">{{ formatVietnamDate(log.log_date) }}</th></tr>
           <tr role="row" :class="{ 'log-needs-review': log.lifecycle_status !== 'REVOKED' && confirmationIssue(log) }">
-            <td class="record-time" role="cell"><time :datetime="log.log_date">{{ formatDateTime(log.log_date) }}</time></td>
-            <td class="record-type" role="cell"><strong>{{ FARMING_LOG_TYPE_LABELS[log.log_type] }}</strong></td>
+            <td class="record-time" role="cell"><VaIcon v-if="farmer" name="event" aria-hidden="true" /><time :datetime="log.log_date">{{ formatDateTime(log.log_date) }}</time></td>
+            <td class="record-type" role="cell"><span v-if="farmer" class="production-icon activity-icon" :data-activity="log.log_type"><VaIcon :name="activityIcons[log.log_type] || 'edit_note'" aria-hidden="true" /></span><strong>{{ FARMING_LOG_TYPE_LABELS[log.log_type] }}</strong></td>
             <td class="record-content" role="cell">
               <span class="record-summary" :title="logSummary(log)">{{ logSummary(log) || '—' }}</span>
               <small v-if="log.lifecycle_status !== 'REVOKED' && confirmationIssue(log)" :id="`log-issue-${log.id}`" class="log-issue">
@@ -521,13 +547,16 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
                 <span><strong>{{ log.validation_issue || 'Vụ chưa bắt đầu nuôi.' }}</strong> {{ logIssueHint(log) }}</span>
               </small>
             </td>
-            <td class="record-image" role="cell"><span v-if="log.image_url"><va-icon name="image" size="small" aria-hidden="true" /> 1 ảnh</span><span v-else aria-label="Không có ảnh">—</span></td>
-            <td class="record-status" role="cell"><va-badge :color="lifecycleColors[log.lifecycle_status]" :text="lifecycleLabels[log.lifecycle_status]" /></td>
+            <td class="record-image" role="cell"><span v-if="farmer || log.image_url"><va-icon name="image" size="small" aria-hidden="true" /> {{ log.image_url ? 1 : 0 }} ảnh</span><span v-else aria-label="Không có ảnh">—</span></td>
+            <td class="record-status" role="cell">
+              <span v-if="farmer" class="farmer-status log-status" :data-status="log.lifecycle_status">{{ lifecycleLabels[log.lifecycle_status] }}</span>
+              <va-badge v-else :color="lifecycleColors[log.lifecycle_status]" :text="lifecycleLabels[log.lifecycle_status]" />
+            </td>
             <td class="record-actions" role="cell">
               <div class="log-actions">
                 <va-button size="small" preset="secondary" @click="openDetail(log)">Xem</va-button>
                 <details v-if="log.current_version_id || canEditLog(log) || (canConfirmLog && log.lifecycle_status === 'DRAFT') || (canRevokeLog && log.lifecycle_status === 'CONFIRMED')"
-                  class="log-actions-menu" name="log-actions" @keydown.esc.stop="runAction($event)">
+                  class="log-actions-menu" :class="{ 'farmer-record-menu': farmer }" name="log-actions" @keydown.esc.stop="runAction($event)">
                   <summary aria-label="Thao tác nhật ký" title="Thao tác nhật ký"><va-icon name="more_horiz" aria-hidden="true" /></summary>
                   <div class="log-menu-panel">
                     <template v-if="log.lifecycle_status === 'DRAFT'">
@@ -641,26 +670,34 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
     </va-modal>
 
     <!-- Modal: Ghi Nhật Ký -->
-    <va-modal :class="{ 'farmer-modal': farmer }" title="log-form-title" :model-value="showForm" @update:model-value="(open: boolean) => { if (!open) close() }" :mobile-fullscreen="farmer" :size="farmer ? 'large' : 'medium'" :before-close="formDismiss" close-button aria-close-label="Đóng biểu mẫu" :no-dismiss="saving || imageUploading || conflictReloading" hide-default-actions overlay-opacity="0.5">
+    <va-modal :class="{ 'farmer-modal farmer-v2-modal farmer-production-modal': farmer }" title="log-form-title" :model-value="showForm" @update:model-value="(open: boolean) => { if (!open) close() }" :mobile-fullscreen="farmer" :size="farmer ? 'large' : 'medium'" :max-width="farmer ? '1060px' : undefined" :before-close="formDismiss" close-button aria-close-label="Đóng biểu mẫu" :no-dismiss="saving || imageUploading || conflictReloading" hide-default-actions overlay-opacity="0.5">
       <template #header>
-        <h2 id="log-form-title" class="modal-title">{{ editingId ? (editingMode === 'CORRECTION' ? 'Đính chính nhật ký' : 'Chỉnh sửa bản nháp') : 'Ghi nhật ký nuôi' }}</h2>
+        <FarmerHero v-if="farmer" heading-id="log-form-title" :title="formTitle" :context="logContext"
+          description="Ghi nhận hoạt động và thông số của vụ nuôi." />
+        <h2 v-else id="log-form-title" class="modal-title">{{ formTitle }}</h2>
       </template>
 
+      <div v-if="farmer" class="production-tabs log-type-tabs" role="group" aria-label="Chọn loại nhật ký">
+        <button v-for="type in logTypes" :key="type.value" type="button" :aria-pressed="form.logType === type.value"
+          :disabled="saving" @click="form.logType = type.value">
+          <VaIcon :name="activityIcons[type.value]" aria-hidden="true" /> {{ type.label }}
+        </button>
+      </div>
       <form @submit.prevent="submit" class="modern-form" :class="{ 'farmer-log-form': farmer }">
-        <p v-if="farmer && batchInfo" class="form-context log-context-banner col-span-2">
-          <VaIcon name="water" aria-hidden="true" />
-          <span>{{ [farmName, pondName, batchInfo.batch_code].filter(Boolean).join(' / ') }}</span>
-        </p>
+        <div :class="{ 'production-panel log-form-fields': farmer }" class="log-form-body">
         <section class="log-form-group" aria-labelledby="log-general-heading">
-        <h3 id="log-general-heading" class="form-section-heading">Thông tin chung</h3>
+        <h3 id="log-general-heading" class="form-section-heading production-section-heading"><VaIcon v-if="farmer" name="edit_note" aria-hidden="true" /> Thông tin nhật ký</h3>
         <p v-if="!farmer && batchInfo" class="form-context col-span-2">{{ [farmName, pondName, batchInfo.batch_code].filter(Boolean).join(' / ') }}</p>
+        <VietnamDateField v-if="farmer" v-model="form.logDate" datetime required label="Ngày ghi nhận *" :max="toDatetimeLocal(new Date())" class="col-span-1" />
         <va-select v-model="form.logType" :options="logTypes" value-by="value" text-by="label" label="Loại nhật ký *" class="col-span-1" />
-        
-        <VietnamDateField v-model="form.logDate" datetime required :label="farmer ? 'Ngày ghi nhận *' : 'Thời gian ghi (Ngày & Giờ) *'" :max="toDatetimeLocal(new Date())" :class="farmer ? 'col-span-2' : 'col-span-1'" />
+        <VietnamDateField v-if="!farmer" v-model="form.logDate" datetime required label="Thời gian ghi (Ngày & Giờ) *" :max="toDatetimeLocal(new Date())" class="col-span-1" />
         </section>
 
-        <section class="log-form-group" aria-labelledby="log-content-heading">
-        <h3 id="log-content-heading" class="form-section-heading">Nội dung nhật ký</h3>
+        <section class="log-form-group log-activity-fields" :class="{ 'water-fields': form.logType === 'WATER_QUALITY' }" aria-labelledby="log-content-heading">
+        <h3 id="log-content-heading" class="form-section-heading production-section-heading">
+          <VaIcon v-if="farmer" :name="activityIcons[form.logType]" aria-hidden="true" />
+          {{ farmer && form.logType === 'WATER_QUALITY' ? 'Chỉ số chất lượng nước' : 'Nội dung nhật ký' }}
+        </h3>
         <template v-if="form.logType === 'FEEDING'">
           <va-input v-model="form.feedType" label="Loại thức ăn *" placeholder="VD: Thức ăn viên 40%" class="col-span-1" />
           <DecimalField v-model="form.feedAmount" label="Số lượng (kg)" class="col-span-1 feeding-amount" />
@@ -688,11 +725,16 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
         </template>
         </section>
 
-        <h3 class="form-section-heading">Hình ảnh và thông tin bổ sung</h3>
+        <h3 class="form-section-heading production-section-heading"><VaIcon v-if="farmer" name="image" aria-hidden="true" /> Hình ảnh và thông tin bổ sung</h3>
         <div class="image-upload-field col-span-2">
-          <label for="farming-log-image">Hình ảnh (tải từ máy)</label>
-          <input id="farming-log-image" type="file" accept="image/jpeg,image/png,image/webp" :disabled="imageUploading || saving" @change="uploadImage" />
-          <p class="image-upload-hint">JPG, PNG hoặc WebP; tối đa 10 MB.</p>
+          <label for="farming-log-image" :class="{ 'log-file-picker': farmer }">
+            <VaIcon v-if="farmer" name="add_photo_alternate" aria-hidden="true" />
+            <span>{{ farmer ? (form.imageUrl ? 'Thay ảnh' : 'Thêm ảnh') : 'Hình ảnh (tải từ máy)' }}</span>
+          </label>
+          <input id="farming-log-image" type="file" :class="{ 'farmer-visually-hidden': farmer }"
+            aria-describedby="log-image-hint" accept="image/jpeg,image/png,image/webp"
+            :disabled="imageUploading || saving" @change="chooseImage" />
+          <p id="log-image-hint" class="image-upload-hint">{{ farmer ? '1 ảnh JPG, PNG hoặc WebP, tối đa 10 MB.' : 'JPG, PNG hoặc WebP; tối đa 10 MB.' }}</p>
           <p v-if="imageUploading" class="image-upload-hint" role="status">Đang tải ảnh lên…</p>
           <va-alert v-if="imageError" color="danger" outline size="small" role="alert">{{ imageError }}</va-alert>
           <div v-if="form.imageUrl" class="image-preview-wrap">
@@ -709,6 +751,21 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
           <h3>Phiên bản hiện hành · {{ formatDateTime(reloadedLog.log_date) }}</h3>
           <p>{{ FARMING_LOG_TYPE_LABELS[reloadedLog.log_type] }} · {{ logSummary(reloadedLog) || '—' }}</p>
         </section>
+        </div>
+
+        <aside v-if="farmer && batchInfo" class="production-panel log-form-summary" aria-label="Thông tin vụ nuôi">
+          <h3 class="production-section-heading"><VaIcon name="assignment" aria-hidden="true" /> Thông tin vụ nuôi</h3>
+          <dl class="production-facts">
+            <div v-if="farmName"><dt>Cơ sở nuôi</dt><dd>{{ farmName }}</dd></div>
+            <div><dt>Ao nuôi</dt><dd>{{ pondName }}</dd></div>
+            <div><dt>Vụ nuôi</dt><dd>{{ batchInfo.batch_code }}</dd></div>
+            <div><dt>Loài nuôi</dt><dd>{{ SPECIES_LABELS[batchInfo.species] }}</dd></div>
+            <div><dt>Loại nhật ký</dt><dd>{{ FARMING_LOG_TYPE_LABELS[form.logType] }}</dd></div>
+          </dl>
+          <p class="production-note"><VaIcon name="info_outline" aria-hidden="true" />
+            {{ editingMode === 'CORRECTION' ? 'Đính chính tạo phiên bản mới và giữ lịch sử của nhật ký.' : 'Nhật ký được lưu dưới dạng bản nháp. Người có quyền xác nhận có thể xác nhận từ danh sách.' }}
+          </p>
+        </aside>
 
         <div class="form-actions col-span-2">
           <va-button preset="secondary" type="button" color="secondary" :disabled="saving || imageUploading || conflictReloading" @click="formDismiss(close)">Hủy</va-button>
@@ -782,46 +839,50 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
 
 <style scoped>
 .farmer-logs { color: var(--app-ink); }
-.log-form-group { display: contents; }
-.farmer-log-form .log-form-group { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start; gap: 16px; min-width: 0; padding: 16px; border: 1px solid var(--app-line); border-radius: var(--app-radius); background: var(--app-surface); }
-.farmer-log-form .log-form-group .form-section-heading {
-  grid-column: 1 / -1;
-  margin: -16px -16px 0;
-  padding: 12px 16px;
-  border: 0;
-  border-radius: calc(var(--app-radius) - 1px) calc(var(--app-radius) - 1px) 0 0;
-}
-.log-context-banner {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 0;
-  padding: 12px 16px;
+.log-form-body, .log-form-group { display: contents; }
+.modern-form.farmer-log-form { grid-template-columns: minmax(0, 2fr) minmax(235px, 1fr); align-items: start; }
+.log-form-fields, .farmer-log-form .log-form-group { display: grid; gap: 12px; min-width: 0; }
+.farmer-log-form .log-form-group { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.farmer-log-form .water-fields { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.log-form-summary .production-note { margin-top: 10px; }
+.log-type-tabs { flex-wrap: wrap; }
+.farmer-log-form .image-upload-field {
+  position: relative;
+  justify-items: center;
+  padding: 6px 12px 12px;
+  border: 1px dashed var(--app-primary);
   border-radius: var(--app-control-radius);
   background: var(--app-primary-soft);
+}
+.image-upload-field > .log-file-picker {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 48px;
   color: var(--app-primary-dark);
-  overflow-wrap: anywhere;
+  cursor: pointer;
 }
-.farmer-log-form .image-upload-field {
-  padding: 16px;
-  border: 1px dashed var(--app-control-line);
-  border-radius: var(--app-control-radius);
-  background: var(--app-canvas);
+.image-upload-field:has(input:focus-visible) { outline: 2px solid var(--app-primary); outline-offset: 3px; }
+.image-upload-field:has(input:disabled) .log-file-picker { cursor: default; opacity: .65; }
+.farmer-log-form .form-actions { margin-top: 0; padding-top: 10px; }
+@media (max-width: 900px) {
+  .modern-form.farmer-log-form { grid-template-columns: minmax(0, 1fr); }
 }
-@media (max-width: 767px) { .farmer-log-form .log-form-group { grid-column: 1 / -1; } }
-@media (max-width: 480px) {
-  .farmer-log-form .log-form-group { grid-template-columns: minmax(0, 1fr); }
-  .farmer-log-form .log-form-group > * { grid-column: 1 / -1; min-width: 0; }
-  .farmer-log-form :deep(.datetime-field) { grid-template-columns: minmax(0, 1fr); }
-  .farmer-log-form .image-upload-field { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 700px) {
+  .farmer-log-form .log-form-group:not(.water-fields) { grid-template-columns: minmax(0, 1fr); }
+  .farmer-log-form .water-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .log-type-tabs {
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    padding: 3px 3px 8px;
+    scrollbar-width: thin;
+    scrollbar-color: #93c9c1 transparent;
+  }
+  .log-type-tabs button { flex: none; }
+  .farmer-log-form:has(input:not([readonly]):focus, textarea:focus) .form-actions { position: static; }
 }
-.log-context { display: grid; grid-template-columns: auto repeat(4, minmax(0, 1fr)); align-items: center; gap: 16px; margin-bottom: 16px; padding: 16px 20px; border: 1px solid var(--app-line); border-radius: var(--app-radius); background: var(--app-surface); box-shadow: var(--app-shadow); }
-.log-context > .va-icon { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 12px; color: var(--app-primary-dark); background: var(--app-primary-soft); }
-.log-context div { min-width: 0; display: grid; gap: 4px; }
-.log-context span { color: var(--app-muted); font-size: .8rem; }
-.log-context strong { overflow-wrap: anywhere; font-size: .875rem; }
-@media (max-width: 767px) { .log-context { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 14px; }.log-context > .va-icon { display: none; } }
-.log-day-row th { padding: 8px 16px; text-align: left; color: var(--app-muted); background: var(--app-canvas); }
 
 .feeding-amount { gap: 0; }
 .feeding-amount :deep(span) {
@@ -837,6 +898,8 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
 .log-range { border: 0; padding: 0; margin: 0; }
 .log-range legend { padding: 0; margin-bottom: 8px; }
 .log-range > div { display: flex; align-items: center; gap: 6px; }
+.farmer-logs .log-range > div { display: grid; grid-template-columns: minmax(120px, 1fr) auto minmax(120px, 1fr); }
+.farmer-logs .log-range :deep(.va-date-input__anchor) { min-width: 0; }
 .log-filter select, .log-range input { box-sizing: border-box; min-width: 0; min-height: 44px; padding: 6px 10px; border: 1px solid var(--app-control-line); border-radius: var(--app-control-radius); background: var(--app-surface); color: var(--app-ink); font: inherit; font-size: 14px; }
 
 .log-table-frame { container-type: inline-size; }
@@ -849,6 +912,31 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
 .record-time, .record-image { color: var(--app-muted); }
 .record-content { width: 36%; overflow-wrap: anywhere; }
 .record-summary { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.farmer-logs .log-table { box-shadow: var(--app-shadow); }
+.farmer-logs .log-table th, .farmer-logs .log-table td { padding-inline: clamp(8px, 1vw, 14px); }
+.farmer-logs .log-table th { color: var(--app-ink); }
+.farmer-logs .log-table td { height: 52px; }
+.farmer-logs .log-day-row th { padding-block: 6px; color: var(--app-primary-dark); background: var(--app-primary-soft); }
+.farmer-logs .record-time, .farmer-logs .record-image { font-variant-numeric: tabular-nums; }
+.farmer-logs .record-time .va-icon { display: none; }
+.farmer-logs .record-image span { display: inline-flex; align-items: center; gap: 4px; padding: 3px 7px; border-radius: 999px; background: var(--app-primary-soft); color: var(--app-primary-dark); }
+.activity-icon { width: 28px; height: 28px; font-size: 18px; margin-inline-end: 7px; vertical-align: middle; }
+.activity-icon[data-activity='FEEDING'] { background: #fff0d5; color: #84500a; }
+.activity-icon[data-activity='MEDICINE'] { background: #e4f1fb; color: #0a5e82; }
+.activity-icon[data-activity='MORTALITY'] { background: #fcebe9; color: #9c3530; }
+.log-status[data-status='DRAFT'] { background: #fff0d5; color: #84500a; }
+.log-status[data-status='CONFIRMED'] { background: #e0f6ed; color: #09694e; }
+.log-status[data-status='REVOKED'] { background: #fcebe9; color: #9c3530; }
+.farmer-logs .farmer-hero .log-record-control { order: 1; }
+.farmer-logs .log-verify-button:not(:disabled, .va-button--disabled) {
+  background: #ecfff8 !important;
+  border-color: #a3e5d4;
+  color: #064f47 !important;
+  box-shadow: 0 3px 12px rgb(6 51 57 / 36%);
+}
+.farmer-logs .log-verify-button :deep(.va-icon) { color: inherit !important; }
+.farmer-logs .log-verify-button:hover:not(:disabled, .va-button--disabled) { background: #d4f6eb !important; }
+.farmer-logs .log-verify-button:focus-visible { outline: 2px solid white; outline-offset: 3px; }
 .log-record-control { display: grid; justify-items: start; gap: var(--app-space-2); max-width: 320px; }
 .log-record-control small { color: var(--app-muted); line-height: 1.45; }
 .log-table tbody tr.log-needs-review { background: color-mix(in srgb, var(--app-warning-soft) 46%, var(--app-surface)); }
@@ -866,6 +954,7 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
 .log-menu-panel button:hover, .log-actions-menu summary:hover { background: var(--app-primary-soft); }
 .log-menu-panel button:disabled { opacity: .55; cursor: default; }
 .log-menu-panel .danger-action { color: var(--va-danger); }
+.farmer-logs tr:nth-last-child(-n + 2):not(:nth-child(-n + 3)) .log-menu-panel { inset: auto 0 calc(100% + 4px) auto; }
 
 .log-drawer { position: fixed; inset: 0 0 0 auto; margin: 0; padding: 0; width: min(100%, 640px); max-width: none; height: 100dvh; max-height: none; border: 0; background: var(--app-canvas); color: var(--app-ink); }
 .log-drawer[open] { display: flex; flex-direction: column; }
@@ -896,6 +985,43 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
   .record-image { align-self: center; }
   .record-actions { justify-self: end; }
   .log-actions-menu summary, .log-actions :deep(.va-button) { min-width: 44px; min-height: 44px; }
+  .farmer-logs .log-table { box-shadow: none; }
+  .farmer-logs .log-table tr:not(.log-day-row) {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 7px 8px;
+    padding: 12px;
+    margin-bottom: 10px;
+    background: var(--app-surface);
+    box-shadow: var(--app-shadow);
+  }
+  .farmer-logs .log-table tr.log-needs-review { border-color: #e8c686; }
+  .farmer-logs .log-table td { height: auto; min-width: 0; padding: 0; }
+  .farmer-logs .record-time { grid-area: 3 / 1; font-size: 13px; }
+  .farmer-logs .record-time .va-icon { display: inline-flex; margin-inline-end: 4px; font-size: 16px; }
+  .farmer-logs .record-type { display: flex; align-items: center; gap: 8px; font-size: 15px; line-height: 1.25; }
+  .farmer-logs .activity-icon { width: 34px; height: 34px; margin: 0; }
+  .farmer-logs .record-status { grid-area: 1 / 2 / 2 / -1; }
+  .farmer-logs .record-content { grid-area: 2 / 1 / 3 / -1; }
+  .farmer-logs .record-summary { -webkit-line-clamp: 3; }
+  .farmer-logs .record-image { grid-area: 3 / 2; }
+  .farmer-logs .record-actions { grid-area: 3 / 3; }
+  .farmer-logs .log-actions { gap: 4px; }
+  .farmer-logs .log-actions-menu summary, .farmer-logs .log-actions :deep(.va-button) { min-width: 48px; min-height: 48px; }
+  .farmer-logs .log-day-row {
+    display: block;
+    margin: 8px 0 5px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+  .farmer-logs .log-day-row th { display: block; border-radius: 8px; }
+}
+@media (max-width: 700px) {
+  .farmer-logs :deep(.farmer-hero) { grid-template-columns: minmax(0, 1fr); }
+  .farmer-logs :deep(.farmer-hero-actions) { grid-area: 4 / 1; justify-content: flex-start; }
+  .farmer-logs .log-drawer-header { padding-top: max(14px, env(safe-area-inset-top)); }
+  .farmer-logs .log-drawer-actions { padding-bottom: max(14px, env(safe-area-inset-bottom)); }
 }
 @media (max-width: 600px) {
   .log-filter select, .log-range input { font-size: 16px; }

@@ -685,6 +685,126 @@
 .farming-workspace .farmer-bottom-nav:focus-within { z-index: 91; }
 .farming-workspace { scroll-margin-bottom: var(--farmer-mobile-nav-size); }
 .farmer-v2-page :is(a, button, summary, input, select) { scroll-margin-block: 70px 84px; }
+
+.farming-workspace .workspace-content .farmer-production-page { gap: 14px; }
+.farmer-production-modal .va-modal__dialog {
+  width: min(1100px, calc(100% - 32px));
+  --va-modal-padding: 16px;
+}
+.farmer-production-modal .va-modal__inner { background: var(--app-canvas); }
+.farmer-production-modal .va-modal__header:has(.farmer-hero) { padding-bottom: 0; border: 0; }
+.farmer-production-modal .farmer-hero { padding-inline-end: 56px; }
+.farmer-production-modal .farmer-hero h2 {
+  margin: 0;
+  color: white;
+  font-size: clamp(23px, 2.5vw, 32px);
+  line-height: 1.2;
+}
+.farmer-production-modal .va-modal__close {
+  z-index: 2;
+  inset: 24px 24px auto auto;
+  color: var(--app-primary-dark);
+  background: var(--app-surface);
+}
+.production-context.farmer-metrics dd { font-size: clamp(16px, 1.35vw, 22px); line-height: 1.2; overflow-wrap: anywhere; }
+.production-context .farmer-metric-icon { font-size: 22px; }
+.production-panel {
+  min-width: 0;
+  padding: 16px;
+  background: var(--app-surface);
+  border: 1px solid var(--app-line);
+  border-radius: var(--app-radius);
+  box-shadow: var(--app-shadow);
+}
+.farmer-production-modal .production-section-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 9px;
+  background: url('./farmer-waves.svg') right bottom / 40% 75% no-repeat var(--app-primary-soft);
+  color: var(--app-primary-dark);
+  font-size: 15px;
+  font-weight: 700;
+}
+.production-section-heading .va-icon { font-size: 20px; }
+.production-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: var(--app-primary-soft);
+  color: var(--app-primary-dark);
+  font-size: 20px;
+}
+.production-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: var(--app-warning-soft);
+  color: var(--app-warning);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.production-note .va-icon { flex: none; font-size: 18px; }
+.production-facts { margin: 8px 0 0; }
+.production-facts > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr);
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--app-line);
+}
+.production-facts > div:last-child { border-bottom: 0; }
+.production-facts dt { color: var(--app-muted); font-size: 13px; }
+.production-facts dd { margin: 0; font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
+.production-tabs {
+  display: flex;
+  gap: 8px;
+  margin: 12px 0;
+}
+.production-tabs button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 42px;
+  padding: 6px 14px;
+  border: 1px solid var(--app-line);
+  border-radius: 999px;
+  background: var(--app-surface);
+  color: var(--app-primary-dark);
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+.production-tabs button:hover:not(:disabled) { background: var(--app-primary-soft); }
+.production-tabs button[aria-pressed='true'] { background: var(--app-primary-dark); color: white; }
+.production-tabs button:disabled { opacity: .6; cursor: default; }
+.production-tabs .va-icon { font-size: 20px; }
+
+@media (max-width: 700px) {
+  .farming-workspace .workspace-content .farmer-production-page { gap: 12px; }
+  .farmer-production-modal { --va-modal-padding: 12px; }
+  .farmer-production-modal.va-modal--mobile-fullscreen .va-modal__dialog { width: 100%; margin: 0; }
+  .farmer-production-modal .va-modal__inner {
+    padding: max(12px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom));
+  }
+  .farmer-production-modal .va-modal__close { inset: max(18px, env(safe-area-inset-top)) 18px auto auto; }
+  .farmer-production-modal .farmer-hero h2 { grid-row: 2; }
+  .farmer-production-modal .farmer-hero { padding-inline-end: 62px; }
+  .production-context.farmer-metrics > div { min-height: 66px; }
+  .production-panel { padding: 12px; }
+  .production-tabs button { min-height: 48px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .farming-workspace *, .farmer-v2-modal * { scroll-behavior: auto; transition-duration: 0s; }
 }

@@ -170,6 +170,7 @@ const productionNames = ['farms', 'farm-ponds', 'farm-batches']
 const farmerPrimaryNames = ['home', 'farm-logs', 'farm-harvest']
 const farmerProduction = computed(() => navigation.value.filter(item => productionNames.includes(item.name)))
 const farmerMore = computed(() => navigation.value.filter(item => ![...productionNames, ...farmerPrimaryNames].includes(item.name)))
+const farmerLotsInHarvest = computed(() => Boolean(farmerTab('farm-harvest')) && (route.name === 'lots' || route.name === 'lot-report'))
 function farmerTab(name: string) {
   return navigation.value.find(item => item.name === name)
 }
@@ -454,11 +455,12 @@ async function handleHome() {
       <VaIcon name="edit_note" aria-hidden="true" /><span>Nhật ký</span>
     </RouterLink>
     <RouterLink v-if="farmerTab('farm-harvest')" :to="{ name: 'farm-harvest' }"
-      :class="{ active: farmerTab('farm-harvest')?.active }" :aria-current="farmerTab('farm-harvest')?.active ? 'page' : undefined">
+      :class="{ active: farmerTab('farm-harvest')?.active || farmerLotsInHarvest }"
+      :aria-current="farmerLotsInHarvest ? 'location' : farmerTab('farm-harvest')?.active ? 'page' : undefined">
       <VaIcon name="agriculture" aria-hidden="true" /><span>Thu hoạch</span>
     </RouterLink>
     <button type="button" aria-haspopup="dialog" :aria-expanded="farmerSheet === 'more'"
-      :class="{ active: route.name === 'personal-profile' || farmerMore.some(item => item.active) }" @click="farmerSheet = 'more'">
+      :class="{ active: route.name === 'personal-profile' || (!farmerLotsInHarvest && farmerMore.some(item => item.active)) }" @click="farmerSheet = 'more'">
       <VaIcon name="more_horiz" aria-hidden="true" /><span>Thêm</span>
     </button>
   </nav>

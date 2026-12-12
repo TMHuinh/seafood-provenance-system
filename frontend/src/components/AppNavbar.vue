@@ -10,7 +10,7 @@ import { ROLE_LABELS } from '../types'
 import FarmingDialog from './farming/FarmingDialog.vue'
 import { farmingNavigation, matchesFarmingRoute } from './farming/farming-navigation'
 
-defineProps<{ collapsed?: boolean }>()
+const props = defineProps<{ collapsed?: boolean; transporterMobile?: boolean }>()
 const emit = defineEmits<{ 'toggle-sidebar': [] }>()
 
 const router = useRouter()
@@ -30,6 +30,10 @@ const farmerSheet = ref<'production' | 'more'>()
 const farmerSheetOpen = computed({
   get: () => !!farmerSheet.value,
   set: (open: boolean) => { if (!open) farmerSheet.value = undefined },
+})
+const transportHistory = computed(() => route.name === 'transports' && route.query.tab === 'history')
+watch(() => props.transporterMobile, (mobile, wasMobile) => {
+  if (wasMobile && !mobile) farmerSheetOpen.value = false
 })
 const mobileToggle = ref<HTMLButtonElement | null>(null)
 const distributorToggle = ref<HTMLButtonElement | null>(null)
@@ -384,7 +388,7 @@ async function handleHome() {
         :to="{ name: mobileParent.name, params: mobileParent.params }">
         <VaIcon name="arrow_back" aria-hidden="true" />
       </RouterLink>
-      <RouterLink v-else-if="isFarmer" class="farmer-mobile-brand" :to="{ name: 'home' }" aria-label="Thủy sản Xanh — Trang chủ">
+      <RouterLink v-else-if="isFarmer || transporterMobile" class="farmer-mobile-brand" :to="{ name: 'home' }" aria-label="Thủy sản Xanh — Trang chủ">
         <img src="/logo.png" alt="" width="32" height="32" />
       </RouterLink>
       <nav class="breadcrumbs" aria-label="Vị trí hiện tại">
@@ -442,11 +446,21 @@ async function handleHome() {
       </div>
     </details>
   </header>
-  <nav v-if="showNavbar && isAuthenticated && isFarmer" class="farmer-bottom-nav" aria-label="Điều hướng nhanh">
+  <nav v-if="showNavbar && isAuthenticated && (isFarmer || transporterMobile)" class="farmer-bottom-nav" aria-label="Điều hướng nhanh">
     <RouterLink :to="{ name: 'home' }" :class="{ active: route.name === 'home' }">
       <VaIcon name="dashboard" aria-hidden="true" /><span>Tổng quan</span>
     </RouterLink>
-    <button v-if="farmerProduction.length" type="button" aria-haspopup="dialog" :aria-expanded="farmerSheet === 'production'"
+    <template v-if="transporterMobile">
+      <RouterLink :to="{ name: 'transports' }" :class="{ active: route.name === 'transports' && !transportHistory }"
+        :aria-current="route.name === 'transports' && !transportHistory ? 'page' : undefined">
+        <VaIcon name="local_shipping" aria-hidden="true" /><span>Vận chuyển</span>
+      </RouterLink>
+      <RouterLink :to="{ name: 'transports', query: { tab: 'history' } }" :class="{ active: transportHistory }"
+        :aria-current="transportHistory ? 'page' : undefined">
+        <VaIcon name="history" aria-hidden="true" /><span>Lịch sử</span>
+      </RouterLink>
+    </template>
+    <button v-if="isFarmer && farmerProduction.length" type="button" aria-haspopup="dialog" :aria-expanded="farmerSheet === 'production'"
       :class="{ active: farmerProduction.some(item => item.active) }" @click="farmerSheet = 'production'">
       <VaIcon name="layers" aria-hidden="true" /><span>Sản xuất</span>
     </button>
@@ -460,14 +474,22 @@ async function handleHome() {
       <VaIcon name="agriculture" aria-hidden="true" /><span>Thu hoạch</span>
     </RouterLink>
     <button type="button" aria-haspopup="dialog" :aria-expanded="farmerSheet === 'more'"
-      :class="{ active: route.name === 'personal-profile' || (!farmerLotsInHarvest && farmerMore.some(item => item.active)) }" @click="farmerSheet = 'more'">
+      :class="{ active: route.name === 'personal-profile' || (transporterMobile && farmerSheetOpen) || (isFarmer && !farmerLotsInHarvest && farmerMore.some(item => item.active)) }" @click="farmerSheet = 'more'">
       <VaIcon name="more_horiz" aria-hidden="true" /><span>Thêm</span>
     </button>
   </nav>
-  <FarmingDialog v-if="showNavbar && isAuthenticated && isFarmer" v-model="farmerSheetOpen" class="farmer-nav-sheet"
+  <FarmingDialog v-if="showNavbar && isAuthenticated && (isFarmer || transporterMobile)" v-model="farmerSheetOpen" class="farmer-nav-sheet"
     :title="farmerSheet === 'production' ? 'Sản xuất' : 'Thêm'">
+    <div v-if="transporterMobile" class="transporter-account">
+      <span class="user-avatar" aria-hidden="true">{{ initials || '·' }}</span>
+      <div>
+        <strong>{{ authStore.fullName }}</strong>
+        <small>{{ roleName }}</small>
+        <small v-if="authStore.user?.email">{{ authStore.user.email }}</small>
+      </div>
+    </div>
     <nav :aria-label="farmerSheet === 'production' ? 'Sản xuất' : 'Chức năng khác'">
-      <RouterLink v-for="item in (farmerSheet === 'production' ? farmerProduction : farmerMore)" :key="item.name"
+      <RouterLink v-for="item in (transporterMobile ? [] : farmerSheet === 'production' ? farmerProduction : farmerMore)" :key="item.name"
         :class="{ active: item.active }" :aria-current="item.active ? 'page' : undefined"
         :to="{ name: item.name, params: 'orgId' in item ? { orgId: String(item.orgId) } : {} }" @click="farmerSheetOpen = false">
         <VaIcon :name="item.icon" aria-hidden="true" />{{ item.label }}<VaIcon name="chevron_right" aria-hidden="true" />
@@ -475,8 +497,11 @@ async function handleHome() {
       <RouterLink v-if="farmerSheet === 'more'" :to="{ name: 'personal-profile' }" @click="farmerSheetOpen = false">
         <VaIcon name="person" aria-hidden="true" />Hồ sơ cá nhân<VaIcon name="chevron_right" aria-hidden="true" />
       </RouterLink>
+      <button v-if="transporterMobile" type="button" class="account-logout" @click="farmerSheetOpen = false; handleLogout()">
+        <VaIcon name="logout" aria-hidden="true" /> Đăng xuất
+      </button>
     </nav>
-    <label v-if="farmerSheet === 'more' && organizations.memberships.length > 1">
+    <label v-if="isFarmer && farmerSheet === 'more' && organizations.memberships.length > 1">
       Đơn vị đang làm việc
       <select :value="organizations.activeId" @change="switchOrganization($event); farmerSheetOpen = false">
         <option v-for="item in organizations.memberships" :key="item.organizationId" :value="item.organizationId">

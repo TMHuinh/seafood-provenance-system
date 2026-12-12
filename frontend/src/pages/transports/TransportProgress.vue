@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { VaIcon } from 'vuestic-ui'
 import type { LotTransport } from '../../types'
 
-const props = defineProps<{ job: LotTransport & { claimed_at?: string | null } }>()
+const props = defineProps<{ job: LotTransport & { claimed_at?: string | null }; mobile?: boolean }>()
 const steps = computed(() => {
   const job = props.job
   const hasEvent = (type: string) => job.events?.some((event) => event.event_type === type)
@@ -11,7 +11,7 @@ const steps = computed(() => {
     { label: 'Đã nhận', done: Boolean(job.claimed_at || job.handler_id || hasEvent('CLAIMED')) },
     { label: 'Khởi hành', done: job.status === 'IN_TRANSIT' || job.status === 'DELIVERED' || hasEvent('IN_TRANSIT') },
     { label: 'Báo giao', done: Boolean(job.delivery_reported_at || hasEvent('DELIVERY_REPORTED')) },
-    { label: job.status === 'REJECTED' ? 'Từ chối nhận' : 'Bàn giao', done: job.status === 'DELIVERED' || job.status === 'REJECTED' },
+    { label: job.status === 'REJECTED' && !props.mobile ? 'Từ chối nhận' : 'Bàn giao', done: job.status === 'DELIVERED' || (!props.mobile && job.status === 'REJECTED') },
   ]
 })
 const active = computed(() => ['CANCELLED', 'DELIVERED', 'REJECTED'].includes(props.job.status)

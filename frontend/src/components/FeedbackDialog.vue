@@ -2,7 +2,9 @@
 import { computed, ref, shallowRef, useId, watch } from 'vue'
 import { VaButton } from 'vuestic-ui'
 import FarmingDialog from './farming/FarmingDialog.vue'
-import { abbreviateDialogCode, activeDialog, cancelDialog, dialogBusy, dialogError, submitDialog, type DialogContext } from './feedback'
+import { abbreviateDialogCode, activeDialog, cancelDialog, dialogBusy, dialogError, notify, submitDialog, type DialogContext } from './feedback'
+
+const props = defineProps<{ transporter?: boolean }>()
 
 const messageId = useId()
 const contextId = useId()
@@ -32,6 +34,9 @@ watch(dialogBusy, (busy) => {
   if (busy) form.value?.focus({ preventScroll: true })
   else if (dialogError.value) form.value?.closest('dialog')?.querySelector<HTMLElement>('[autofocus]')?.focus()
 }, { flush: 'post' })
+watch(dialogError, (message) => {
+  if (props.transporter && message) notify('error', message)
+})
 
 function keepTabInDialog(event: KeyboardEvent) {
   const dialog = event.currentTarget as HTMLDialogElement
@@ -51,11 +56,16 @@ async function copyCode(field: DialogContext) {
   copyError.value = ''
   try {
     await navigator.clipboard.writeText(field.value)
-    if (activeDialog.value === dialog) copiedCode.value = field
+    if (activeDialog.value === dialog) {
+      copiedCode.value = field
+      if (props.transporter) notify('success', `Đã sao chép ${field.label.toLowerCase()}.`)
+    }
   } catch {
     if (activeDialog.value !== dialog) return
     shownCode.value = field
-    copyError.value = 'Không thể sao chép tự động. Hãy chọn mã đầy đủ để sao chép.'
+    const message = 'Không thể sao chép tự động. Hãy chọn mã đầy đủ để sao chép.'
+    if (props.transporter) notify('warning', message)
+    else copyError.value = message
   }
 }
 
@@ -110,16 +120,16 @@ function hideCodeOnFocusOut(event: FocusEvent) {
           <dd v-else><bdi>{{ field.value }}</bdi></dd>
         </div>
       </dl>
-      <p class="sr-only" role="status">{{ copiedCode ? `Đã sao chép ${copiedCode.label.toLowerCase()}.` : '' }}</p>
+      <p v-if="!transporter" class="sr-only" role="status">{{ copiedCode ? `Đã sao chép ${copiedCode.label.toLowerCase()}.` : '' }}</p>
       <p v-if="copyError" class="feedback-hint" role="status">{{ copyError }}</p>
       <div v-if="activeDialog.input" class="feedback-field">
         <label :for="inputId">{{ activeDialog.input.label }} <span v-if="activeDialog.input.required" aria-hidden="true">*</span></label>
         <input :id="inputId" v-model="value" :required="activeDialog.input.required" :disabled="dialogBusy"
-          :aria-describedby="[activeDialog.input.hint && hintId, dialogError && errorId].filter(Boolean).join(' ') || undefined"
+          :aria-describedby="[activeDialog.input.hint && hintId, !transporter && dialogError && errorId].filter(Boolean).join(' ') || undefined"
           type="text" autofocus>
         <p v-if="activeDialog.input.hint" :id="hintId" class="feedback-hint">{{ activeDialog.input.hint }}</p>
       </div>
-      <p v-if="dialogError" :id="errorId" class="feedback-error" role="alert">
+      <p v-if="dialogError && !transporter" :id="errorId" class="feedback-error" role="alert">
         <span class="material-icons" aria-hidden="true">error_outline</span><span>{{ dialogError }}</span>
       </p>
     </form>

@@ -1,3 +1,4 @@
+import { watch } from 'vue'
 import { createRouter, createWebHistory } from 'vue-router'
 
 import HomePage from '../pages/home/HomePage.vue'
@@ -12,8 +13,30 @@ import {
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
-  scrollBehavior(to, from, savedPosition) {
-    if (useAuthStore().user?.role !== 'FARMER' || to.name === 'trace') return false
+  async scrollBehavior(to, from, savedPosition) {
+    const role = useAuthStore().user?.role
+    if (to.name === 'trace') return false
+    if (role === 'TRANSPORTER' && document.querySelector('.transporter-mobile')) {
+      const content = document.getElementById('main-content')
+      const restoringList = savedPosition && (to.name === 'home' || to.name === 'transports')
+      const listReady = () => content?.querySelector('.transport-workspace-page[aria-busy="false"]')
+      if (restoringList && content && !listReady()) {
+        // Restoring before the async list renders would clamp the saved position to the skeleton height.
+        await new Promise<void>((resolve) => {
+          const finish = () => {
+            observer.disconnect()
+            stop()
+            resolve()
+          }
+          const observer = new MutationObserver(() => { if (listReady()) finish() })
+          const stop = watch(router.currentRoute, finish)
+          observer.observe(content, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-busy'] })
+        })
+        if (router.currentRoute.value !== to) return false
+      }
+      return savedPosition ?? (to.fullPath === from.fullPath ? false : { top: 0, left: 0 })
+    }
+    if (role !== 'FARMER') return false
     return savedPosition ?? (to.path === from.path ? false : { top: 0, left: 0 })
   },
   routes: [

@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { parse, compileScript } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import { createRenderer, h, nextTick, ref } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { activeDialog, cancelDialog, submitDialog, toasts } from '../src/components/feedback.ts'
 
 afterEach(() => toasts.value.forEach(toast => toast.dismiss()))
@@ -26,7 +27,7 @@ const stubs = {
   '../../components/overlay-dismiss': overlay,
   '../../components/feedback': feedbackUrl,
   'vue-router': dataModule('export const useRouter = () => ({resolve: ({params}) => ({href: `/trace/${params.traceCode}`})})'),
-  '../api/client': dataModule('export class ApiError extends Error {}; export const api = {get: (...a) => globalThis.qrTestApi.get(...a), post: (...a) => globalThis.qrTestApi.post(...a)}'),
+  '../api/client': dataModule('export class ApiError extends Error {}; export const api = {get: (...a) => globalThis.qrTestApi.get(...a), post: (...a) => globalThis.qrTestApi.post(...a), patch: (...a) => globalThis.qrTestApi.patch(...a)}'),
   'vuestic-ui': dataModule(`import {h,defineComponent} from ${JSON.stringify(vueUrl)};
     const component = tag => defineComponent({inheritAttrs:false,emits:['update:modelValue'],setup(_, {attrs,slots,emit}) {
       return () => h(tag, {...attrs,onInput:e=>emit('update:modelValue',e.target.value)}, slots.default?.());
@@ -328,12 +329,13 @@ test('collection toolbar resets search and status, and bounds pagination control
   } finally { app.unmount() }
 })
 
-test('transport UI distinguishes reported delivery from confirmed receipt', async () => {
+test('transport UI distinguishes confirmed receipt and uses a toast for invalid cancellation on both layouts', async () => {
   globalThis.qrTestHeader = await loadSfc('../src/components/PageHeader.vue')
   globalThis.qrTestEmpty = await loadSfc('../src/components/EmptyState.vue')
   globalThis.qrTestProgress = await loadSfc('../src/pages/transports/TransportProgress.vue')
   globalThis.qrTestReceiptSummary = await loadSfc('../src/pages/transports/ReceiptSummary.vue')
   const Transport = await loadSfc('../src/pages/transports/TransporterDashboard.vue', {
+    'vue-router': import.meta.resolve('vue-router'),
     '../../api/client': stubs['../api/client'],
     '../../components/PageHeader.vue': dataModule('export default globalThis.qrTestHeader'),
     '../../components/EmptyState.vue': dataModule('export default globalThis.qrTestEmpty'),
@@ -343,15 +345,39 @@ test('transport UI distinguishes reported delivery from confirmed receipt', asyn
   })
   const initial = mount({ get: async () => result() }); initial.close()
   let finishLoad
-  globalThis.qrTestApi = { get: () => new Promise(resolve => { finishLoad = resolve }) }
-  const response = { available: [], assigned: ['IN_TRANSIT', 'DELIVERED'].map((status, index) => ({
-    id: `trip-${index}`, transport_code: `TRIP-${index}`, status, quantity: 10,
+  const writes = []
+  globalThis.qrTestApi = {
+    get: () => new Promise(resolve => { finishLoad = resolve }),
+    patch: async (...args) => {
+      writes.push(args)
+      throw new Error('Chuyến vừa được cập nhật')
+    },
+  }
+  const response = { available: [], assigned: ['IN_TRANSIT', 'DELIVERED', 'CANCELLED', 'PLANNING'].map((status, index) => ({
+    id: `trip-${index}`, transport_code: `VC-123456789AT012345-${index}`, status, quantity: 10,
+    handler_id: 'transporter-a', temperature: null,
     from_location: 'Farm', to_location: 'Shop', transport_date: '2026-11-08',
-    delivery_reported_at: '2026-11-08', events: [],
+    delivery_reported_at: index < 2 ? '2026-11-08' : null,
+    events: index === 0 ? [{
+      id: 'event-a', event_id: 'TRANSPORT:technical-id:1', event_type: 'TRACKING_UPDATE', blockchain_status: 'SUCCESS',
+      occurred_at: '2026-11-08T19:00:00Z',
+      payload: { trackingStatus: 'DELIVERED_REPORTED', location: 'Kho B', temperature: 0, note: 'Giao tại cổng' },
+    }] : [],
     lot: { lot_code: 'LOT-A', provenance: { farm: { name: 'Farm' }, pond: { name: 'Pond' }, batch: { batch_code: 'BATCH-A' } } },
   })) }
+  const mobile = ref(false)
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/transports', name: 'transports', component: Transport }] })
+  await router.push('/transports')
   const root = node('root'), app = renderer.createApp(Transport)
+  app.use(router)
+  app.provide('transporterMobile', mobile)
   app.mount(root)
+  const previousHTMLElement = globalThis.HTMLElement
+  const previousDocument = globalThis.Document
+  const previousShadowRoot = globalThis.ShadowRoot
+  globalThis.HTMLElement ??= class {}
+  globalThis.Document ??= class {}
+  globalThis.ShadowRoot ??= class {}
   try {
     await nextTick()
     assert.ok(nodes(root).some(n => n.props['aria-label'] === 'Đang tải chuyến vận chuyển'))
@@ -362,7 +388,58 @@ test('transport UI distinguishes reported delivery from confirmed receipt', asyn
     button(root, 'Lịch sử').props.onClick(); await nextTick()
     assert.match(text(root), /Đã bàn giao/)
     assert.doesNotMatch(text(root), /Chờ xác nhận bàn giao/)
-  } finally { app.unmount() }
+
+    mobile.value = true
+    await router.push('/transports?tab=history')
+    await settle()
+    assert.equal(button(root, 'Lịch sử').props['aria-pressed'], true)
+    assert.match(text(root), /Đã hủy/)
+    assert.ok(button(root, 'Sao chép'))
+    await button(root, 'Đang thực hiện').props.onClick()
+    await settle()
+    assert.equal(router.currentRoute.value.query.tab, 'active')
+    await button(root, 'Xem chi tiết').props.onClick({})
+    await settle()
+    const dialog = nodes(root).find(n => n.type === 'dialog')
+    assert.match(text(dialog), /Báo đã giao09\/11\/2026 02:00/)
+    assert.match(text(dialog), /Kho B · 0 °C · Giao tại cổng/)
+    assert.match(text(dialog), /Đã ghi lên Blockchain/)
+    assert.doesNotMatch(text(dialog), /TRANSPORT:technical-id:1/)
+    router.back()
+    await settle()
+    assert.equal(button(root, 'Lịch sử').props['aria-pressed'], true)
+
+    await router.push('/transports?tab=active')
+    await button(root, 'Xác nhận khởi hành').props.onClick({})
+    const cancel = () => button(dialog, 'Hủy chuyến').props.onClick()
+    const reason = () => nodes(dialog).find(n => n.props.minlength === '3')
+    reason().props['onUpdate:modelValue']('ab')
+    for (const narrow of [true, false]) {
+      mobile.value = narrow
+      await nextTick()
+      await cancel()
+      await nextTick()
+      assert.equal(reason().props['aria-invalid'], true)
+      assert.deepEqual(toasts.value.map(({ kind, message }) => [kind, message]), [['error', 'Lý do hủy cần ít nhất 3 ký tự.']])
+      assert.doesNotMatch(text(dialog), /Lý do hủy cần ít nhất/)
+      assert.equal(activeDialog.value, null)
+      assert.equal(writes.length, 0)
+    }
+    toasts.value.forEach(toast => toast.dismiss())
+    reason().props['onUpdate:modelValue']('Xe hỏng')
+    void cancel()
+    assert.equal(activeDialog.value?.variant, 'danger')
+    await submitDialog('')
+    assert.equal(writes.length, 1)
+    assert.equal(writes[0][1].cancellationReason, 'Xe hỏng')
+    assert.deepEqual(toasts.value.map(({ kind, message }) => [kind, message]), [['error', 'Chuyến vừa được cập nhật']])
+    assert.doesNotMatch(text(dialog), /Chuyến vừa được cập nhật/)
+  } finally {
+    app.unmount()
+    globalThis.HTMLElement = previousHTMLElement
+    globalThis.Document = previousDocument
+    globalThis.ShadowRoot = previousShadowRoot
+  }
 })
 
 test('overlay dismissal compares the current draft with the opening snapshot and blocks while busy', async () => {

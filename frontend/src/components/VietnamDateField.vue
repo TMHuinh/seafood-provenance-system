@@ -13,6 +13,7 @@ const props = defineProps<{
   readonly?: boolean
   datetime?: boolean
   required?: boolean
+  calendarTeleport?: string
   allowedDays?: (day: string) => boolean
 }>()
 const picker = ref<InstanceType<typeof VaDateInput>>()
@@ -57,6 +58,7 @@ function updateClock(value?: Date) {
 <template>
   <div :class="{ 'datetime-field': datetime }">
     <VaDateInput ref="picker" :model-value="calendarDay" v-model:view="view" :format-date="showDay"
+      :teleport="calendarTeleport"
       :input-aria-label="label" :label="label" placeholder="dd/MM/yyyy" :allowed-days="allowed"
       :month-names="months" :weekday-names="weekdays" first-weekday="Monday"
       :highlight-today="false"

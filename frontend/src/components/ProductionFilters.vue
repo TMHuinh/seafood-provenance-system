@@ -3,7 +3,7 @@ import VietnamDateField from '../components/VietnamDateField.vue'
 import { computed } from 'vue'
 import type { LotOptions, ProductionFilters } from '../types/lots'
 const model = defineModel<ProductionFilters>({ required: true })
-const props = defineProps<{ options: LotOptions; disabled?: boolean }>()
+const props = defineProps<{ options: LotOptions; disabled?: boolean; calendarTeleport?: string }>()
 const ponds = computed(() => props.options.ponds.filter(pond => !model.value.farmId || pond.farm_id === model.value.farmId))
 function farmChanged(event: Event) {
   model.value = { ...model.value, farmId: (event.target as HTMLSelectElement).value, pondId: '' }
@@ -19,8 +19,8 @@ function farmChanged(event: Event) {
       <option value="">Tất cả ao</option><option v-for="pond in ponds" :key="pond.id" :value="pond.id">{{ pond.pond_name }} · {{ pond.pond_code }}</option>
     </select></label>
     <label>Loài nuôi<select v-model="model.species" :disabled="disabled"><option value="">Tôm và cua</option><option value="SHRIMP">Tôm</option><option value="CRAB">Cua</option></select></label>
-    <VietnamDateField v-model="model.from" label="Thu hoạch từ ngày" :max="model.to || undefined" :disabled="disabled" />
-    <VietnamDateField v-model="model.to" label="Đến ngày" :min="model.from || undefined" :disabled="disabled" />
+    <VietnamDateField v-model="model.from" label="Thu hoạch từ ngày" :max="model.to || undefined" :disabled="disabled" :calendar-teleport="calendarTeleport" />
+    <VietnamDateField v-model="model.to" label="Đến ngày" :min="model.from || undefined" :disabled="disabled" :calendar-teleport="calendarTeleport" />
   </div>
 </template>
 

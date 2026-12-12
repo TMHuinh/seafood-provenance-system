@@ -1,11 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
-import { VaButton } from 'vuestic-ui'
 import EmptyState from '../../components/EmptyState.vue'
-import PageHeader from '../../components/PageHeader.vue'
 import { useOrganizationsStore } from '../../stores/organizations.store'
-import { roleLabels } from './model'
 import './organizations.css'
 import './workspace.css'
 
@@ -20,14 +17,7 @@ const permitted = computed(() => {
 </script>
 
 <template>
-  <main class="page-container org-page">
-    <PageHeader v-if="current && route.name === 'organizations'" :title="current.organizationName"
-      :context="current.role === 'OWNER' ? 'Thông tin đơn vị nuôi trồng' : 'Nơi làm việc'"
-      :description="roleLabels[current.role]">
-      <template v-if="current.role === 'OWNER'" #actions>
-        <VaButton icon="edit" :to="{ name: 'org-profile', params: { orgId: organizations.activeId } }">Chỉnh sửa hồ sơ</VaButton>
-      </template>
-    </PageHeader>
+  <main class="page-container org-page farmer-v2-page farmer-production-page">
     <div v-if="permitted" class="workspace-body"><RouterView /></div>
     <EmptyState v-else title="Bạn không có quyền mở trang này">
       <RouterLink :to="{ name: 'organizations' }">Về thông tin đơn vị</RouterLink>
@@ -37,4 +27,13 @@ const permitted = computed(() => {
 
 <style scoped>
 .workspace-body { min-width: 0; }
+.workspace-body > :deep(.org-page) { display: grid; gap: 14px; }
+.workspace-body > :deep(.org-page > :not(dialog)) { min-width: 0; margin-block: 0; }
+.workspace-body :deep(.org-page .va-button) { min-height: 44px; }
+@media (max-width: 700px) {
+  .workspace-body > :deep(.org-page) { gap: 12px; }
+  .workspace-body :deep(.org-page .va-button) { min-height: 48px; }
+  .workspace-body :deep(.farmer-hero) { grid-template-columns: minmax(0, 1fr); }
+  .workspace-body :deep(.farmer-hero-actions) { grid-area: 4 / 1; justify-content: flex-start; }
+}
 </style>

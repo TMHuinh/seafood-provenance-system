@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { Capacitor } from '@capacitor/core'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 
 import { AUTH_UNAUTHORIZED_EVENT, PRODUCTION_SCOPE_DENIED_EVENT, TOKEN_KEY } from './api/client'
@@ -13,6 +14,7 @@ import FeedbackDialog from './components/FeedbackDialog.vue'
 import { useAuthStore } from './stores/auth.store'
 import { STAFF_ACTIVATION_ROUTE } from './pages/organizations/staff-activation'
 import './assets/farming-workspace.css'
+import './assets/farmer-v2.css'
 
 const router = useRouter()
 const route = useRoute()
@@ -70,13 +72,43 @@ const distributorSidebarCollapsed = sidebarPreference('seafood_distributor_sideb
 const transportWorkspace = computed(() => authStore.user?.role === 'TRANSPORTER' && ['home', 'transports'].includes(String(route.name)))
 const workspace = computed(() => authStore.isAuthenticated && !publicTrace.value && !activating.value && !['login', 'register'].includes(String(route.name)))
 const distributorWorkspace = computed(() => workspace.value && authStore.user?.role === 'DISTRIBUTOR')
+const nativeAndroid = Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android'
 const farmingWorkspace = computed(() => workspace.value && isFarmer.value)
+watch(farmingWorkspace, (farmer) => {
+  if ('scrollRestoration' in window.history) window.history.scrollRestoration = farmer ? 'manual' : 'auto'
+}, { immediate: true })
 const activeSidebar = computed(() => distributorWorkspace.value ? distributorSidebarCollapsed
   : farmingWorkspace.value ? farmingSidebarCollapsed : sidebarCollapsed)
 const collapsed = computed(() => activeSidebar.value.value)
 function toggleSidebar() {
   const preference = activeSidebar.value
   preference.value = !preference.value
+}
+
+function handleAndroidBack(event: Event) {
+  if (!farmingWorkspace.value) return
+  const dialog = document.querySelector('dialog.feedback-dialog:modal') ?? [...document.querySelectorAll('dialog:modal')].at(-1)
+  if (dialog) {
+    event.preventDefault()
+    dialog.dispatchEvent(new Event('cancel', { cancelable: true }))
+    return
+  }
+  if (document.body.classList.contains('va-modal-open')) {
+    event.preventDefault()
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Escape', code: 'Escape' }))
+    return
+  }
+  const menu = document.querySelector<HTMLDetailsElement>('.farming-workspace :is(.account-menu, .farmer-record-menu)[open]')
+  if (menu) {
+    event.preventDefault()
+    menu.open = false
+    menu.querySelector('summary')?.focus()
+    return
+  }
+  if (window.history.state?.back) {
+    event.preventDefault()
+    router.back()
+  }
 }
 
 function handleUnauthorized() {
@@ -107,12 +139,14 @@ onMounted(() => {
   window.addEventListener(AUTH_UNAUTHORIZED_EVENT, handleUnauthorized)
   window.addEventListener(PRODUCTION_SCOPE_DENIED_EVENT, refreshDeniedScope)
   window.addEventListener('storage', handleStorage)
+  if (nativeAndroid) window.addEventListener('farmer-android-back', handleAndroidBack)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener(AUTH_UNAUTHORIZED_EVENT, handleUnauthorized)
   window.removeEventListener(PRODUCTION_SCOPE_DENIED_EVENT, refreshDeniedScope)
   window.removeEventListener('storage', handleStorage)
+  if (nativeAndroid) window.removeEventListener('farmer-android-back', handleAndroidBack)
 })
 </script>
 
@@ -121,6 +155,7 @@ onBeforeUnmount(() => {
     'is-workspace': workspace,
     'transport-workspace': transportWorkspace,
     'farming-workspace': farmingWorkspace,
+    'farmer-native': farmingWorkspace && nativeAndroid,
     'distributor-workspace': distributorWorkspace,
   }" :style="{ '--sidebar-width': collapsed ? 'var(--app-sidebar-collapsed-width)' : 'var(--app-sidebar-width)' }">
     <a class="skip-link" href="#main-content">Đến nội dung chính</a>

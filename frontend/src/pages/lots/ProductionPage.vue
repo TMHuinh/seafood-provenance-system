@@ -97,7 +97,7 @@ onUnmounted(() => { active = false; version++ })
       <template v-else>
         <section class="panel"><h2>Sản lượng theo tháng</h2><p class="muted">Hiển thị các tháng có ghi nhận thu hoạch; đơn vị kg.</p>
           <div class="monthly-chart" role="list" aria-label="Sản lượng theo tháng">
-            <div v-for="row in result.byMonth" :key="row.month" class="chart-row" role="listitem"><span>{{ row.month.slice(5) }}/{{ row.month.slice(0, 4) }}</span><div class="bar-track" aria-hidden="true"><div :style="{ width: `${Math.max(.5, row.quantity / maximum * 100)}%` }" /></div><strong>{{ quantity(row.quantity) }} kg</strong></div>
+            <div v-for="row in result.byMonth" :key="row.month" class="chart-row" role="listitem" :title="`${row.harvestCount.toLocaleString('vi-VN')} lần thu hoạch`"><span>{{ row.month.slice(5) }}/{{ row.month.slice(0, 4) }}</span><div class="bar-track" aria-hidden="true"><div :style="{ width: `${Math.max(.5, row.quantity / maximum * 100)}%` }" /></div><strong>{{ quantity(row.quantity) }} kg</strong></div>
           </div>
           <details><summary>Bảng số liệu theo tháng</summary><div class="table-scroll"><table><thead><tr><th>Tháng</th><th>Sản lượng (kg)</th><th>Lần thu hoạch</th></tr></thead><tbody><tr v-for="row in result.byMonth" :key="row.month"><td>{{ row.month }}</td><td>{{ quantity(row.quantity) }}</td><td>{{ row.harvestCount }}</td></tr></tbody></table></div></details>
         </section>
@@ -116,6 +116,11 @@ onUnmounted(() => { active = false; version++ })
 .filter-card, .panel { padding: 20px; background: var(--app-surface); border: 1px solid var(--app-line); border-radius: var(--app-radius); margin-bottom: 20px; min-width: 0; }
 .farmer-production .summary-cards article { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; align-content: center; column-gap: 10px; padding: clamp(10px, 2vw, 20px); }
 .farmer-production .summary-cards .va-icon { display: grid; grid-row: span 2; place-items: center; width: 36px; height: 36px; border-radius: var(--app-control-radius); color: var(--app-primary-dark); background: var(--app-primary-soft); }
+.farmer-production .summary-cards article { min-height: 104px; box-shadow: var(--app-shadow); }
+.farmer-production .summary-cards .va-icon { width: 44px; height: 44px; }
+.farmer-production .panel { box-shadow: var(--app-shadow); }
+.farmer-production .bar-track { height: 12px; border-radius: var(--app-pill-radius); }
+.farmer-production .bar-track > div { border-radius: inherit; }
 .farmer-production .summary-cards p, .farmer-production .summary-cards strong { margin: 0; }
 .farmer-production .panel thead { background: var(--app-primary-soft); }
 .farmer-production .panel th { color: var(--app-primary-dark); }

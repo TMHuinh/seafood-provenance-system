@@ -5,6 +5,8 @@ import LoadingState from '../../components/LoadingState.vue'
 import DecimalField from '../../components/DecimalField.vue'
 import VietnamDateField from '../../components/VietnamDateField.vue'
 import { formatVietnamDate as displayDate, shiftDay, vietnamDay } from '../../utils/vietnam-date'
+import FarmerHero from '../../components/farming/FarmerHero.vue'
+import FarmerMetrics from '../../components/farming/FarmerMetrics.vue'
 import PageHeader from '../../components/PageHeader.vue'
 import EmptyState from '../../components/EmptyState.vue'
 import { computed, reactive, ref, watch, onUnmounted } from 'vue'
@@ -21,17 +23,20 @@ import BatchVersionList from './BatchVersionList.vue'
 import BatchDetailDrawer from './BatchDetailDrawer.vue'
 import HarvestModal from './HarvestModal.vue'
 import { recordingStatuses as harvestableStatuses, startRecordingHint } from './batch-lifecycle'
+import { useOrganizationsStore } from '../../stores/organizations.store'
 import { useAuthStore } from '../../stores/auth.store'
 import { api, ApiError } from '../../api/client'
 import { SPECIES_LABELS, STATUS_LABELS, type BatchVersion, type BatchInput, type BatchItem, type BatchStatusCode, type HarvestLot, type Species } from '../../types'
 
 const route = useRoute(); const router = useRouter(); const store = usePondBatchesStore(); const pondsStore = usePondsStore()
 const auth = useAuthStore()
+const organizations = useOrganizationsStore()
 const farmer = computed(() => auth.user?.role === 'FARMER')
 const { items, loading, saving, error } = storeToRefs(store)
 const { askConfirmation } = useFeedbackDialog()
 const farmId = computed(() => String(route.params.farmId)); const pondId = computed(() => String(route.params.pondId))
 const pond = computed(() => pondsStore.scope === farmId.value ? pondsStore.items.find((item) => item.id === pondId.value) : undefined)
+const farmName = computed(() => organizations.current?.farms.find(farm => farm.id === farmId.value)?.name)
 const pondName = computed(() => pond.value?.pond_name ?? '')
 const permissions = computed(() => pond.value?.permissions ?? [])
 const canCreateBatch = computed(() => permissions.value.includes('BATCH_CREATE'))
@@ -100,6 +105,16 @@ const form = reactive({ species: 'SHRIMP' as Species, seedSource: '', seedQuanti
 
 // Chuyển đổi options cho Vuestic Select
 const statusOptions = Object.entries(STATUS_LABELS).map(([value, label]) => ({ value: value as BatchStatusCode, label }))
+const statusCounts = computed(() => {
+  const counts: Record<string, number> = { '': items.value.length }
+  for (const item of items.value) counts[item.status] = (counts[item.status] ?? 0) + 1
+  return counts
+})
+const metrics = computed(() => [
+  { label: 'Tất cả vụ nuôi', value: items.value.length, icon: 'calendar_month' },
+  { label: 'Đang nuôi', value: statusCounts.value.GROWING ?? 0, icon: 'waves', tone: 'blue' },
+  { label: 'Sẵn sàng thu hoạch', value: statusCounts.value.READY_FOR_HARVEST ?? 0, icon: 'task_alt', tone: 'green' },
+])
 const createStatusOptions = statusOptions.filter(({ value }) => value === 'PREPARING' || value === 'GROWING')
 const speciesOptions = Object.entries(SPECIES_LABELS).map(([value, label]) => ({ value: value as Species, label }))
 const terminalStatuses = new Set<BatchStatusCode>(['HARVESTED', 'COMPLETED'])
@@ -348,13 +363,20 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
 </script>
 
 <template>
-  <main class="page-container" :class="{ 'farmer-batches': farmer }" :aria-busy="loading">
+  <main class="page-container" :class="{ 'farmer-v2-page': farmer }" :aria-busy="loading">
 
-    <PageHeader title="Vụ nuôi" :context="pondName" :description="farmer ? 'Quản lý các vụ nuôi tại ao, theo dõi trạng thái, nhật ký và thu hoạch.' : 'Theo dõi vụ nuôi, nhật ký chăm sóc và các lô thu hoạch.'">
+    <FarmerHero v-if="farmer" title="Vụ nuôi" :context="[farmName, pondName].filter(Boolean).join(' · ')"
+      description="Theo dõi vụ nuôi, nhật ký và thu hoạch.">
+      <template #actions>
+        <va-button v-if="canCreateBatch" icon="add" :disabled="loading || saving || Boolean(occupyingBatch) || Boolean(loadError)"
+          :aria-describedby="occupyingBatch ? 'pond-occupancy' : undefined" @click="openCreate">Thêm vụ nuôi</va-button>
+      </template>
+    </FarmerHero>
+    <PageHeader v-else title="Vụ nuôi" :context="pondName" description="Theo dõi vụ nuôi, nhật ký chăm sóc và các lô thu hoạch.">
       <template #actions>
         <div v-if="canCreateBatch" class="create-controls">
           <va-button icon="add" :disabled="loading || saving || Boolean(occupyingBatch) || Boolean(loadError)"
-            :aria-describedby="occupyingBatch ? 'pond-occupancy' : undefined" @click="openCreate">{{ farmer ? 'Thêm vụ nuôi' : 'Tạo vụ nuôi mới' }}</va-button>
+            :aria-describedby="occupyingBatch ? 'pond-occupancy' : undefined" @click="openCreate">Tạo vụ nuôi mới</va-button>
           <div v-if="occupyingBatch" id="pond-occupancy" class="pond-occupancy" role="status">
             <va-icon name="water" aria-hidden="true" />
             <div>
@@ -366,21 +388,30 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
       </template>
     </PageHeader>
 
+    <aside v-if="farmer && occupyingBatch" id="pond-occupancy" class="farmer-occupancy" role="status">
+      <VaIcon name="info_outline" aria-hidden="true" />
+      <div>
+        <strong>Ao đang có vụ nuôi</strong>
+        <div class="farmer-occupancy-batch">
+          <span class="farmer-code" :title="occupyingBatch.batch_code">{{ occupyingBatch.batch_code }}</span>
+          <span class="farmer-visually-hidden"> · </span>
+          <span class="farmer-status" :data-status="occupyingBatch.status">{{ STATUS_LABELS[occupyingBatch.status] }}</span>
+        </div>
+        <p v-if="canCreateBatch">Thêm vụ sau thu hoạch cuối hoặc hủy vụ.</p>
+      </div>
+    </aside>
+
     <!-- Alerts -->
     <va-alert v-if="loadError" color="danger" class="mb-4" icon="warning" outline closeable role="alert">
       {{ loadError }} <va-button preset="secondary" size="small" @click="loadContext()">Thử lại</va-button>
     </va-alert>
 
-    <div v-if="farmer && !loading && !error" class="batch-summary" aria-label="Tóm tắt vụ nuôi đã tải">
-      <div><span>Tất cả vụ nuôi</span><strong>{{ items.length }}</strong></div>
-      <div><span>Đang nuôi</span><strong>{{ items.filter(item => item.status === 'GROWING').length }}</strong></div>
-      <div><span>Sẵn sàng thu hoạch</span><strong>{{ items.filter(item => item.status === 'READY_FOR_HARVEST').length }}</strong></div>
-    </div>
-    <CollectionToolbar :board="farmer" v-model:query="query" v-model:status="filterStatus" v-model:page="listPage"
+    <FarmerMetrics v-if="farmer && !loading && !loadError" :metrics="metrics" aria-label="Tóm tắt vụ nuôi" />
+    <CollectionToolbar :board="farmer" :farmer="farmer" :status-counts="farmer && !loading && !loadError ? statusCounts : undefined" v-model:query="query" v-model:status="filterStatus" v-model:page="listPage"
       class="batch-toolbar" :statuses="statusOptions" :total="filteredItems.length" :page-size="listPageSize"
       :loading="loading" :extra-filters-active="Boolean(filterSpecies)"
-      :search-placeholder="farmer ? 'Mã vụ hoặc loại thủy sản…' : undefined"
-      label="vụ nuôi trong danh sách đã tải" @clear="filterSpecies = ''">
+      :search-placeholder="farmer ? 'Mã vụ, loài nuôi…' : undefined"
+      label="vụ nuôi" @clear="filterSpecies = ''">
       <template v-if="farmer" #filters>
         <label class="species-filter">Loài nuôi
           <select v-model="filterSpecies" aria-label="Loài nuôi">
@@ -389,9 +420,9 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
           </select>
         </label>
       </template>
-    <div v-if="loading && farmer" class="batch-rows" role="status">
-      <span class="sr-only">Đang tải vụ nuôi</span>
-      <div v-for="index in 3" :key="index" class="batch-row batch-skeleton" aria-hidden="true"><span /><span /><span /></div>
+    <div v-if="loading && farmer" class="farmer-records" role="status">
+      <span class="farmer-visually-hidden">Đang tải vụ nuôi</span>
+      <div v-for="index in 3" :key="index" class="farmer-record farmer-skeleton" aria-hidden="true"><span /><span /><span /></div>
     </div>
     <LoadingState v-else-if="loading" />
     <template v-else>
@@ -401,43 +432,48 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
       </EmptyState>
       <EmptyState v-else-if="!loading && !loadError && !filteredItems.length" title="Không có vụ nuôi phù hợp" description="Thử đổi từ khóa hoặc trạng thái." />
 
-      <ul v-else-if="farmer && visibleItems.length" class="batch-rows" aria-label="Danh sách vụ nuôi">
-        <li v-for="item in visibleItems" :key="item.id" class="batch-row">
-          <div class="batch-identity">
-            <span class="species-icon"><va-icon name="set_meal" aria-hidden="true" /></span>
-            <div>
+      <ul v-else-if="farmer && visibleItems.length" class="farmer-records" aria-label="Danh sách vụ nuôi">
+        <li v-for="item in visibleItems" :key="item.id" class="farmer-record farmer-record--batch">
+          <div class="farmer-record-art" :data-species="item.species" aria-hidden="true" />
+          <div class="farmer-record-body">
+            <div class="farmer-record-heading">
               <h2>{{ SPECIES_LABELS[item.species] }}</h2>
-              <span class="batch-code">{{ item.batch_code }}</span>
-              <va-badge :color="statusColors[item.status]" :text="STATUS_LABELS[item.status]" />
+              <span class="farmer-status" :data-status="item.status">{{ STATUS_LABELS[item.status] }}</span>
             </div>
+            <p class="farmer-record-meta"><VaIcon name="tag" aria-hidden="true" /><span class="farmer-code" :title="item.batch_code">{{ item.batch_code }}</span></p>
+            <dl class="farmer-record-facts">
+              <div><dt><VaIcon name="event" aria-hidden="true" />{{ item.status === 'PREPARING' ? 'Dự kiến thả giống' : 'Ngày thả giống' }}</dt><dd><span class="farmer-date">{{ displayDate(item.stocking_date) }}</span></dd></div>
+              <div><dt><VaIcon name="layers" aria-hidden="true" />Số lượng giống</dt><dd>{{ item.seed_quantity.toLocaleString('vi-VN') }} con</dd></div>
+              <div><dt><VaIcon name="event_available" aria-hidden="true" />Dự kiến thu hoạch</dt><dd><span class="farmer-date">{{ displayDate(item.expected_harvest_date) }}</span></dd></div>
+            </dl>
           </div>
-
-          <dl class="row-facts">
-            <div><dt>{{ item.status === 'PREPARING' ? 'Ngày dự kiến thả giống' : 'Ngày thả giống' }}</dt><dd>{{ displayDate(item.stocking_date) }}</dd></div>
-            <div><dt>Số lượng giống</dt><dd>{{ item.seed_quantity.toLocaleString('vi-VN') }}</dd></div>
-            <div><dt>Dự kiến thu hoạch</dt><dd>{{ displayDate(item.expected_harvest_date) }}</dd></div>
-          </dl>
-
-          <div class="row-actions">
-            <va-button v-if="canEditBatch && item.status === 'PREPARING'" size="small" icon="play_arrow"
+          <div class="farmer-record-actions" :class="{ 'farmer-record-actions--operating': harvestableStatuses.has(item.status) }">
+            <va-button v-if="canEditBatch && item.status === 'PREPARING'" icon="play_arrow"
               :disabled="saving" @click="openStart(item)">Bắt đầu nuôi</va-button>
-            <va-button size="small" preset="secondary" icon="edit_document"
-              :to="{ name: 'farming-logs', params: { farmId, pondId, batchId: item.id } }">Nhật ký</va-button>
-            <va-button size="small" preset="secondary" icon="agriculture" @click="harvestBatchId = item.id">Thu hoạch &amp; Lô</va-button>
-            <va-button size="small" preset="secondary" @click="openDetail(item)">Xem chi tiết</va-button>
-            <details class="batch-menu" name="batch-actions"
-              @keydown.esc.stop="chooseAction($event)">
-              <summary :aria-label="`Thao tác khác cho vụ ${item.batch_code}`" title="Thao tác khác">
-                <va-icon name="more_horiz" aria-hidden="true" />
-              </summary>
-              <div class="menu-actions">
+            <template v-else-if="harvestableStatuses.has(item.status)">
+              <va-button preset="secondary" icon="edit_note"
+                :to="{ name: 'farming-logs', params: { farmId, pondId, batchId: item.id } }">Nhật ký</va-button>
+              <va-button icon="agriculture" @click="harvestBatchId = item.id">Thu hoạch &amp; Lô</va-button>
+            </template>
+            <va-button v-else preset="secondary" icon="info_outline" @click="openDetail(item)">Chi tiết</va-button>
+            <details class="farmer-record-menu" name="batch-actions" @keydown.esc.stop="chooseAction($event)">
+              <summary :aria-label="'Thao tác khác cho vụ ' + item.batch_code"><va-icon name="more_horiz" aria-hidden="true" /></summary>
+              <div class="farmer-menu-items">
+                <button v-if="harvestableStatuses.has(item.status) || (canEditBatch && item.status === 'PREPARING')"
+                  type="button" @click="chooseAction($event, () => openDetail(item))">Xem chi tiết</button>
+                <template v-if="!harvestableStatuses.has(item.status)">
+                  <RouterLink :to="{ name: 'farming-logs', params: { farmId, pondId, batchId: item.id } }">Xem nhật ký</RouterLink>
+                  <button type="button" @click="chooseAction($event, () => harvestBatchId = item.id)">Xem thu hoạch &amp; Lô</button>
+                </template>
+                <button type="button" @click="chooseAction($event, () => openDetail(item, 'history'))">Lịch sử phiên bản</button>
                 <button v-if="canEditBatch" type="button" :disabled="saving" @click="chooseAction($event, () => openEdit(item))">Đính chính</button>
-                <button type="button" @click="chooseAction($event, () => openDetail(item, 'history'))">Lịch sử</button>
-                <button v-if="canRemoveBatch" type="button" class="menu-danger" :disabled="saving" @click="chooseAction($event, () => remove(item))">Xóa vụ nuôi</button>
+                <button v-if="canRemoveBatch" type="button" :disabled="saving" class="is-danger" @click="chooseAction($event, () => remove(item))">Xóa vụ nuôi</button>
               </div>
             </details>
-            <small v-if="item.status === 'PREPARING'" class="row-hint">{{ startRecordingHint(canEditBatch) }}</small>
           </div>
+          <p v-if="item.status === 'PREPARING'" class="farmer-batch-hint"><VaIcon name="info_outline" aria-hidden="true" />
+            {{ canEditBatch ? 'Bắt đầu nuôi trước khi ghi nhật ký mới hoặc thu hoạch.' : startRecordingHint(false) }}
+          </p>
         </li>
       </ul>
 
@@ -511,7 +547,7 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
       :permissions="permissions" :initial-section="route.query.view === 'lots' ? 'lots' : 'harvest'" @close="closeHarvest" @updated="updateHarvestBatch" />
 
     <!-- Modal Form -->
-    <va-modal title="batch-form-title" :model-value="showForm" @update:model-value="(open: boolean) => { if (!open) close() }"
+    <va-modal :class="{ 'farmer-modal farmer-v2-modal': farmer, 'farmer-start-sheet': farmer && starting }" title="batch-form-title" :model-value="showForm" @update:model-value="(open: boolean) => { if (!open) close() }"
       :size="starting ? 'small' : undefined" :mobile-fullscreen="farmer && !starting" :before-close="formDismiss"
       close-button aria-close-label="Đóng biểu mẫu" :no-dismiss="saving" hide-default-actions overlay-opacity="0.5">
       <template #header>
@@ -537,6 +573,7 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
         <p v-if="editingBatch?.status === 'PREPARING'" class="row-hint col-span-2">{{ startRecordingHint(canEditBatch) }}</p>
         </template>
         <p v-else class="row-hint col-span-2">Xác nhận ngày đã thả giống để chuyển vụ sang Đang nuôi và mở ghi nhật ký, thu hoạch.</p>
+        <h3 v-if="!starting" class="form-section-heading">Lịch thả giống và thu hoạch</h3>
         <VietnamDateField v-model="form.stockingDate" required :min="stockingMin" :max="stockingMax" :error="stockingError"
           :label="starting ? 'Ngày thả giống thực tế *' : form.status === 'PREPARING' ? 'Ngày dự kiến thả giống *' : 'Ngày thả giống *'" class="col-span-1" />
 
@@ -546,6 +583,7 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
 
         <template v-if="!starting">
         <template v-if="needsEmptyConfirmation">
+          <h3 class="form-section-heading">Xác nhận hủy vụ</h3>
           <VietnamDateField v-model="cancellation.cancelledEndDate" label="Ngày ao trống *" required
             :min="form.stockingDate" :max="today" :error="cancellationError" class="col-span-1" />
           <va-checkbox v-model="cancellation.pondEmptyConfirmed" label="Xác nhận ao đã trống" class="col-span-1" />
@@ -590,7 +628,7 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
       </form>
     </va-modal>
 
-    <va-modal title="batch-history-title" :mobile-fullscreen="false" :model-value="Boolean(historyTitle)" hide-default-actions size="large"
+    <va-modal :class="{ 'farmer-modal': farmer }" title="batch-history-title" :mobile-fullscreen="false" :model-value="Boolean(historyTitle)" hide-default-actions size="large"
       @update:model-value="toggleHistory">
       <template #header>
         <h2 id="batch-history-title" class="modal-title">Lịch sử vụ {{ historyTitle }}</h2>
@@ -623,45 +661,9 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
 @media (max-width: 640px) {
   .create-controls { justify-items: start; }
 }
-.batch-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
-.batch-summary > div { display: grid; gap: 6px; min-width: 0; padding: 14px 16px; border: 1px solid var(--app-line); border-radius: var(--app-radius); background: var(--app-surface); }
-.batch-summary span { color: var(--app-muted); font-size: .82rem; }.batch-summary strong { color: var(--app-ink); font-size: 1.25rem; }
-@media (max-width: 600px) { .batch-summary { gap: 8px; }.batch-summary > div { padding: 10px; }.batch-summary span { font-size: .75rem; } }
-
-.farmer-batches .batch-toolbar { margin-bottom: 14px; }
-.farmer-batches .species-filter { flex: 1; display: grid; gap: 8px; min-width: 150px; font-size: 12px; font-weight: 500; }
-.species-filter select { width: 100%; min-height: 44px; border: 1px solid var(--app-control-line); border-radius: var(--app-control-radius); background: var(--app-surface); color: var(--app-ink); padding: 8px 12px; font: inherit; font-size: 1rem; }
-.batch-rows { display: grid; list-style: none; margin: 0; padding: 0; }
-.batch-row { display: grid; min-height: 104px; box-sizing: border-box; grid-template-columns: minmax(150px, 1fr) minmax(240px, 1.5fr) auto; align-items: center; gap: 16px; padding: 14px 16px; border-top: 1px solid var(--app-line); overflow-wrap: anywhere; }
-.batch-row:hover, .batch-row:focus-within { border-color: var(--app-control-line); }
-.batch-identity { display: flex; min-width: 0; gap: 10px; align-items: center; }
-.species-icon { display: grid; place-items: center; width: 40px; height: 40px; flex: 0 0 40px; border-radius: var(--app-control-radius); background: var(--app-primary-soft); color: var(--app-primary-dark); }
-.batch-identity h2 { margin: 0; font-size: 1rem; }
-.batch-code { display: block; margin: 2px 0 4px; color: var(--app-muted); font-size: .8rem; }
-.row-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0; }
-.row-facts dt { color: var(--app-muted); font-size: .78rem; }
-.row-facts dd { margin: 4px 0 0; font-size: .9rem; font-weight: 650; }
-.row-actions { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
-.row-actions :deep(.va-button), .batch-menu summary { min-height: 44px; }
-.batch-menu { position: relative; }
-.batch-menu summary { display: grid; place-items: center; width: 44px; cursor: pointer; border: 1px solid var(--app-line); border-radius: var(--app-control-radius); color: var(--app-primary-dark); }
-.batch-menu summary::-webkit-details-marker { display: none; }
-.menu-actions { position: absolute; top: calc(100% + 4px); right: 0; z-index: 4; min-width: 152px; padding: 4px; border: 1px solid var(--app-line); border-radius: var(--app-control-radius); background: var(--app-surface); box-shadow: 0 6px 18px rgb(0 0 0 / 12%); }
-.menu-actions button { display: block; width: 100%; min-height: 44px; text-align: start; padding: 6px 9px; color: var(--app-ink); background: transparent; border: 0; cursor: pointer; }
-.menu-actions button:hover, .batch-menu summary:hover { background: var(--app-primary-soft); }
-.menu-actions .menu-danger { color: var(--va-danger); }
-.menu-actions button:disabled { opacity: .6; cursor: default; }
-.batch-skeleton { min-height: 70px; }
-.batch-skeleton span { min-height: 18px; width: min(100%, 124px); border-radius: var(--app-control-radius); background: var(--app-canvas); }
-.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-@media (max-width: 1160px), (min-width: 1024px) and (max-width: 1360px) {
-  .batch-row { grid-template-columns: minmax(140px, 1fr) minmax(0, 1.7fr); }
-  .row-actions { grid-column: 1 / -1; justify-content: end; }
-}
-@media (max-width: 600px) {
-  .batch-row { grid-template-columns: minmax(0, 1fr); }
-  .row-actions { justify-content: start; }
-}
+.species-filter select { width: 100%; }
+.farmer-skeleton { grid-template-columns: repeat(3, minmax(0, 1fr)); min-height: 82px; }
+.farmer-skeleton span { height: 16px; border-radius: 8px; background: var(--app-canvas); }
 .batch-secondary-actions { width: 100%; display: flex; gap: 4px; align-items: center; border-top: 1px solid var(--app-line); padding-top: 8px; margin-top: 4px; flex-wrap: wrap; }
 .batch-secondary-actions :last-child { margin-left: auto; }
 

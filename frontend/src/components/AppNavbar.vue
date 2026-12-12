@@ -7,6 +7,7 @@ import { useAuthStore } from '../stores/auth.store'
 import { useOrganizationsStore } from '../stores/organizations.store'
 import { roleLabels as organizationRoleLabels } from '../pages/organizations/model'
 import { ROLE_LABELS } from '../types'
+import FarmingDialog from './farming/FarmingDialog.vue'
 import { farmingNavigation, matchesFarmingRoute } from './farming/farming-navigation'
 
 defineProps<{ collapsed?: boolean }>()
@@ -25,8 +26,14 @@ function switchOrganization(event: Event) {
 }
 
 const mobileMenuOpen = ref(false)
+const farmerSheet = ref<'production' | 'more'>()
+const farmerSheetOpen = computed({
+  get: () => !!farmerSheet.value,
+  set: (open: boolean) => { if (!open) farmerSheet.value = undefined },
+})
 const mobileToggle = ref<HTMLButtonElement | null>(null)
 const distributorToggle = ref<HTMLButtonElement | null>(null)
+const drawerTrigger = ref<HTMLElement | null>(null)
 const sidebar = ref<HTMLElement | null>(null)
 const accountMenu = ref<HTMLDetailsElement | null>(null)
 const accountToggle = ref<HTMLElement | null>(null)
@@ -37,6 +44,10 @@ watch(
       mobileMenuOpen.value = false
       document.getElementById('main-content')?.focus()
     }
+    if (farmerSheetOpen.value) {
+      farmerSheetOpen.value = false
+      document.getElementById('main-content')?.focus()
+    }
     if (accountMenu.value) accountMenu.value.open = false
   },
 )
@@ -44,18 +55,19 @@ watch(
 function closeMobileMenu() {
   if (!mobileMenuOpen.value) return
   mobileMenuOpen.value = false
-  const toggle = isDistributor.value ? distributorToggle.value : mobileToggle.value
+  const toggle = usesDrawer.value ? drawerTrigger.value : mobileToggle.value
   toggle?.focus()
 }
 
-async function openDistributorNavigation() {
+async function openDistributorNavigation(event: Event) {
+  drawerTrigger.value = event.currentTarget instanceof HTMLElement ? event.currentTarget : distributorToggle.value
   mobileMenuOpen.value = true
   await nextTick()
   sidebar.value?.querySelector<HTMLElement>('.distributor-drawer-close')?.focus()
 }
 
 function keepDrawerFocus(event: KeyboardEvent) {
-  if (!isDistributor.value || !mobileMenuOpen.value || !distributorToggle.value?.getClientRects().length) return
+  if (!usesDrawer.value || !mobileMenuOpen.value || !distributorToggle.value?.getClientRects().length) return
   const items = sidebar.value?.querySelectorAll<HTMLElement>('.navbar-inner button, .navbar-inner a[href]')
   if (!items?.length) return
   const first = items[0]
@@ -84,6 +96,7 @@ function dismissAccountMenu(event: KeyboardEvent) {
 
 const isTransporter = computed(() => authStore.user?.role === 'TRANSPORTER')
 const isDistributor = computed(() => authStore.user?.role === 'DISTRIBUTOR')
+const usesDrawer = computed(() => isDistributor.value || isFarmer.value)
 const isAuthenticated = computed(() => authStore.isAuthenticated)
 const showNavbar = computed(() => !['login', 'register'].includes(String(route.name)))
 const initials = computed(() => {
@@ -153,6 +166,14 @@ const navigation = computed(() => {
       : []),
   ]
 })
+const productionNames = ['farms', 'farm-ponds', 'farm-batches']
+const farmerPrimaryNames = ['home', 'farm-logs', 'farm-harvest']
+const farmerProduction = computed(() => navigation.value.filter(item => productionNames.includes(item.name)))
+const farmerMore = computed(() => navigation.value.filter(item => ![...productionNames, ...farmerPrimaryNames].includes(item.name)))
+const farmerLotsInHarvest = computed(() => Boolean(farmerTab('farm-harvest')) && (route.name === 'lots' || route.name === 'lot-report'))
+function farmerTab(name: string) {
+  return navigation.value.find(item => item.name === name)
+}
 const pageTitles: Record<string, string> = {
   home: 'Tổng quan',
   organizations: 'Thông tin đơn vị',
@@ -224,6 +245,10 @@ const breadcrumbs = computed(() => {
     params: name === 'ponds' ? { farmId } : name === 'pond-batches' ? { farmId, pondId } : {},
   }))
 })
+const mobileParent = computed(() => {
+  if (route.name === 'ponds' && employee.value && activeOrg.value?.farms.length === 1) return undefined
+  return breadcrumbs.value.at(-2)
+})
 const roleName = computed(() => activeOrg.value
   ? organizationRoleLabels[activeOrg.value.role] : authStore.user?.role ? ROLE_LABELS[authStore.user.role] : '')
 
@@ -255,14 +280,15 @@ async function handleHome() {
     @keydown.tab="keepDrawerFocus"
     :class="{
       'workspace-sidebar': isAuthenticated,
-      'is-distributor': isDistributor,
+      'is-distributor': usesDrawer,
+      'is-farmer': isFarmer,
       'is-collapsed': collapsed,
       'menu-open': mobileMenuOpen,
     }"
   >
-    <button v-if="isDistributor && mobileMenuOpen" class="distributor-drawer-backdrop" type="button"
+    <button v-if="usesDrawer && mobileMenuOpen" class="distributor-drawer-backdrop" type="button"
       aria-label="Đóng điều hướng" tabindex="-1" @click="closeMobileMenu" />
-    <div class="navbar-inner" :class="{ 'distributor-drawer': isDistributor }">
+    <div class="navbar-inner" :class="{ 'distributor-drawer': usesDrawer }">
       <button
         type="button"
         class="brand"
@@ -278,12 +304,12 @@ async function handleHome() {
           <small>Truy xuất nguồn gốc</small>
         </span>
       </button>
-      <button v-if="isDistributor" type="button" class="distributor-drawer-close" aria-label="Đóng điều hướng" @click="closeMobileMenu">
+      <button v-if="usesDrawer" type="button" class="distributor-drawer-close" aria-label="Đóng điều hướng" @click="closeMobileMenu">
         <va-icon name="close" size="20px" aria-hidden="true" />
       </button>
 
       <button
-        v-if="isAuthenticated && !isDistributor"
+        v-if="isAuthenticated && !usesDrawer"
         ref="mobileToggle"
         type="button"
         class="mobile-menu-toggle"
@@ -294,7 +320,7 @@ async function handleHome() {
         <va-icon :name="mobileMenuOpen ? 'close' : 'menu'" aria-hidden="true" />
         <span>Điều hướng</span>
       </button>
-      <button v-if="isAuthenticated && mobileMenuOpen && !isDistributor" class="mobile-nav-backdrop" type="button"
+      <button v-if="isAuthenticated && mobileMenuOpen && !usesDrawer" class="mobile-nav-backdrop" type="button"
         aria-label="Đóng điều hướng" tabindex="-1" @click="closeMobileMenu" />
       <nav
         v-if="isAuthenticated"
@@ -327,6 +353,8 @@ async function handleHome() {
         </div>
       </div>
 
+      <div v-if="isFarmer" class="farmer-sidebar-art" aria-hidden="true" />
+
       <div v-if="!isAuthenticated" class="navbar-actions">
         <va-button preset="secondary" size="small" @click="router.push({ name: 'login' })"
           >Đăng nhập</va-button
@@ -335,7 +363,7 @@ async function handleHome() {
       </div>
     </div>
   </header>
-  <header v-if="showNavbar && isAuthenticated" class="workspace-topbar" :class="{ 'is-distributor': isDistributor }">
+  <header v-if="showNavbar && isAuthenticated" class="workspace-topbar" :class="{ 'is-distributor': usesDrawer, 'farmer-topbar': isFarmer }">
     <div class="topbar-leading">
       <button v-if="isDistributor" ref="distributorToggle" type="button" class="distributor-mobile-toggle sidebar-toggle"
         aria-label="Mở điều hướng" :aria-expanded="mobileMenuOpen" aria-controls="workspace-navigation" @click="openDistributorNavigation">
@@ -352,6 +380,13 @@ async function handleHome() {
       >
         <va-icon :name="collapsed ? 'menu_open' : 'menu'" size="22px" aria-hidden="true" />
       </button>
+      <RouterLink v-if="isFarmer && mobileParent" class="farmer-mobile-back" :aria-label="'Về ' + mobileParent.label"
+        :to="{ name: mobileParent.name, params: mobileParent.params }">
+        <VaIcon name="arrow_back" aria-hidden="true" />
+      </RouterLink>
+      <RouterLink v-else-if="isFarmer" class="farmer-mobile-brand" :to="{ name: 'home' }" aria-label="Thủy sản Xanh — Trang chủ">
+        <img src="/logo.png" alt="" width="32" height="32" />
+      </RouterLink>
       <nav class="breadcrumbs" aria-label="Vị trí hiện tại">
         <ol>
           <li v-if="isDistributor && route.name !== 'distributor-overview'" class="distributor-home-crumb">
@@ -407,10 +442,55 @@ async function handleHome() {
       </div>
     </details>
   </header>
+  <nav v-if="showNavbar && isAuthenticated && isFarmer" class="farmer-bottom-nav" aria-label="Điều hướng nhanh">
+    <RouterLink :to="{ name: 'home' }" :class="{ active: route.name === 'home' }">
+      <VaIcon name="dashboard" aria-hidden="true" /><span>Tổng quan</span>
+    </RouterLink>
+    <button v-if="farmerProduction.length" type="button" aria-haspopup="dialog" :aria-expanded="farmerSheet === 'production'"
+      :class="{ active: farmerProduction.some(item => item.active) }" @click="farmerSheet = 'production'">
+      <VaIcon name="layers" aria-hidden="true" /><span>Sản xuất</span>
+    </button>
+    <RouterLink v-if="farmerTab('farm-logs')" :to="{ name: 'farm-logs' }"
+      :class="{ active: farmerTab('farm-logs')?.active }" :aria-current="farmerTab('farm-logs')?.active ? 'page' : undefined">
+      <VaIcon name="edit_note" aria-hidden="true" /><span>Nhật ký</span>
+    </RouterLink>
+    <RouterLink v-if="farmerTab('farm-harvest')" :to="{ name: 'farm-harvest' }"
+      :class="{ active: farmerTab('farm-harvest')?.active || farmerLotsInHarvest }"
+      :aria-current="farmerLotsInHarvest ? 'location' : farmerTab('farm-harvest')?.active ? 'page' : undefined">
+      <VaIcon name="agriculture" aria-hidden="true" /><span>Thu hoạch</span>
+    </RouterLink>
+    <button type="button" aria-haspopup="dialog" :aria-expanded="farmerSheet === 'more'"
+      :class="{ active: route.name === 'personal-profile' || (!farmerLotsInHarvest && farmerMore.some(item => item.active)) }" @click="farmerSheet = 'more'">
+      <VaIcon name="more_horiz" aria-hidden="true" /><span>Thêm</span>
+    </button>
+  </nav>
+  <FarmingDialog v-if="showNavbar && isAuthenticated && isFarmer" v-model="farmerSheetOpen" class="farmer-nav-sheet"
+    :title="farmerSheet === 'production' ? 'Sản xuất' : 'Thêm'">
+    <nav :aria-label="farmerSheet === 'production' ? 'Sản xuất' : 'Chức năng khác'">
+      <RouterLink v-for="item in (farmerSheet === 'production' ? farmerProduction : farmerMore)" :key="item.name"
+        :class="{ active: item.active }" :aria-current="item.active ? 'page' : undefined"
+        :to="{ name: item.name, params: 'orgId' in item ? { orgId: String(item.orgId) } : {} }" @click="farmerSheetOpen = false">
+        <VaIcon :name="item.icon" aria-hidden="true" />{{ item.label }}<VaIcon name="chevron_right" aria-hidden="true" />
+      </RouterLink>
+      <RouterLink v-if="farmerSheet === 'more'" :to="{ name: 'personal-profile' }" @click="farmerSheetOpen = false">
+        <VaIcon name="person" aria-hidden="true" />Hồ sơ cá nhân<VaIcon name="chevron_right" aria-hidden="true" />
+      </RouterLink>
+    </nav>
+    <label v-if="farmerSheet === 'more' && organizations.memberships.length > 1">
+      Đơn vị đang làm việc
+      <select :value="organizations.activeId" @change="switchOrganization($event); farmerSheetOpen = false">
+        <option v-for="item in organizations.memberships" :key="item.organizationId" :value="item.organizationId">
+          {{ item.organizationName }} · {{ organizationRoleLabels[item.role] }}
+        </option>
+      </select>
+    </label>
+    <template #actions><VaButton preset="secondary" @click="farmerSheetOpen = false">Đóng</VaButton></template>
+  </FarmingDialog>
 </template>
 
 <style scoped>
 .organization-switcher { min-width: 0; margin-inline-start: auto; }
+.farmer-bottom-nav { display: none; }
 .organization-switcher select { max-width: min(230px, 32vw); min-height: 40px; text-overflow: ellipsis; color: var(--app-ink); background: var(--app-surface); border: 1px solid var(--app-line); border-radius: var(--app-control-radius); padding-inline: .5rem; font: inherit; }
 @media (max-width: 530px) {
   .organization-switcher select { max-width: min(175px, 32vw); }
@@ -830,6 +910,11 @@ async function handleHome() {
   background: rgb(255 255 255 / 8%);
 }
 .app-navbar.is-distributor .nav-link.active :deep(.va-icon) { color: #fff; }
+.app-navbar.is-farmer .nav-link.active {
+  color: #064e45;
+  background: var(--app-accent);
+}
+.app-navbar.is-farmer .nav-link.active :deep(.va-icon) { color: inherit; }
 .workspace-topbar.is-distributor {
   min-height: var(--app-header-height);
   background: var(--app-surface);

@@ -33,6 +33,7 @@ const data = moduleUrl(`
   export const useRoute = () => ({ params: { farmId: 'farm', pondId: 'pond', batchId: 'batch' }, query: {} })
   export const useRouter = () => ({})
   export const useAuthStore = () => ({ user: { role: 'FARMER' } })
+  export const useOrganizationsStore = () => ({ current: undefined })
   export const usePondBatchesStore = () => globalThis.batchCorrectionFixture.store
   export const useFarmingLogsStore = () => globalThis.batchCorrectionFixture.logStore
   export const usePondsStore = () => ({ scope: 'farm', items: [
@@ -40,7 +41,7 @@ const data = moduleUrl(`
   ], load: async () => {} })
   export const api = { get: (...args) => globalThis.batchCorrectionFixture.readHarvests(...args) }
   export class ApiError extends Error { constructor(message, status) { super(message); this.status = status } }
-  export const draftDismiss = () => ({ dismiss: close => close() })
+  export const draftDismiss = () => ({ dismiss: close => close(), markClean() {} })
   export const dismissOnBackdrop = () => {}
 `)
 const source = await readFile(new URL('../src/pages/batches/PondBatchesPage.vue', import.meta.url), 'utf8')
@@ -49,7 +50,7 @@ const js = transpile(compiled.content).replace(/from (['"])([^'"]+)\1/g, (_, _qu
   const resolved = specifier === './HarvestModal.vue' ? harvestModal
     : specifier.endsWith('/VietnamDateField.vue') ? moduleUrl(`import {h} from '${import.meta.resolve('vue')}'; export default {setup(_, {attrs}) { return () => h('input', attrs) }}`)
     : specifier.endsWith('/CollectionToolbar.vue') ? collection
-    : specifier.endsWith('/PageHeader.vue') ? pageHeader
+    : /\/(PageHeader|FarmerHero)\.vue$/.test(specifier) ? pageHeader
     : specifier.endsWith('.vue') ? stub
     : specifier === '../../types' ? typesUrl
     : specifier === '../../utils/vietnam-date' ? new URL('../src/utils/vietnam-date.ts', import.meta.url).href
@@ -62,7 +63,11 @@ const js = transpile(compiled.content).replace(/from (['"])([^'"]+)\1/g, (_, _qu
 })
 const Page = (await import(moduleUrl(js))).default
 
-const node = (type, text = '') => ({ type, text, props: {}, children: [], parent: null })
+const node = (type, text = '') => ({
+  type, text, props: {}, children: [], parent: null,
+  addEventListener() {},
+  get options() { return this.children.filter(child => child.type === 'option') },
+})
 const renderer = createRenderer({
   createElement: type => node(type), createText: text => node('text', text),
   createComment: () => node('comment'),
@@ -144,6 +149,8 @@ async function withCorrection(status, readHarvests, verify, { action = 'Đính c
 
 test('correction preserves operating choices and routes harvest through its own workflow', async () => {
   await withCorrection('GROWING', async () => ({ items: [] }), async ({ dialog, root, statuses }) => {
+    const menu = nodes(root).find(el => el.type === 'details' && el.props.name === 'batch-actions')
+    assert.equal(content(nodes(menu).find(el => el.type === 'button')), 'Xem chi tiết')
     assert.deepEqual(statuses(), ['GROWING', 'READY_FOR_HARVEST', 'CANCELLED'])
     assert.match(content(dialog), /Thu hoạch & Lô/)
     const reason = nodes(dialog).find(el => el.props.label === 'Lý do đính chính *')
@@ -204,7 +211,8 @@ test('create disables after a conflict refresh finds the occupying batch', async
     await nodes(root).find(el => el.type === 'form').props.onSubmit({ preventDefault() {} })
     await settle()
     assert.equal(add().props.disabled, true)
-    assert.match(content(root), /Ao đang có vụ VU-2/)
+    assert.match(content(root), /Ao đang có vụ nuôi/)
+    assert.match(content(root), /VU-2 · Chuẩn bị/)
     assert.equal(loads, 2)
     assert.ok(toasts.value.some(item => item.message === 'Ao đang có vụ nuôi hoạt động'))
   } finally {
@@ -266,6 +274,7 @@ test('log warnings stay on the affected row and only block confirmation', async 
     './farming-log-details': moduleUrl('export const detailsRows = () => []'),
     '../../components/feedback': new URL('../src/components/feedback.ts', import.meta.url).href,
     '../../components/PageHeader.vue': pageHeader, '../../components/CollectionToolbar.vue': collection,
+    '../../components/farming/FarmerHero.vue': pageHeader,
   }
   const component = (await import(moduleUrl(transpile(compiled.content).replace(
     /from (['"])([^'"]+)\1/g, (_, _quote, path) => `from ${JSON.stringify(imports[path] ?? (path.endsWith('.vue') ? stub : data))}`,
@@ -303,6 +312,121 @@ test('log warnings stay on the affected row and only block confirmation', async 
   }
 })
 
+
+test('farmer lot verifies the report proof independently of the recorded status', async () => {
+  const source = await readFile(new URL('../src/pages/batches/HarvestModal.vue', import.meta.url), 'utf8')
+  const compiled = compileScript(parse(source).descriptor, { id: 'harvest-proof', inlineTemplate: true })
+  const dateUrl = new URL('../src/utils/vietnam-date.ts', import.meta.url).href
+  const lotUtils = await readFile(new URL('../src/pages/lots/lot-utils.ts', import.meta.url), 'utf8')
+  const imports = {
+    vue: import.meta.resolve('vue'), 'vuestic-ui': wrappers, '../../types': typesUrl,
+    '../../utils/vietnam-date': dateUrl,
+    '../lots/lot-utils': moduleUrl(transpile(lotUtils).replace('../../utils/vietnam-date', dateUrl)),
+    './batch-lifecycle': new URL('../src/pages/batches/batch-lifecycle.ts', import.meta.url).href,
+    '../../components/feedback': new URL('../src/components/feedback.ts', import.meta.url).href,
+  }
+  const component = (await import(moduleUrl(transpile(compiled.content).replace(
+    /from (['"])([^'"]+)\1/g, (_, _quote, path) => `from ${JSON.stringify(imports[path] ?? (path.endsWith('.vue') ? stub : data))}`,
+  )))).default
+  let proofStatus = 'MISMATCH'
+  const paths = []
+  globalThis.batchCorrectionFixture = {
+    async readHarvests(path) {
+      paths.push(path)
+      if (path === '/lots/lot-a/report') {
+        if (proofStatus === 'ERROR') throw new Error('RPC unavailable')
+        const pending = proofStatus === 'PENDING'
+        return { trace: { proof: { status: proofStatus, recordedStatus: pending ? 'PENDING' : 'SUCCESS',
+          transactionHash: 'private-hash', checkedAt: pending ? null : '2026-12-06T14:04:00Z' } } }
+      }
+      return { items: [{
+        ...finalLot, id: 'lot-a', quantity: 8, lot_code: 'LO-A', status: 'CREATED',
+        harvest: { ...finalLot.harvest, note: '' },
+        provenance: { farm: { name: 'Trại' }, pond: { name: 'Ao' }, batch: { batch_code: 'VU-A', species: 'SHRIMP' } },
+        blockchain: { status: 'SUCCESS', transaction_hash: 'stored-hash' },
+      }] }
+    },
+  }
+  const root = node('root')
+  const app = renderer.createApp(component, {
+    batch: { id: 'batch', batch_code: 'VU-A', status: 'GROWING', species: 'SHRIMP' },
+    farmId: 'farm', pondId: 'pond', permissions: [], initialSection: 'lots',
+  })
+  try {
+    app.mount(root)
+    await settle()
+    assert.match(content(root), /Chưa xác thực/)
+    assert.equal(paths.length, 1)
+    const verify = () => nodes(root).find(el => el.type === 'button' && /Kiểm tra Blockchain|Kiểm tra lại/.test(content(el))).props.onClick()
+    await verify()
+    assert.deepEqual(paths.slice(1), ['/lots/lot-a/report'])
+    assert.match(content(root), /Sai lệch dữ liệu/)
+    assert.match(content(root), /06\/12\/2026 21:04/)
+    assert.doesNotMatch(content(root), /private-hash|stored-hash/)
+    proofStatus = 'MATCH'
+    await verify()
+    assert.match(content(root), /Khớp dữ liệu/)
+    proofStatus = 'PENDING'
+    await verify()
+    assert.match(content(root), /Chưa ghi Blockchain/)
+    proofStatus = 'ERROR'
+    await verify()
+    assert.match(content(root), /Không thể xác thực/)
+  } finally {
+    app.unmount()
+    delete globalThis.batchCorrectionFixture
+  }
+})
+
+test('farmer transport timeline shows recorded states and delivery evidence without technical codes', async () => {
+  const source = await readFile(new URL('../src/pages/batches/LotTransportPanel.vue', import.meta.url), 'utf8')
+  const compiled = compileScript(parse(source).descriptor, { id: 'lot-transport', inlineTemplate: true })
+  const dateUrl = new URL('../src/utils/vietnam-date.ts', import.meta.url).href
+  const lotUtils = await readFile(new URL('../src/pages/lots/lot-utils.ts', import.meta.url), 'utf8')
+  const imports = {
+    vue: import.meta.resolve('vue'), 'vuestic-ui': wrappers,
+    '../../utils/vietnam-date': dateUrl,
+    '../lots/lot-utils': moduleUrl(transpile(lotUtils).replace('../../utils/vietnam-date', dateUrl)),
+    '../../components/feedback': new URL('../src/components/feedback.ts', import.meta.url).href,
+  }
+  const component = (await import(moduleUrl(transpile(compiled.content).replace(
+    /from (['"])([^'"]+)\1/g, (_, _quote, path) => `from ${JSON.stringify(imports[path] ?? (path.endsWith('.vue') ? stub : data))}`,
+  )))).default
+  globalThis.batchCorrectionFixture = {
+    readHarvests: async path => ({ items: path === '/transports/recipients' ? [] : [{
+      id: 'trip', transport_code: 'VC-A', quantity: 8, status: 'IN_TRANSIT', from_location: 'Ao A', to_location: 'Kho B',
+      transport_date: '2026-12-06T14:04:00Z', blockchain: { status: 'SUCCESS' }, events: [{
+        id: 'event', event_type: 'DELIVERY_REPORTED', occurred_at: '2026-12-06T14:04:00Z', blockchain_status: 'SUCCESS',
+        payload: { deliveryReport: { recipientName: 'Người nhận', proofImageUrl: 'https://example.test/proof.png' } },
+        data_hash: 'internal-hash', previous_hash: 'previous-hash', transaction_hash: 'private-transaction',
+      }, {
+        id: 'failed', event_type: 'CHECKPOINT', occurred_at: '2026-12-06T14:04:00Z', blockchain_status: 'FAILED',
+        payload: { location: 'Điểm kiểm tra A' }, last_error: 'technical-error',
+      }],
+    }] }),
+  }
+  const root = node('root')
+  const app = renderer.createApp(component, {
+    farmId: 'farm', pondId: 'pond', batchId: 'batch', lot: { id: 'lot', quantity: 8, lot_code: 'LO-A' },
+    permissions: [], canCreateTransport: false,
+  })
+  try {
+    app.mount(root)
+    await settle()
+    const timeline = nodes(root).find(el => el.type === 'details' && content(el).includes('Hành trình và xác thực'))
+    const route = nodes(root).find(el => el.type === 'dl' && el.props.class === 'trip-route')
+    assert.match(content(route), /Ao A.*8 kg.*Kho B/)
+    assert.match(content(timeline), /06\/12\/2026 21:04/)
+    assert.equal((content(timeline).match(/Chưa xác thực/g) ?? []).length, 2)
+    assert.equal((content(root).match(/Đã ghi Blockchain/g) ?? []).length, 1)
+    assert.match(content(timeline), /Đã ghi Blockchain.*Ghi Blockchain thất bại.*Điểm kiểm tra A/)
+    assert.equal(nodes(timeline).find(el => el.type === 'a').props.href, 'https://example.test/proof.png')
+    assert.doesNotMatch(content(timeline), /Khớp dữ liệu|internal-hash|previous-hash|private-transaction|technical-error/)
+  } finally {
+    app.unmount()
+    delete globalThis.batchCorrectionFixture
+  }
+})
 
 test('a partial harvest restricts correction to the two harvestable statuses', async () => {
   await withCorrection('GROWING', async () => ({ items: [

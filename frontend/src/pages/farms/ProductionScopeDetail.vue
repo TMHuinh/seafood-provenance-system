@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
-import { VaAlert, VaButton } from 'vuestic-ui'
+import { VaAlert, VaButton, VaIcon } from 'vuestic-ui'
 import { api } from '../../api/client'
 import EmptyState from '../../components/EmptyState.vue'
 import LoadingState from '../../components/LoadingState.vue'
@@ -12,6 +12,7 @@ import { STATUS_LABELS, type BatchItem, type BatchListResponse, type FarmRespons
 import { organizationQuery } from '../organizations/access'
 import { organizationsPath, permissionLabels, type StaffDirectory } from '../organizations/model'
 import { useOrganizationData } from '../organizations/useOrganizationData'
+import { formatVietnamDate } from '../../utils/vietnam-date'
 
 const props = defineProps<{ farmId: string; pondId?: string }>()
 const route = useRoute()
@@ -62,6 +63,7 @@ const tabs = computed(() => [
 ])
 const selected = computed(() => tabs.value.find(tab => tab.id === route.query.view)?.id ?? 'overview')
 const activeSeasons = computed(() => data.value?.batches.filter(item => ['GROWING', 'READY_FOR_HARVEST'].includes(item.status)) ?? [])
+const currentBatch = computed(() => props.pondId ? data.value?.batches.find(item => ['PREPARING', 'GROWING', 'READY_FOR_HARVEST'].includes(item.status)) : undefined)
 const pondStatuses: Record<string, string> = { ACTIVE: 'Hoạt động', INACTIVE: 'Ngừng hoạt động', MAINTENANCE: 'Bảo trì' }
 const back = computed(() => props.pondId
   ? { name: 'ponds', params: { farmId: props.farmId } }
@@ -110,10 +112,26 @@ function batchLink(batch: BatchItem) {
     </VaAlert>
     <template v-else-if="data">
       <div v-if="farmer" class="scope-summary" aria-label="Tóm tắt phạm vi">
-        <div><span>Phạm vi</span><strong>{{ data.pond ? data.pond.pond_code : data.farm.farm_name }}</strong></div>
-        <div><span>{{ data.pond ? 'Trạng thái ao' : 'Ao nuôi' }}</span><strong>{{ data.pond ? pondStatuses[data.pond.status] : data.ponds.length }}</strong></div>
-        <div><span>{{ pondId ? 'Vụ đang nuôi' : 'Vụ đang nuôi gần đây' }}</span><strong>{{ activeSeasons.length }}</strong><small v-if="!pondId">Trong tối đa 12 vụ gần nhất</small></div>
+        <div><VaIcon :name="data.pond ? 'water' : 'domain'" aria-hidden="true" /><span>Phạm vi</span><strong>{{ data.pond ? data.pond.pond_code : data.farm.farm_name }}</strong></div>
+        <div><VaIcon name="waves" aria-hidden="true" /><span>{{ data.pond ? 'Trạng thái ao' : 'Ao nuôi' }}</span><strong>{{ data.pond ? pondStatuses[data.pond.status] : data.ponds.length }}</strong></div>
+        <div><VaIcon name="calendar_month" aria-hidden="true" /><span>{{ pondId ? 'Vụ đang nuôi' : 'Vụ đang nuôi gần đây' }}</span><strong>{{ activeSeasons.length }}</strong><small v-if="!pondId">Trong tối đa 12 vụ gần nhất</small></div>
       </div>
+      <section v-if="farmer && data.pond && currentBatch" class="current-batch" aria-labelledby="current-batch-title">
+        <div class="current-batch-heading"><VaIcon name="water" aria-hidden="true" /><div><span>Vụ nuôi hiện tại</span><h2 id="current-batch-title">{{ currentBatch.batch_code }}</h2></div><strong class="current-batch-status" :data-status="currentBatch.status">{{ STATUS_LABELS[currentBatch.status] }}</strong></div>
+        <div class="current-batch-facts">
+          <div><span>{{ currentBatch.status === 'PREPARING' ? 'Dự kiến thả giống' : 'Ngày thả giống' }}</span><strong>{{ formatVietnamDate(currentBatch.stocking_date) }}</strong></div>
+          <div><span>Dự kiến thu hoạch</span><strong>{{ currentBatch.expected_harvest_date ? formatVietnamDate(currentBatch.expected_harvest_date) : 'Chưa cập nhật' }}</strong></div>
+          <RouterLink :to="{ name: 'pond-batches', params: { farmId, pondId } }">Mở vụ nuôi →</RouterLink>
+        </div>
+      </section>
+      <section v-if="farmer && data.pond && currentBatch" class="batch-stage" aria-label="Trạng thái vụ nuôi">
+        <h2>Giai đoạn vụ nuôi</h2>
+        <ol>
+          <li v-for="status in (['PREPARING', 'GROWING', 'READY_FOR_HARVEST'] as const)" :key="status" :aria-current="currentBatch.status === status ? 'step' : undefined">
+            <span class="stage-dot" aria-hidden="true" />{{ STATUS_LABELS[status] }}
+          </li>
+        </ol>
+      </section>
       <nav class="workspace-nav" aria-label="Chi tiết hồ sơ">
         <RouterLink v-for="tab in tabs" :key="tab.id" :to="{ query: { ...(farmer ? route.query : {}), view: tab.id === 'overview' ? undefined : tab.id } }"
           custom v-slot="{ href, navigate }">
@@ -192,14 +210,60 @@ function batchLink(batch: BatchItem) {
 <style scoped>
 .farmer-scope-detail { overflow-wrap: anywhere; }
 .scope-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
-.scope-summary > div { display: grid; align-content: start; gap: 6px; min-width: 0; padding: 16px; border: 1px solid var(--app-line); border-radius: var(--app-radius); background: var(--app-surface); }
+.scope-summary > div { display: grid; grid-template-columns: 44px minmax(0, 1fr); align-content: center; gap: 4px 12px; min-width: 0; min-height: 100px; padding: 16px; border: 1px solid var(--app-line); border-radius: var(--app-radius); background: var(--app-surface); box-shadow: var(--app-shadow); }
+.scope-summary .va-icon { grid-row: 1 / span 3; display: grid; place-items: center; width: 44px; min-width: 44px; height: 44px; min-height: 44px; border-radius: 12px; background: var(--app-primary-soft); color: var(--app-primary-dark); }
 .scope-summary span, .scope-summary small { color: var(--app-muted); font-size: .82rem; }
 .scope-summary strong { color: var(--app-ink); font-size: 1.1rem; }
-.farmer-scope-detail .workspace-nav { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 16px; }
+.current-batch { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px 24px; margin-bottom: 16px; padding: 18px 20px; border: 1px solid var(--app-line); border-radius: var(--app-radius); background: var(--app-surface); box-shadow: var(--app-shadow); }
+.current-batch-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; min-width: 0; }
+.current-batch-heading > div { min-width: 0; }
+.current-batch-heading > .va-icon { display: grid; place-items: center; flex: 0 0 44px; height: 44px; border-radius: 12px; color: var(--app-primary-dark); background: var(--app-primary-soft); }
+.current-batch-heading h2 { margin: 3px 0 0; font-size: 1rem; overflow-wrap: anywhere; }
+.current-batch :is(span, .current-batch-facts > div) { color: var(--app-muted); font-size: .8rem; }
+.current-batch-status { padding: 6px 10px; border-radius: var(--app-pill-radius); background: var(--app-success-soft); color: var(--app-success); font-size: .8rem; white-space: nowrap; }
+.current-batch-status[data-status="PREPARING"] { color: var(--app-warning); background: var(--app-warning-soft); }
+.current-batch-status[data-status="READY_FOR_HARVEST"] { color: var(--app-info); background: var(--app-info-soft); }
+.current-batch-facts { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 24px; }
+.current-batch-facts > div { display: grid; gap: 4px; }
+.current-batch-facts strong { color: var(--app-ink); font-size: .875rem; white-space: nowrap; }
+.current-batch-facts a { color: var(--app-primary-dark); font-weight: 600; }
+.batch-stage { display: flex; align-items: center; gap: 24px; margin-bottom: 16px; padding: 18px 20px; border: 1px solid var(--app-line); border-radius: var(--app-radius); background: var(--app-surface); box-shadow: var(--app-shadow); }
+.batch-stage h2 { flex: 0 0 auto; margin: 0; font-size: 1rem; }
+.batch-stage ol {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.batch-stage li {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: 8px;
+  color: var(--app-muted);
+  font-size: .85rem;
+  text-align: center;
+}
+.batch-stage li + li::before {
+  content: '';
+  position: absolute;
+  inset: 5px calc(50% + 6px) auto calc(-50% + 6px);
+  border-top: 2px solid var(--app-control-line);
+}
+.batch-stage li[aria-current] { color: var(--app-primary-dark); font-weight: 700; }
+.stage-dot { width: 12px; height: 12px; box-sizing: border-box; border: 2px solid var(--app-control-line); border-radius: 50%; }
+.batch-stage li[aria-current] .stage-dot { border-color: var(--app-primary); background: var(--app-primary); }
+@media (max-width: 767px) {
+  .batch-stage { align-items: stretch; flex-direction: column; gap: 16px; padding: 16px; }
+}
+.farmer-scope-detail .workspace-nav { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 16px; padding: 6px; border: 1px solid var(--app-line); border-radius: var(--app-radius); background: var(--app-surface); }
 .farmer-scope-detail .workspace-nav a { min-height: 44px; display: inline-flex; align-items: center; padding: 8px 12px; border-radius: 8px; }
-.farmer-scope-detail .workspace-nav a[aria-current="page"] { color: var(--app-primary); background: var(--app-primary-soft); font-weight: 700; }
-.farmer-scope-detail .org-panel { border: 1px solid var(--app-line); border-radius: var(--app-radius); background: var(--app-surface); padding: 20px; }
+.farmer-scope-detail .workspace-nav a[aria-current="page"] { color: #fff; background: var(--app-primary-dark); font-weight: 700; }
+.farmer-scope-detail .org-panel { border: 1px solid var(--app-line); border-radius: var(--app-radius); background: var(--app-surface); padding: 20px; box-shadow: var(--app-shadow); }
 .farmer-scope-detail .org-panel > dl { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(0, 2fr); gap: 12px; margin: 0; }
 .farmer-scope-detail .org-panel dt { color: var(--app-muted); }.farmer-scope-detail .org-panel dd { margin: 0; font-weight: 600; }
-@media (max-width: 600px) { .scope-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }.scope-summary > div { padding: 12px; }.farmer-scope-detail .org-panel { padding: 16px; } }
+@media (max-width: 600px) { .scope-summary { grid-template-columns: 1fr; gap: 8px; }.scope-summary > div { min-height: 76px; padding: 12px; }.farmer-scope-detail .org-panel { padding: 16px; } }
 </style>

@@ -12,6 +12,10 @@ import {
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
+  scrollBehavior(to, from, savedPosition) {
+    if (useAuthStore().user?.role !== 'FARMER' || to.name === 'trace') return false
+    return savedPosition ?? (to.path === from.path ? false : { top: 0, left: 0 })
+  },
   routes: [
     {
       path: '/trace/:traceCode/report',

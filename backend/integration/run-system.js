@@ -755,7 +755,7 @@ async function main() {
   const browserEmployeeName = 'Nhân viên qua trình duyệt'
   const browserEmployeePassword = 'Browser-staff-password-123!'
   await page.goto(staffPath)
-  await page.getByRole('heading', { name: 'Nhân viên', exact: true }).waitFor()
+  await page.getByRole('heading', { name: 'Quản lý nhân viên', exact: true }).waitFor()
   const addEmployee = page.getByRole('button', { name: 'Thêm nhân viên', exact: true })
   await addEmployee.click()
   const staffDialog = page.getByRole('dialog')
@@ -877,11 +877,15 @@ async function main() {
   await page.keyboard.press('Escape')
   await logDrawer.waitFor({ state: 'hidden' })
   await page.goto(`${pondBatchesUrl}?harvest=${batch.id}&view=lots`)
-  const lotTransport = page.locator('.lot-list .va-card').filter({ hasText: finalLot.lot_code })
-    .getByRole('button', { name: /Vận chuyển lô|Lịch sử vận chuyển/ })
+  const harvestLot = page.locator('.lot-list > details').filter({
+    has: page.locator('summary').getByText(finalLot.lot_code, { exact: true }),
+  })
+  await harvestLot.locator(':scope > summary').click()
+  const lotTransport = harvestLot.getByRole('button', { name: /Vận chuyển lô|Lịch sử vận chuyển/ })
   await lotTransport.click()
-  const transportHeading = page.getByRole('heading', { name: new RegExp(finalLot.lot_code) })
-  await transportHeading.waitFor()
+  const transportHero = page.locator('#lot-transport-hero')
+  await transportHero.getByRole('heading', { name: /^(Vận chuyển lô|Lịch sử vận chuyển)$/ }).waitFor()
+  await transportHero.getByText(`Lô ${finalLot.lot_code}`, { exact: true }).waitFor()
   assert.equal(await page.getByRole('dialog').count(), 1)
   await page.getByRole('button', { name: 'Quay lại lô hàng', exact: true }).click()
   await lotTransport.waitFor()
@@ -889,11 +893,15 @@ async function main() {
   pass('mobile deep links open the selected log and lot transport returns on a single dialog surface')
   await page.setViewportSize({ width: 1280, height: 900 })
   await page.goto(`${webUrl}/lots`)
-  await page.getByText(finalLot.lot_code, { exact: true }).filter({ visible: true }).waitFor()
+  await page.getByTitle(finalLot.lot_code, { exact: true }).waitFor()
   await page.getByRole('searchbox').fill(finalLot.lot_code)
   await page.getByRole('button', { name: /Tìm lô hàng/ }).click()
   await page.waitForURL(/search=/)
-  await page.getByRole('link', { name: 'Báo cáo truy xuất', exact: true }).first().click()
+  const reportLot = page.locator('.lot-results > details').filter({
+    has: page.getByTitle(finalLot.lot_code, { exact: true }),
+  })
+  await reportLot.locator(':scope > summary').click()
+  await reportLot.getByRole('link', { name: 'Báo cáo truy xuất', exact: true }).click()
   await page.getByRole('heading', { name: 'Báo cáo kết quả truy xuất' }).waitFor()
   await page.getByRole('navigation', { name: 'Các mục báo cáo' }).waitFor()
   assert.match(await page.getByRole('link', { name: /Danh sách lô hàng/ }).getAttribute('href'), /search=/)
@@ -986,16 +994,57 @@ async function main() {
     ['tablet-wide', { width: 1024, height: 768 }], ['tablet', { width: 768, height: 1024 }],
     ['mobile', { width: 390, height: 844 }],
   ]
+  const viewportEvents = []
+  const requestPath = (url) => new URL(url).pathname
+  distributorPage.on('console', message => {
+    if (['warning', 'error'].includes(message.type())) {
+      viewportEvents.push(`console ${message.type()}: ${message.text().slice(0, 300)}`)
+    }
+  })
+  distributorPage.on('pageerror', error => viewportEvents.push(`pageerror: ${error.message}`))
+  distributorPage.on('response', response => {
+    if (response.status() >= 400 && response.url().startsWith(apiUrl + '/')) {
+      viewportEvents.push(`API ${response.status()} ${response.request().method()} ${requestPath(response.url())}`)
+    }
+  })
+  distributorPage.on('requestfailed', request => {
+    if (request.failure()?.errorText !== 'net::ERR_ABORTED') {
+      viewportEvents.push(`request failed ${request.method()} ${requestPath(request.url())}: ${request.failure()?.errorText}`)
+    }
+  })
   for (const [viewportName, viewport] of distributorViewports) {
     await distributorPage.setViewportSize(viewport)
     for (const [name, route] of [
       ['overview', '/distributor'], ['receipts', '/receipts'], ['receipt-detail', `/receipts/${trip.id}`],
       ['packaging', '/distributor/packaging'], ['qr-list', '/distributor/qr'], ['qr-detail', `/distributor/qr/${code}`],
     ]) {
-      await distributorPage.goto(`${webUrl}${route}`)
-      await distributorPage.locator('.dist').waitFor()
-      await waitDistributorView(distributorPage, name)
-      assert.ok(await distributorPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${name} ${viewportName} layout has no page-level horizontal overflow`)
+      viewportEvents.length = 0
+      const navigation = []
+      try {
+        const response = await distributorPage.goto(`${webUrl}${route}`)
+        for (let request = response?.request(); request; request = request.redirectedFrom()) {
+          navigation.unshift(requestPath(request.url()))
+        }
+        await distributorPage.locator('.dist').waitFor()
+        await waitDistributorView(distributorPage, name)
+        assert.ok(await distributorPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${name} ${viewportName} layout has no page-level horizontal overflow`)
+      } catch (cause) {
+        const render = await distributorPage.evaluate(() => {
+          const root = document.querySelector('.dist')
+          const text = selector => [...document.querySelectorAll(selector)].map(node => node.textContent.trim().slice(0, 150)).slice(0, 5)
+          return {
+            ready: document.readyState,
+            workspace: document.querySelector('#app > div')?.className,
+            root: root && { display: getComputedStyle(root).display, visible: root.getClientRects().length > 0 },
+            loading: !!document.querySelector('.loading-state'),
+            headings: text('h1, h2'),
+            alerts: text('[role="alert"]'),
+          }
+        }).catch(error => ({ error: error.message }))
+        throw new Error(`Distributor ${name} ${viewportName} (${viewport.width}×${viewport.height}) failed: ${JSON.stringify({
+          route, actualUrl: distributorPage.url(), navigation, render, events: viewportEvents.slice(-15),
+        })}`, { cause })
+      }
       if (['tablet', 'mobile'].includes(viewportName)) await distributorScreenshot(distributorPage, `${viewportName}-${name}`)
     }
   }

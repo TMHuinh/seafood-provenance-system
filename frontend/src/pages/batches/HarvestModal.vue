@@ -151,7 +151,8 @@ async function load() {
           await nextTick()
           document.getElementById('selected-harvest-draft')?.scrollIntoView({ block: 'nearest' })
         } else notify('warning', 'Không tìm thấy bản nháp trong vụ nuôi này.')
-        const { draftId: _requested, ...query } = route.query
+        const query = { ...route.query }
+        delete query.draftId
         void router.replace({ query })
       }
     }

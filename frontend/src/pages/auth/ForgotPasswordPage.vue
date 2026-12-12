@@ -7,7 +7,6 @@ import { ApiError, api } from '../../api/client'
 
 const email = ref('')
 const errorMessage = ref('')
-const isRegistered = ref<boolean | null>(null)
 const isSubmitting = ref(false)
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 

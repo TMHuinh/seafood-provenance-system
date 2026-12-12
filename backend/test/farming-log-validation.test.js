@@ -47,7 +47,7 @@ test('planned dates can be future, but activating requires stocking today or ear
     assert.throws(() => validateBatchDates({ ...planned, status }, '2026-12-06'), { status: 400, message: /sau hôm nay/ })
     assert.doesNotThrow(() => validateBatchDates({ ...planned, status }, '2026-12-07'))
   }
-  assert.throws(() => validateBatchDates({ ...planned, expected_harvest_date: '2026-12-07T23:59:59+07:00' }), /phải sau ngày thả/)
+  assert.throws(() => validateBatchDates({ ...planned, expected_harvest_date: '2026-12-07T23:59:59+07:00' }, '2026-12-06'), /phải sau ngày thả/)
   assert.throws(() => normalizeBatchInput({ stockingDate: '2026-02-30T08:30:00+07:00' }, { partial: true }), { status: 400 })
 })
 

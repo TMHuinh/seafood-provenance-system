@@ -453,7 +453,8 @@ watch([() => route.query.logId, batchInfo, loading], ([requested, batch, pending
   const log = items.value.find(item => item.id === requested)
   if (log) void openDetail(log)
   else notify('warning', 'Không tìm thấy nhật ký trong vụ nuôi này.')
-  const { logId: _requested, ...query } = route.query
+  const query = { ...route.query }
+  delete query.logId
   void router.replace({ query })
 })
 

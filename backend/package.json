@@ -29,5 +29,10 @@
     "@playwright/test": "^1.56.1",
     "hardhat": "^2.22.17",
     "nodemon": "^3.1.14"
+  },
+  "overrides": {
+    "ethers": {
+      "ws": "8.23.2"
+    }
   }
 }

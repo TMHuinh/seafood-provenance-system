@@ -152,6 +152,17 @@ test('retrieves journal categories and packaging fields, and keeps counts distin
   assert.match(result.answer, /xác nhận nhận hàng|kết quả nhận hàng/i)
 })
 
+test('overview retains each stage when the provider requests many secondary checks', async () => {
+  const context = setup(dossier(), (_, input) => ({ parts: [
+    planFields(input, ['Cơ sở', 'Ngày thu hoạch', 'Trạng thái', 'Ngày đóng gói']).parts[0],
+    { i: 1, fields: input.catalog.filter(([, label]) => label.includes(' · Đối soát')).map(([id]) => id) },
+  ], references: [] }))
+  const result = await context.ask('Tóm tắt hồ sơ nuôi và giao nhận, liệt kê các kết quả đối soát.')
+  const sources = result.references.map(item => item.text).join('\n')
+  assert.match(sources, /Số phạm vi đối soát trong hồ sơ:/)
+  assert.match(sources, /Ngày đóng gói:/)
+})
+
 test('distinguishes zero, no measurements, invalid dates and incomplete comparisons', async () => {
   const trace = dossier()
   trace.transports[0].quantity = 0
@@ -298,6 +309,67 @@ test('a quantity following the shipping verb is not a voyage identifier', async 
   assert.match(result.answer, /90 kg/)
 })
 
+function datedDossier() {
+  const trace = dossier()
+  const [a, b] = trace.transports
+  a.events.at(-1).receiptConfirmedAt = '2026-12-03T18:10:00Z'
+  a.events.at(-1).date = '2026-12-03T18:10:00Z'
+  b.events = a.events.map(event => ({ ...event, sourceKey: `${event.sourceKey}-b` }))
+  b.events[0].date = '2026-11-30T03:00:00Z'
+  b.events.at(-1).receiptConfirmedAt = b.events.at(-1).date = '2026-12-01T11:00:00Z'
+  trace.packaging[0].packagedDate = '2026-12-05'
+  trace.packaging[0].inspectionDate = '2026-12-06'
+  return trace
+}
+
+test('date filters use the corresponding event for quantities, checks, and inspections', async () => {
+  const trace = datedDossier()
+  trace.transports = trace.transports.slice(0, 1)
+  trace.transports[0].events.at(-1).date = '2026-12-03T12:10:00Z'
+  const fields = [
+    ['Chuyến A gửi ngày 1/12/2026 bao nhiêu kg?', 'Khối lượng gửi', /100 kg/],
+    ['Chuyến A gửi ngày 4/12/2026 bao nhiêu kg?', 'Khối lượng gửi', null],
+    ['Chuyến A thực nhận ngày 1/12/2026 bao nhiêu kg?', 'Khối lượng nhận', null],
+    ['Chuyến A thực nhận ngày 3/12/2026 bao nhiêu kg?', 'Khối lượng nhận', null],
+    ['Chuyến A thực nhận ngày 4/12/2026 bao nhiêu kg?', 'Khối lượng nhận', /90 kg/],
+    ['Khối lượng đóng gói ngày 6/12/2026?', 'Khối lượng đóng gói', null],
+    ['Nhà phân phối nào đóng gói ngày 6/12/2026?', 'Nhà phân phối', null],
+    ['Khối lượng đóng gói ngày 5/12/2026?', 'Khối lượng đóng gói', /90 kg/],
+    ['Kết quả kiểm định ngày 5/12/2026?', 'Kết quả kiểm định ghi trong hồ sơ', null],
+    ['Kết quả kiểm định ngày 6/12/2026?', 'Kết quả kiểm định ghi trong hồ sơ', /Đạt chỉ tiêu/],
+  ]
+  for (const [question, field, expected] of fields) {
+    const result = await setup(trace, (_, input) => planFields(input, [field]), 'SHIPMENT').ask(question)
+    if (expected) assert.match(result.answer, expected)
+    else {
+      assert.equal(result.outcome, 'INSUFFICIENT_EVIDENCE', result.answer)
+      assert.deepEqual(result.references, [])
+    }
+  }
+  const { evidence } = questionEvidence(trace, 'Đối soát các mốc ngày 1/12/2026', new WeakMap())
+  assert.ok(evidence.every(row => !row.facts.some(fact => fact.startsWith('Đối soát thực nhận:'))))
+})
+
+test('mixed event, entity, and date filters are independent of intent order and aggregation', async () => {
+  const intents = [
+    ['Chuyến A thực nhận trong ngày 4/12/2026 bao nhiêu kg', 'Khối lượng nhận'],
+    ['Tổng khối lượng nhận ngày 1/12/2026', 'Tổng khối lượng nhận'],
+    ['Tổng khối lượng gửi ngày 1/12/2026', 'Tổng khối lượng gửi'],
+  ]
+  for (const order of [intents, [...intents].reverse()]) {
+    const context = setup(datedDossier(), (_, input) => ({
+      parts: order.map(([, field], i) => planFields(input, [field], i).parts[0]), references: [],
+    }))
+    const result = await context.ask(`${order.map(([text]) => text).join(' và ')}?`)
+    const citations = result.references.map(ref => ref.text).join('\n')
+    assert.equal(result.outcome, 'ANSWERED', result.answer)
+    assert.match(citations, /Khối lượng nhận: 90 kg/)
+    assert.match(citations, /Tổng khối lượng nhận trong khoảng 2026-12-01: 35 kg/)
+    assert.match(citations, /Tổng khối lượng gửi trong khoảng 2026-12-01: 100 kg/)
+    assert.doesNotMatch(citations, /125 kg|140 kg/)
+  }
+})
+
 test('receipt revalidation ignores checkedAt and an unrelated chain deadline, and checks the receipt itself', async () => {
   const trace = dossier()
   trace.transports = trace.transports.slice(0, 1)
@@ -342,6 +414,8 @@ test('live Gemini evaluates diverse and compound intents against a read-only QR 
   trace.batch.seedSource = 'Lạc Anh'
   trace.pond = { name: 'Ao 01', code: 'AO-01' }
   const shipmentTrace = { ...trace, transports: trace.transports.slice(0, 1) }
+  const dateTrace = datedDossier()
+  const datedShipment = { ...dateTrace, transports: dateTrace.transports.slice(0, 1) }
   const weight = /Khối lượng thu hoạch: 140 kg/
   const received = /Khối lượng nhận: 90 kg/
   const species = /Loài: Cua/
@@ -398,6 +472,20 @@ test('live Gemini evaluates diverse and compound intents against a read-only QR 
       [received, legacyTotal], undefined, undefined, 'LOT'],
     ['Tổng thực nhận của các chuyến trong QR này là bao nhiêu? Chuyến A thực nhận mấy kg?',
       [received, legacyTotal], undefined, undefined, 'LOT'],
+    [`Cho biết mã lô hiện tại và QR ${foreignQr} thực nhận bao nhiêu?`, [/Mã lô: LOT-A/], /Khối lượng nhận:/, outside],
+    [`QR ${foreignQr} thực nhận mấy kg và cho biết mã lô hiện tại`, [/Mã lô: LOT-A/], /Khối lượng nhận:/, outside],
+    ['Chuyến A thực nhận ngày 1/12/2026 bao nhiêu kg?', [], /Khối lượng nhận.*90 kg/, /chưa ghi nhận|phạm vi ngày/i, 'DATED_SHIPMENT'],
+    ['Lượng hàng đã gửi đi ngày 4/12/2026 là bao nhiêu?', [], /Khối lượng gửi.*100 kg/, /chưa ghi nhận|phạm vi ngày/i, 'DATED_SHIPMENT'],
+    ['Tổng cộng đã gửi ngày 1/12/2026 bao nhiêu kg và thực nhận ngày 4/12/2026 bao nhiêu?', [/khối lượng gửi.*100 kg/i, /khối lượng nhận.*90 kg/i],
+      undefined, undefined, 'DATED_SHIPMENT'],
+    ['Kết quả kiểm định ngày 5/12/2026 có ghi gì? Ngày 5/12/2026 đóng gói bao nhiêu kg?',
+      [/Khối lượng đóng gói.*90 kg/], /Kết quả kiểm định ghi trong hồ sơ:/, /chưa ghi nhận/i, 'DATED_SHIPMENT'],
+    ['Tổng lượng thực nhận ngày 1/12/2026 là bao nhiêu? Chuyến A thực nhận ngày 4/12/2026 mấy kg?',
+      [/Tổng khối lượng nhận.*35 kg/, /Khối lượng nhận: 90 kg/], /125 kg/, undefined, 'DATED_LOT'],
+    ['Cho biết mã lô hiện tại và đơn vị nhận khác thực nhận bao nhiêu?', [/Mã lô: LOT-A/], /Khối lượng nhận:/, outside],
+    ['Chuyến hàng khác thực nhận bao nhiêu và cho biết mã lô hiện tại?', [/Mã lô: LOT-A/], /Khối lượng nhận:/, outside],
+    ['Nhà phân phối nào đóng gói vào 6/12/2026?', [], /Nhà phân phối: Cơ sở đóng gói A/,
+      /chưa ghi nhận|phạm vi ngày/i, 'DATED_SHIPMENT'],
   ]
   const results = []
   const pause = require('node:timers/promises').setTimeout
@@ -407,7 +495,7 @@ test('live Gemini evaluates diverse and compound intents against a read-only QR 
     if (results.length) await pause(4200)
     const attempts = []
     const codes = []
-    const publicDossier = scope === 'LOT' ? trace : shipmentTrace
+    const publicDossier = { LOT: trace, SHIPMENT: shipmentTrace, DATED_LOT: dateTrace, DATED_SHIPMENT: datedShipment }[scope]
     const sourceKeys = new Set([...publicDossier.logs, ...publicDossier.transports,
       ...publicDossier.transports.flatMap(trip => trip.events), ...publicDossier.packaging].map(row => row.sourceKey))
     let retryAfter = 0
@@ -435,7 +523,7 @@ test('live Gemini evaluates diverse and compound intents against a read-only QR 
       publicTrace(_, versions, { evidenceScopes }) {
         const result = { status: 'ACTIVE', trace: structuredClone(publicDossier) }
         versions.set(result, 1)
-        evidenceScopes.set(result, scope)
+        evidenceScopes.set(result, scope.endsWith('LOT') ? 'LOT' : 'SHIPMENT')
         return result
       },
     }, createAiService({ provider }))
@@ -459,7 +547,7 @@ test('live Gemini evaluates diverse and compound intents against a read-only QR 
       const total = expected.length + Number(Boolean(explanation))
       const relevant = !forbidden?.test(sources)
       const cited = result.references.every(reference => (reference.sourceKeys ?? []).every(key => sourceKeys.has(key)))
-      const tokenCounts = attempts.flatMap(usage => Number.isFinite(usage.totalTokenCount) ? [usage.totalTokenCount] : [])
+      const tokenCounts = attempts.flatMap(usage => Number.isFinite(usage.totalTokens) ? [usage.totalTokens] : [])
       results.push({ i: index + 1, complete, total, relevant, cited, route, model, ms: Math.round(performance.now() - start),
         tokens: tokenCounts.length ? tokenCounts.reduce((total, count) => total + count, 0) : null,
         ...(codes.length && { codes }),

@@ -41,6 +41,7 @@ const definitions = [
   ['journey', 'Kết quả nhận hàng', 'kết quả nhận hàng|nhận đủ|nhận một phần|từ chối nhận'],
   ['journey', 'Thời điểm xác nhận nhận hàng', 'lúc nhận hàng|thời điểm xác nhận nhận hàng'],
   ['journey', 'Ngày vận chuyển', 'ngày vận chuyển'],
+  ['journey', 'Thời điểm xuất hàng', 'thời điểm xuất hàng|giờ xuất hàng|khởi hành khi nào'],
   ['journey', 'Nhiệt độ ghi nhận khi vận chuyển (°C)', 'nhiệt độ vận chuyển|nhiệt độ trong xe'],
   [pack, 'Nhà phân phối', 'tên nhà phân phối|nhà phân phối nào|nhà phân phối là ai'],
   [pack, 'Quy cách', 'quy cách'],
@@ -52,19 +53,32 @@ const definitions = [
 const contextFields = new Set(['Tình trạng dữ liệu', 'Phạm vi đối soát', 'Phạm vi lịch sử'])
 
 function questionParts(question) {
-  // Punctuation between digits belongs to a date or number. Keep conjunctions for shared modifiers.
   const interrogative = /\b(?:gi|nao|bao nhieu|may|o dau|ra sao|khi nao|what|where|how many)\b/
+  function describe(text) {
+    const query = questionQuery(text, {})
+    const words = query.words.replace(/[^a-z0-9]+/g, ' ').trim()
+    const fields = definitions.flatMap(([section, field, aliases]) => {
+      const terms = normalizeQuestion([field.replace(/\([^)]+\)/g, ''), aliases].filter(Boolean).join('|')).split('|')
+      return terms.some(term => ` ${words} `.includes(` ${term.trim()} `)) ? [`${section}:${field}`] : []
+    })
+    return { question: interrogative.test(words), scoped: hasScopeQualifier(text), dated: Boolean(query.period || query.invalid),
+      requested: fields.length || questionTopics(text).length || /\b(?:cho biet|liet ke|so sanh|tom tat|kiem tra|tell|list|compare)\b/.test(words) ||
+        query.operations.sum || query.operations.count }
+  }
+  // Keep compound metrics and shared modifiers together. Split coordinated requests that each have their own target.
   const parts = question.split(/(?<!\d)[,.!?;]+|[,.!?;]+(?!\d)/u).flatMap(part => {
-    const chunks = part.split(/\s+(?:và|va|còn|and|whereas)\s+/iu)
-    return chunks.length > 1 && (chunks.every(chunk => interrogative.test(normalizeQuestion(chunk))) ||
-      (chunks.some(hasScopeQualifier) && chunks.every(chunk => {
-        const query = questionQuery(chunk, {})
-        return interrogative.test(query.words) || query.operations.sum || query.operations.count || hasScopeQualifier(chunk)
-      }))) ? chunks : [part]
+    const chunks = part.split(/\s+(?:và|va|còn|and|whereas|đồng thời|cũng như)\s+/iu)
+    if (chunks.length === 1) return chunks
+    const intents = chunks.map(describe)
+    if (!intents.every(intent => intent.question || intent.requested)) return [part]
+    const independent = intents.every(intent => intent.question) || intents.some(intent => intent.scoped) ||
+      intents.every(intent => intent.dated)
+    return independent ? chunks : [part]
   }).map(part => part.trim()).filter(Boolean)
   return parts.reduceRight((result, part) => {
-    const { period, words } = questionQuery(part, {})
-    if (result.length && period && /^(?:tu|trong|vao|ngay|thang|nam)\b/.test(words) && !interrogative.test(words)) {
+    const { period, invalid, words } = questionQuery(part, {})
+    if (result.length && (period || invalid) && /^(?:tu|trong|vao|ngay|thang|nam)\b/.test(words) && !describe(part).requested &&
+      !interrogative.test(words)) {
       result[0] = `${part}, ${result[0]}`
     } else result.unshift(part)
     return result

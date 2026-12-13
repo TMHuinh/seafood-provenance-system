@@ -55,6 +55,17 @@ function time(value) {
   return value && Number.isFinite(Date.parse(value)) ? localTime.format(new Date(value)) : null
 }
 
+function movementDates(trip) {
+  const departure = trip.events.find(event => event.type === 'IN_TRANSIT') ??
+    trip.events.find(event => event.trackingStatus === 'PICKED_UP')
+  const terminal = trip.events.findLast(event => ['DELIVERED', 'REJECTED'].includes(event.type))
+  const receipt = terminal?.type === trip.status && terminal?.integrity?.verificationStatus !== 'MISMATCH' ? terminal : null
+  const statusEvent = trip.events.findLast(event => event.type === (trip.status === 'PLANNING' ? 'REQUESTED' : trip.status))
+  return { sentAt: departure?.integrity?.verificationStatus === 'MISMATCH' ? null : departure?.date,
+    receivedAt: receipt?.receiptConfirmedAt ?? receipt?.date,
+    statusAt: statusEvent?.integrity?.verificationStatus === 'MISMATCH' ? null : statusEvent?.date, receipt }
+}
+
 function asksRevisionHistory(question) {
   const words = normalizeQuestion(question).replace(/[^a-z0-9]+/g, ' ')
   return /\b(?:dinh chinh|hieu chinh|chinh ly|chinh sua|sua (?:nhat ky|ho so)|(?:bi|da tung) sua|thay the|ghi de|lich su (?:phien ban|cap nhat)|bao nhieu phien ban|phien ban nao dang cong bo|phien ban (?:goc|cu|truoc|dau tien|\d+)|ban (?:goc|cu|truoc|dau tien)|nguyen ven tu dau|cap nhat (?:lan nao|bao gio|chua|khi nao))\b/.test(words) ||
@@ -137,7 +148,8 @@ function questionEvidence(trace, question, evidenceVersions, { history = false, 
     'Cơ sở': trace.farm.name, 'Địa chỉ': trace.farm.address, 'Ao nuôi': trace.pond.name,
     'Mã ao': trace.pond.code,
     ...(trace.batchIntegrity?.verificationStatus !== 'MISMATCH' && {
-      'Mã vụ': trace.batch.code, 'Nguồn giống': trace.batch.seedSource, 'Ngày thả giống': date(trace.batch.stockingDate),
+      'Mã vụ': trace.batch.code, 'Nguồn giống': trace.batch.seedSource,
+      'Ngày thả giống': query.includes(trace.batch.stockingDate) ? date(trace.batch.stockingDate) : null,
     }),
     'Đối soát nguồn gốc': proofLabels[trace.originIntegrity?.verificationStatus],
     'Đối soát vụ nuôi': proofLabels[trace.batchIntegrity?.verificationStatus],
@@ -184,9 +196,11 @@ function questionEvidence(trace, question, evidenceVersions, { history = false, 
       ['dòng nhật ký hiện tại', log.currentIntegrity, 'UNAVAILABLE'],
     ])
     for (const version of history ? log.history?.versions ?? [] : []) {
-      if (!query.includes(version.logDate) && !query.includes(version.confirmedAt)) continue
-      if (version.status === 'ACTIVE' && version.number > 1) corrections.push({ log, journal, version })
-      if (version.status !== 'ACTIVE') check('journal', `${journal} · Phiên bản ${version.number}`, version, time(version.logDate), [
+      const inLog = query.includes(version.logDate), inConfirmation = query.includes(version.confirmedAt)
+      if (!inLog && !inConfirmation) continue
+      if (version.number > 1 && inConfirmation && (query.period || version.status === 'ACTIVE') &&
+        !corrections.some(entry => entry.log === log)) corrections.push({ log, journal, version })
+      if (inLog && version.status !== 'ACTIVE') check('journal', `${journal} · Phiên bản ${version.number}`, version, time(version.logDate), [
         ['snapshot nhật ký lịch sử', version.integrity, version.verificationStatus ?? 'UNAVAILABLE'],
       ])
       if (requested.length && !requested.includes(version.number)) continue
@@ -195,22 +209,22 @@ function questionEvidence(trace, question, evidenceVersions, { history = false, 
       add('journal', `${journal} · Phiên bản ${version.number}`, {
         'Phiên bản': version.number,
         'Trạng thái phiên bản': version.status === 'ACTIVE' ? 'Đang công bố' : 'Đã được thay thế qua đính chính',
-        'Ngày nhật ký của phiên bản': date(version.logDate),
+        'Ngày nhật ký của phiên bản': inLog ? date(version.logDate) : null,
         [version.number === 1 ? 'Thời điểm xác nhận' : 'Thời điểm xác nhận đính chính']:
-          time(version.confirmedAt),
+          inConfirmation ? time(version.confirmedAt) : null,
         'Đối soát phiên bản': proofLabels[version.verificationStatus],
         'Ghi Blockchain': recordingLabels[version.blockchainStatus],
         'Phạm vi lịch sử': log.history.complete ? null : 'Hồ sơ công khai chỉ có một phần lịch sử',
-        'Số lần đính chính ghi nhận': version.status === 'ACTIVE' && log.history.complete
+        'Số lần đính chính ghi nhận': !query.period && version.status === 'ACTIVE' && log.history.complete
           ? version.number - 1 : null,
-        'Tóm tắt thay đổi': version.changeVerificationStatus === 'MISMATCH' ? null : version.summary,
-        'Đối soát thay đổi': version.changes.length && version.changeVerificationStatus !== 'MATCH'
+        'Tóm tắt thay đổi': inConfirmation && version.changeVerificationStatus !== 'MISMATCH' ? version.summary : null,
+        'Đối soát thay đổi': inConfirmation && version.changes.length && version.changeVerificationStatus !== 'MATCH'
           ? proofLabels[version.changeVerificationStatus] : null,
-        ...Object.fromEntries(Object.entries(version.measurements).map(([key, value]) => [logFields[key], value])),
-        ...Object.fromEntries((version.changeVerificationStatus === 'MISMATCH' ? [] : version.changes).map(change => [
+        ...(inLog && Object.fromEntries(Object.entries(version.measurements).map(([key, value]) => [logFields[key], value]))),
+        ...Object.fromEntries((!inConfirmation || version.changeVerificationStatus === 'MISMATCH' ? [] : version.changes).map(change => [
           `Trước và sau · ${logFields[change.field]}`, `${numeric(change.before)} → ${numeric(change.after)}`,
         ])),
-        ...Object.fromEntries((query.operations.difference && version.changeVerificationStatus !== 'MISMATCH'
+        ...Object.fromEntries((inConfirmation && query.operations.difference && version.changeVerificationStatus !== 'MISMATCH'
           ? version.changes : []).flatMap(({ field, before, after }) => Number.isFinite(before) && Number.isFinite(after)
           ? [[`Chênh lệch sau trừ trước · ${logFields[field]}`, quantityFormat.format(after - before)]] : [])),
       }, version, { journal: log, version: version.number, journalLabel: journal,
@@ -218,12 +232,11 @@ function questionEvidence(trace, question, evidenceVersions, { history = false, 
     }
   }
   const { named, lotWide, tripRows } = scope
-  const trips = tripRows.filter(trip => query.includes(trip.date))
-  const receipts = tripRows.filter(trip => trip.status === 'DELIVERED' || trip.status === 'REJECTED').filter(trip => {
-    const dated = trip.events.findLast(event => event.receiptConfirmedAt &&
-      event.integrity?.verificationStatus === 'MATCH')
-    return query.includes(dated?.receiptConfirmedAt ?? trip.date)
-  })
+  const dates = new Map(tripRows.map(trip => [trip, movementDates(trip)]))
+  const trips = new Set(tripRows.filter(trip => query.includes(trip.date)))
+  const dispatches = new Set(tripRows.filter(trip => query.includes(dates.get(trip).sentAt)))
+  const receipts = new Set(tripRows.filter(trip => ['DELIVERED', 'REJECTED'].includes(trip.status) &&
+    query.includes(dates.get(trip).receivedAt)))
   query.tripScope = named ? tripRows.map(row => row.code).join(', ').slice(0, 200) : ''
   const events = []
   for (const [index, trip] of tripRows.entries()) {
@@ -231,49 +244,65 @@ function questionEvidence(trace, question, evidenceVersions, { history = false, 
     const terminal = ['DELIVERED', 'REJECTED'].includes(trip.status)
     const confirmationMatches = trip.receiptConfirmationIntegrity?.verificationStatus === 'MATCH'
     const receiptMatches = trip.receiptIntegrity?.verificationStatus === 'MATCH'
-    if (terminal && !receiptMatches && numeric(trip.receivedQuantity) !== null) withhold('journey', 'Khối lượng nhận')
-    if (terminal && !receiptMatches && trip.receiptOutcome) withhold('journey', 'Kết quả nhận hàng')
-    if (query.includes(trip.date) || receipts.includes(trip)) add('journey', label, {
-      'Ngày vận chuyển': date(trip.date), 'Trạng thái': terminal && !confirmationMatches ? null : transportLabels[trip.status],
-      'Ngày ghi trong hồ sơ': trip.currentIntegrity?.verificationStatus === 'MISMATCH' ? date(trip.date) : null,
-      'Khối lượng gửi': kg(trip.quantity), 'Đơn vị nhận': trip.recipientName,
-      'Kết quả nhận hàng': receiptMatches ? receiptLabels[trip.receiptOutcome] : null,
-      'Khối lượng nhận': receiptMatches ? kg(trip.receivedQuantity) : null,
-      'Đối soát chuỗi vận chuyển': proofLabels[trip.chainIntegrity?.verificationStatus],
-      'Đối soát dữ liệu chuyến hiện tại': proofLabels[trip.currentIntegrity?.verificationStatus],
-      'Đối soát thực nhận': terminal ? proofLabels[trip.receiptIntegrity?.verificationStatus ?? 'UNAVAILABLE'] : null,
-      'Đối soát xác nhận nhận hàng': trip.receiptConfirmationIntegrity?.scope.kind === 'RECEIPT_CONFIRMATION'
+    const { sentAt, receivedAt, statusAt, receipt } = dates.get(trip)
+    const inTrip = trips.has(trip), inDispatch = dispatches.has(trip), inReceipt = receipts.has(trip)
+    const inStatus = terminal ? inReceipt && confirmationMatches : trip.status === 'IN_TRANSIT' ? inDispatch : query.includes(statusAt)
+    if (terminal && (inReceipt || !receivedAt) && (!receiptMatches || !inReceipt)) {
+      if (numeric(trip.receivedQuantity) !== null) withhold('journey', 'Khối lượng nhận')
+      if (trip.receiptOutcome) withhold('journey', 'Kết quả nhận hàng')
+    }
+    if (query.period && !sentAt && ['IN_TRANSIT', 'DELIVERED', 'REJECTED'].includes(trip.status) &&
+      numeric(trip.quantity) !== null) withhold('journey', 'Khối lượng gửi')
+    if (inTrip || inDispatch || inReceipt || inStatus) add('journey', label, {
+      'Ngày vận chuyển': inTrip ? date(trip.date) : null,
+      'Thời điểm xuất hàng': inDispatch ? time(sentAt) : null,
+      'Trạng thái': inStatus ? transportLabels[trip.status] : null,
+      'Ngày ghi trong hồ sơ': inTrip && trip.currentIntegrity?.verificationStatus === 'MISMATCH' ? date(trip.date) : null,
+      'Khối lượng gửi': inDispatch && (!query.period || ['IN_TRANSIT', 'DELIVERED', 'REJECTED'].includes(trip.status)) ? kg(trip.quantity) : null,
+      'Đơn vị nhận': !query.period || (inReceipt && confirmationMatches) ? trip.recipientName : null,
+      'Đơn vị nhận dự kiến': query.period && (inTrip || inDispatch) && !inReceipt ? trip.recipientName : null,
+      'Kết quả nhận hàng': inReceipt && receiptMatches ? receiptLabels[trip.receiptOutcome] : null,
+      'Khối lượng nhận': inReceipt && receiptMatches ? kg(trip.receivedQuantity) : null,
+      'Đối soát chuỗi vận chuyển': inTrip ? proofLabels[trip.chainIntegrity?.verificationStatus] : null,
+      'Đối soát dữ liệu chuyến hiện tại': inTrip ? proofLabels[trip.currentIntegrity?.verificationStatus] : null,
+      'Đối soát thực nhận': inReceipt ? proofLabels[trip.receiptIntegrity?.verificationStatus ?? 'UNAVAILABLE'] : null,
+      'Đối soát xác nhận nhận hàng': inReceipt && trip.receiptConfirmationIntegrity?.scope.kind === 'RECEIPT_CONFIRMATION'
         ? proofLabels[trip.receiptConfirmationIntegrity.verificationStatus] : null,
     }, trip, { trip, tripLabel: label,
       checks: [trip.currentIntegrity, trip.chainIntegrity, trip.receiptIntegrity, trip.receiptConfirmationIntegrity],
       verification: trip.currentIntegrity?.verificationStatus })
-    if (query.includes(trip.date)) check('journey', label, trip, date(trip.date), [
+    if (inTrip) check('journey', label, trip, date(trip.date), [
       ['dữ liệu chuyến hiện tại', trip.currentIntegrity, 'UNAVAILABLE'],
       ['toàn chuỗi vận chuyển', trip.chainIntegrity, 'UNAVAILABLE'],
-      ['thực nhận', trip.receiptIntegrity, terminal && 'UNAVAILABLE'],
+    ])
+    if (inReceipt) check('journey', label, trip, time(receivedAt), [
+      ['thực nhận', trip.receiptIntegrity, 'UNAVAILABLE'],
       ['xác nhận nhận hàng', trip.receiptConfirmationIntegrity?.scope.kind === 'RECEIPT_CONFIRMATION'
         ? trip.receiptConfirmationIntegrity : null],
     ])
     const timeline = []
     for (const [eventIndex, event] of [...trip.events.entries()].reverse()) {
-      if (!query.includes(event.date) && !query.includes(event.receiptConfirmedAt)) continue
-      if (query.includes(event.date)) events.push(event)
-      const when = time(event.date)
+      const inEvent = query.includes(event.date)
+      const inConfirmation = event === receipt && inReceipt &&
+        event.receiptConfirmedAt && query.includes(event.receiptConfirmedAt)
+      if (!inEvent && !inConfirmation) continue
+      if (inEvent) events.push(event)
+      const when = time(inEvent ? event.date : event.receiptConfirmedAt)
       const eventLabel = `${label} · Mốc ${eventIndex + 1}${when ? ` · ${when}` : ''}`
       const mismatched = event.integrity?.verificationStatus === 'MISMATCH'
-      if (query.includes(event.date)) timeline.push({ event, when, mismatched, eventIndex })
+      if (inEvent) timeline.push({ event, when, mismatched, eventIndex })
       add('journey', eventLabel, {
-        'Mốc vận chuyển': transportLabels[event.type] ?? event.type,
-        'Trạng thái hành trình': transportLabels[event.trackingStatus] ?? event.trackingStatus,
-        'Thời điểm mốc ghi trong hồ sơ': when,
-        'Nhiệt độ ghi nhận khi vận chuyển (°C)': numeric(event.temperature),
-        'Ảnh giao hàng': event.imageUrl ? 'Có ảnh trong hồ sơ QR' : null,
-        'Ghi Blockchain': recordingLabels[event.blockchainStatus],
-        'Đối soát mốc vận chuyển': proofLabels[event.integrity?.verificationStatus ?? 'UNAVAILABLE'],
-        'Thời điểm xác nhận nhận hàng': confirmationMatches && !mismatched && event.integrity?.verificationStatus === 'MATCH'
+        'Mốc vận chuyển': inEvent ? transportLabels[event.type] ?? event.type : null,
+        'Trạng thái hành trình': inEvent ? transportLabels[event.trackingStatus] ?? event.trackingStatus : null,
+        'Thời điểm mốc ghi trong hồ sơ': inEvent ? when : null,
+        'Nhiệt độ ghi nhận khi vận chuyển (°C)': inEvent ? numeric(event.temperature) : null,
+        'Ảnh giao hàng': inEvent && event.imageUrl ? 'Có ảnh trong hồ sơ QR' : null,
+        'Ghi Blockchain': inEvent ? recordingLabels[event.blockchainStatus] : null,
+        'Đối soát mốc vận chuyển': inEvent ? proofLabels[event.integrity?.verificationStatus ?? 'UNAVAILABLE'] : null,
+        'Thời điểm xác nhận nhận hàng': inConfirmation && confirmationMatches && !mismatched && event.integrity?.verificationStatus === 'MATCH'
           ? time(event.receiptConfirmedAt) : null,
       }, event, { trip, tripLabel: label, when, verification: event.integrity?.verificationStatus ?? 'UNAVAILABLE' })
-      if (query.includes(event.date)) check('journey', eventLabel, event, when, [
+      if (inEvent) check('journey', eventLabel, event, when, [
         ['mốc vận chuyển', event.integrity, 'UNAVAILABLE'],
       ])
     }
@@ -301,31 +330,36 @@ function questionEvidence(trace, question, evidenceVersions, { history = false, 
     {}, { summary: true, summaryKeys, summaryIntegrity })
   })
   const tripCodes = new Set(tripRows.map(trip => trip.code))
-  const packaging = trace.packaging.filter(item => !lotWide && (!named || tripCodes.has(item.transportCode)) &&
-    (query.includes(item.packagedDate) || query.includes(item.inspectionDate)))
+  const packaging = trace.packaging.filter(item => !lotWide && (!named || tripCodes.has(item.transportCode)))
+  const packed = packaging.filter(item => query.includes(item.packagedDate))
+  const inspected = packaging.filter(item => query.includes(item.inspectionDate))
   for (const [index, item] of packaging.entries()) {
+    const inPack = packed.includes(item), inInspection = inspected.includes(item)
+    if (!inPack && !inInspection) continue
     const label = item.transportCode && packageState(item) !== 'MISMATCH'
       ? `Đóng gói · ${item.transportCode}` : `Đóng gói ${index + 1}`
     add('packaging-title', label, {
-      'Nhà phân phối': item.distributorName, 'Ngày đóng gói': date(item.packagedDate),
-      'Khối lượng đóng gói': kg(item.quantity), 'Quy cách': item.specification,
-      'Ngày kiểm định': date(item.inspectionDate), 'Đơn vị kiểm định': item.inspectionUnit,
-      'Kết quả kiểm định ghi trong hồ sơ': item.inspectionResult,
+      'Nhà phân phối': inPack ? item.distributorName : null, 'Ngày đóng gói': inPack ? date(item.packagedDate) : null,
+      'Khối lượng đóng gói': inPack ? kg(item.quantity) : null, 'Quy cách': inPack ? item.specification : null,
+      'Ngày kiểm định': inInspection ? date(item.inspectionDate) : null, 'Đơn vị kiểm định': inInspection ? item.inspectionUnit : null,
+      'Kết quả kiểm định ghi trong hồ sơ': inInspection ? item.inspectionResult : null,
       'Ghi Blockchain': recordingLabels[item.blockchainStatus],
-      'Ngày ghi trong hồ sơ': packageState(item) === 'MISMATCH' ? date(item.packagedDate) : null,
+      'Ngày ghi trong hồ sơ': packageState(item) === 'MISMATCH' ? date(inPack ? item.packagedDate : item.inspectionDate) : null,
       'Đối soát đóng gói': proofLabels[item.verificationStatus],
       'Đối soát với phiếu thực nhận': proofLabels[item.receiptIntegrity?.verificationStatus],
     }, item, { verification: packageState(item), checks: [item.receiptIntegrity] })
-    check('packaging-title', label, item, date(item.packagedDate), [
+    check('packaging-title', label, item, date(inPack ? item.packagedDate : item.inspectionDate), [
       ['snapshot đóng gói và kiểm định', item.integrity, item.verificationStatus ?? 'UNAVAILABLE'],
       ['liên kết với thực nhận', item.receiptIntegrity, 'UNAVAILABLE'],
     ])
   }
 
-  addQueryTotals(trace, query, { logs, trips, receipts, events, packaging }, aggregate, catalog)
+  addQueryTotals(trace, query, { logs, trips: [...trips], dispatches: [...dispatches], receipts: [...receipts],
+    events, packaging: packed, inspections: inspected }, aggregate, catalog)
   if (history && !requested.length && (asksRevisionHistory(question) || query.whole)) {
-    const labels = corrections.slice(0, 8).map(({ journal, version }) =>
-      `${journal} (đang công bố phiên bản ${version.number})`)
+    const labels = corrections.slice(0, 8).map(({ journal, version }) => query.period
+      ? `${journal} (xác nhận đính chính phiên bản ${version.number} lúc ${time(version.confirmedAt)})`
+      : `${journal} (đang công bố phiên bản ${version.number})`)
     const incomplete = trace.logs.some(log => !log.history?.complete)
     aggregate('journal', 'Nhật ký đã đính chính', {
       'Số nhật ký có phiên bản đính chính công khai': corrections.length,

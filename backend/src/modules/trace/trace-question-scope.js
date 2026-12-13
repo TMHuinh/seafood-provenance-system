@@ -3,6 +3,7 @@ const { normalize, questionQuery } = require('./trace-question-query')
 const FOREIGN_QR = '[QR ngoài phạm vi]'
 const OUT_OF_SCOPE = -1
 const LOT_TRANSPORT_SCOPE = -2
+const otherEntity = /\b(?:qr|chuyen(?: hang)?|nha phan phoi|don vi nhan|lo(?: hang)?) khac\b/
 
 function tripCodes(text, prefixes = new Set()) {
   // The verb chuyển and the noun chuyến normalize to the same spelling.
@@ -51,7 +52,7 @@ function resolveScope(text, trace, qrScope) {
     return codes.length && names.length ? named && matchedRecipient : named || matchedRecipient
   })
   const outOfScope = text.includes(FOREIGN_QR) ||
-    /\b(?:qr|chuyen(?: hang)?|nha phan phoi|don vi nhan|lo(?: hang)?) khac\b/.test(words) ||
+    otherEntity.test(words) ||
     codes.some(code => !matching.some(trip => normalize(trip.code) === code)) ||
     names.some(name => !matching.some(trip => matchesName(trip, name)))
   const lotWide = qrScope === 'SHIPMENT' && lotTransportScope(query)
@@ -67,7 +68,7 @@ function transportSlot(slot) {
 }
 
 function hasScopeQualifier(text) {
-  return text.includes(FOREIGN_QR) || tripCodes(text).length > 0 || recipients(text).length > 0 ||
+  return text.includes(FOREIGN_QR) || otherEntity.test(normalize(text)) || tripCodes(text).length > 0 || recipients(text).length > 0 ||
     lotTransportScope(questionQuery(text, {}))
 }
 

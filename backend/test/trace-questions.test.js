@@ -275,6 +275,30 @@ test('an out-of-scope planner decision cannot fall back to a receipt from this Q
   assert.deepEqual(result.references, [])
 })
 
+test('keeps declarative requests linked to foreign intents without reading the foreign QR', async () => {
+  const context = fixture({ provider(input) {
+    return JSON.stringify({
+      parts: input.clauses.map((clause, i) => planFields(input,
+        [clause.includes('mã lô') ? 'Mã lô' : 'Khối lượng nhận'], i).parts[0]),
+      references: [],
+    })
+  } })
+  for (const question of [
+    `Cho biết mã lô hiện tại và QR ${otherCode} thực nhận bao nhiêu?`,
+    `QR ${otherCode} thực nhận bao nhiêu và cho biết mã lô hiện tại?`,
+    `Cho biết mã lô hiện tại còn chuyến trip-b thực nhận bao nhiêu?`,
+    'Cho biết mã lô hiện tại và đơn vị nhận khác thực nhận bao nhiêu?',
+    'Chuyến hàng khác thực nhận bao nhiêu và cho biết mã lô hiện tại?',
+  ]) {
+    const result = await context.ask(code, { question })
+    assert.equal(result.outcome, 'PARTIAL_EVIDENCE', result.answer)
+    assert.match(result.answer, /LOT-A.*ngoài phạm vi/)
+    assert.deepEqual(result.references.map(item => item.section), ['lot-title'])
+  }
+  assert.ok(context.reads.every(value => value === code))
+  assert.ok(context.inputs.every(input => !JSON.stringify(input).includes(otherCode)))
+})
+
 test('current Blockchain MATCH only supports integrity questions and cannot answer correction history', async () => {
   const context = fixture({ matched: true, provider(input) {
     const log = input.evidence.find(row => row.facts.some(fact => fact.startsWith('Đối soát nhật ký hiện hành:')))

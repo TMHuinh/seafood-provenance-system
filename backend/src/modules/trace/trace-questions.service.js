@@ -210,16 +210,18 @@ function createTraceQuestionsService(traceService, ai) {
       const required = calculatedSlots(slots, dataset, chosen, query).filter(id => !lotWide || !transportSlot(slots[id - 1]))
       const ids = [...new Set([...required, ...chosen])]
       const bounded = query.whole ? ids.slice(0, Math.max(required.length, MAX_REFERENCES - plan.length + 1)) : ids
-      return bounded.map(id => ({ id, i, dataset }))
+      return bounded.map((id, index) => ({ id, i, dataset, priority: index === 0 ? 0 : required.includes(id) ? 1 : 2 }))
     })
     const unique = new Map()
     for (let index = 0; index < Math.max(...perPart.map(part => part.length)); index++) {
       for (const part of perPart) {
         const intent = part[index]
-        if (intent) unique.set(`${intent.dataset.prefix}:${intent.id}`, intent)
+        if (!intent) continue
+        const key = `${intent.dataset.prefix}:${intent.id}`
+        if (!unique.has(key) || unique.get(key).priority > intent.priority) unique.set(key, intent)
       }
     }
-    const queries = [...unique.values()].map(({ id, dataset, i }) => {
+    const queries = [...unique.values()].sort((a, b) => a.priority - b.priority).map(({ id, dataset, i }) => {
       const slot = slots[id - 1]
       return { slot, i, facts: dataset.query.invalid ? [] : slotFacts(dataset, slot, selection.references) }
     })

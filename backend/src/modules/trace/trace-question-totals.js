@@ -100,7 +100,7 @@ const metrics = {
   dissolvedOxygen: ['oxy hòa tan', 'mg/L', /oxy|oxygen/],
 }
 
-function addQueryTotals(trace, query, { logs, trips, receipts, events, packaging }, add, catalog = false) {
+function addQueryTotals(trace, query, { logs, trips, dispatches, receipts, events, packaging, inspections }, add, catalog = false) {
   const { words, operations, period, whole, tripScope } = query
   const window = period ? ` trong khoảng ${period}` : ''
   function summary(section, label, fields, rows, classification, missing = 0) {
@@ -165,7 +165,7 @@ function addQueryTotals(trace, query, { logs, trips, receipts, events, packaging
     }
   }
 
-  const sent = trips.filter(row => ['IN_TRANSIT', 'DELIVERED', 'REJECTED'].includes(row.status))
+  const sent = new Set(dispatches.filter(row => ['IN_TRANSIT', 'DELIVERED', 'REJECTED'].includes(row.status)))
   const receiptCheck = row => state(row.currentIntegrity?.verificationStatus, row.receiptIntegrity?.verificationStatus)
   const received = receipts.filter(row => row.receiptConfirmed && receiptCheck(row) !== 'MISMATCH' &&
     row.receiptIntegrity?.verificationStatus === 'MATCH')
@@ -176,12 +176,13 @@ function addQueryTotals(trace, query, { logs, trips, receipts, events, packaging
     }
   }
   if (catalog || (calculate && /khoi luong|\bkg\b|weight|bao nhieu/.test(words))) {
-    if (catalog || /\bgui\b|sent/.test(words)) weights('journey', 'Thống kê khối lượng gửi', sent, tripCheck, 'khối lượng gửi', row => row.quantity)
+    if (catalog || /\bgui\b|sent/.test(words)) weights('journey', 'Thống kê khối lượng gửi', [...sent], tripCheck, 'khối lượng gửi', row => row.quantity)
     if (catalog || /\bnhan\b|received/.test(words)) weights('journey', 'Thống kê khối lượng nhận', delivered, receiptCheck, 'khối lượng nhận',
       row => received.includes(row) ? row.receivedQuantity : null)
   }
   if ((catalog && delivered.length) || ((operations.difference || operations.ratio) && /khoi luong|\bkg\b|\bgui\b|thuc nhan|weight/.test(words))) {
-    const paired = new Set(received.filter(row => numeric(row.quantity) !== null && numeric(row.receivedQuantity) !== null))
+    const paired = new Set(received.filter(row => (!period || sent.has(row)) &&
+      numeric(row.quantity) !== null && numeric(row.receivedQuantity) !== null))
     function compare(label, rows) {
       const pairs = rows.filter(row => paired.has(row))
       const sentKg = pairs.reduce((sum, row) => sum + numeric(row.quantity), 0)
@@ -237,26 +238,28 @@ function addQueryTotals(trace, query, { logs, trips, receipts, events, packaging
     const end = day(trace.harvestDate)
     const check = state(trace.originIntegrity?.verificationStatus, trace.batchIntegrity?.verificationStatus,
       trace.harvestIntegrity?.verificationStatus)
-    if (check !== 'MISMATCH' && start !== null && end !== null && end >= start) {
+    if (check !== 'MISMATCH' && query.includes(trace.harvestDate) && start !== null && end !== null && end >= start) {
       summary('origin', 'Thời gian nuôi', { 'Thời gian nuôi (từ thả giống đến thu hoạch)': `${end - start} ngày` }, [trace], () => check)
     }
     const harvestStatus = state(trace.harvestIntegrity?.verificationStatus, trace.harvestCurrentIntegrity?.verificationStatus)
-    for (const item of packaging) {
+    for (const item of new Set([...packaging, ...inspections])) {
       if (packageState(item) === 'MISMATCH') continue
       const packed = day(item.packagedDate)
       const inspected = day(item.inspectionDate)
       const fields = {}
-      if ((catalog || /thu hoach/.test(words)) && end !== null && packed !== null && packed >= end && harvestStatus !== 'MISMATCH') {
+      if (packaging.includes(item) && (catalog || /thu hoach/.test(words)) &&
+        end !== null && packed !== null && packed >= end && harvestStatus !== 'MISMATCH') {
         fields['Thời gian từ thu hoạch đến đóng gói'] = `${packed - end} ngày`
       }
-      if ((catalog || /kiem dinh|kiem nghiem|inspection/.test(words)) && packed !== null && inspected !== null && inspected >= packed) {
+      if (inspections.includes(item) && (catalog || /kiem dinh|kiem nghiem|inspection/.test(words)) &&
+        packed !== null && inspected !== null && inspected >= packed) {
         fields['Thời gian từ đóng gói đến kiểm định'] = `${inspected - packed} ngày`
       }
       summary('packaging-title', `Thời gian đóng gói và kiểm định · ${item.transportCode ?? 'hồ sơ'}`,
         fields, [item, ...(fields['Thời gian từ thu hoạch đến đóng gói'] ? [trace] : [])],
         row => row === trace ? harvestStatus : packageState(row))
     }
-    for (const trip of trips) {
+    for (const trip of receipts) {
       const timeline = trip.events.filter(event => eventCheck(event) === 'MATCH')
       const pickup = timeline.find(event => event.trackingStatus === 'PICKED_UP' || event.type === 'PICKED_UP')
       const receipt = timeline.findLast(event => event.receiptConfirmedAt)

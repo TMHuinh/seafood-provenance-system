@@ -32,6 +32,7 @@ app.use(express.json({ limit: '1mb' }))
 
 app.use('/api/health', healthRoutes)
 app.use('/api/auth', authRoutes)
+app.use('/api/admin', require('./modules/admin/admin.routes').createAdminRouter())
 app.use('/api/organizations', createOrganizationRouter(requireAuth))
 app.use('/api/batches', batchesRoutes)
 app.use('/api/farms', farmsRoutes)

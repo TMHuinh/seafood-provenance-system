@@ -1,5 +1,5 @@
 import { watch } from 'vue'
-import { createRouter, createWebHistory } from 'vue-router'
+import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 
 import HomePage from '../pages/home/HomePage.vue'
 import { useAuthStore } from '../stores/auth.store'
@@ -10,6 +10,17 @@ import {
   STAFF_ACTIVATION_PATH,
   STAFF_ACTIVATION_ROUTE,
 } from '../pages/organizations/staff-activation'
+
+const adminRoutes: RouteRecordRaw[] = [
+  { path: '/admin', name: 'admin-overview', component: () => import('../pages/admin/AdminOverview.vue') },
+  { path: '/admin/users', name: 'admin-users', component: () => import('../pages/admin/UsersPage.vue') },
+  { path: '/admin/units/:id?', name: 'admin-units', component: () => import('../pages/admin/AdminUnits.vue') },
+  { path: '/admin/farming/:level(farms|ponds|batches)?/:id?', name: 'admin-farming', component: () => import('../pages/admin/AdminFarming.vue') },
+  { path: '/admin/lots', name: 'admin-lots', component: () => import('../pages/admin/AdminLots.vue') },
+  { path: '/admin/trace/:id?', name: 'admin-trace', component: () => import('../pages/admin/AdminTrace.vue') },
+  { path: '/admin/blockchain', name: 'admin-blockchain', component: () => import('../pages/admin/AdminBlockchain.vue') },
+  { path: '/admin/reports', name: 'admin-reports', component: () => import('../pages/admin/AdminReports.vue') },
+]
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -39,7 +50,7 @@ const router = createRouter({
       }
       return savedPosition ?? ((distributorMobile ? to.path === from.path : to.fullPath === from.fullPath) ? false : { top: 0, left: 0 })
     }
-    if (role !== 'FARMER') return false
+    if (role !== 'FARMER' && role !== 'ADMIN') return false
     return savedPosition ?? (to.path === from.path ? false : { top: 0, left: 0 })
   },
   routes: [
@@ -91,12 +102,7 @@ const router = createRouter({
       name: 'reset-password',
       component: () => import('../pages/auth/ResetPasswordPage.vue'),
     },
-    {
-      path: '/admin/users',
-      name: 'admin-users',
-      component: () => import('../pages/admin/UsersPage.vue'),
-      meta: { requiresAuth: true, role: 'ADMIN' },
-    },
+    ...adminRoutes.map(record => ({ ...record, meta: { requiresAuth: true, role: 'ADMIN' } })),
     {
       path: '/register',
       name: 'register',
@@ -296,6 +302,12 @@ router.beforeEach(async (to) => {
   if (to.name === 'home' && authStore.isAuthenticated) {
     if (!authStore.user) await authStore.fetchMe()
     if (authStore.user?.role === 'DISTRIBUTOR') return { name: 'distributor-overview', replace: true }
+    if (authStore.user?.role === 'ADMIN') return { name: 'admin-overview', replace: true }
+  }
+  if (authStore.user?.role === 'ADMIN') {
+    if (to.name === 'lots') return { name: 'admin-lots', query: to.query, replace: true }
+    if (to.name === 'production') return { name: 'admin-reports', query: to.query, replace: true }
+    if (to.name === 'lot-report') return { name: 'admin-trace', params: { id: to.params.lotId }, replace: true }
   }
   if (to.name === 'receipts' && typeof to.query.trip === 'string' && to.query.trip) {
     const { trip, ...query } = to.query

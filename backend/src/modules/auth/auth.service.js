@@ -181,7 +181,7 @@ async function listUsers() {
   return authRepository.listProfiles()
 }
 
-async function updateUser(userId, input = {}, actorId) {
+async function updateUser(userId, input = {}, actorId, auditReason) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) input = {}
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(userId))) {
     throw createHttpError('Mã người dùng không hợp lệ')
@@ -220,7 +220,7 @@ async function updateUser(userId, input = {}, actorId) {
   }
 
   try {
-    return await authRepository.updateProfile(userId, changes, actorId)
+    return await authRepository.updateProfile(userId, changes, actorId, auditReason)
   } catch (error) {
     if (error.code === 'PT409') throw createHttpError('Đơn vị phải có chủ sở hữu đang hoạt động', 409)
     throw error

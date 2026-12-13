@@ -71,9 +71,11 @@ function sidebarPreference(key: string) {
 const sidebarCollapsed = sidebarPreference('seafood_sidebar_collapsed')
 const farmingSidebarCollapsed = sidebarPreference('seafood_farming_sidebar_collapsed')
 const distributorSidebarCollapsed = sidebarPreference('seafood_distributor_sidebar_collapsed')
+const adminSidebarCollapsed = sidebarPreference('seafood_admin_sidebar_collapsed')
 const transportWorkspace = computed(() => authStore.user?.role === 'TRANSPORTER' && ['home', 'transports'].includes(String(route.name)))
 const workspace = computed(() => authStore.isAuthenticated && !publicTrace.value && !activating.value && !['login', 'register'].includes(String(route.name)))
 const distributorWorkspace = computed(() => workspace.value && authStore.user?.role === 'DISTRIBUTOR')
+const adminWorkspace = computed(() => workspace.value && authStore.user?.role === 'ADMIN')
 const nativeAndroid = Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android'
 const farmingWorkspace = computed(() => workspace.value && isFarmer.value)
 const mobileWidth = window.matchMedia('(width < 1024px)')
@@ -119,7 +121,7 @@ watch(mobileWorkspace, (enabled, _, onCleanup) => {
   })
 }, { immediate: true })
 const activeSidebar = computed(() => distributorWorkspace.value ? distributorSidebarCollapsed
-  : farmingWorkspace.value ? farmingSidebarCollapsed : sidebarCollapsed)
+  : farmingWorkspace.value ? farmingSidebarCollapsed : adminWorkspace.value ? adminSidebarCollapsed : sidebarCollapsed)
 const collapsed = computed(() => activeSidebar.value.value)
 function toggleSidebar() {
   const preference = activeSidebar.value
@@ -205,6 +207,7 @@ onBeforeUnmount(() => {
     'distributor-workspace': distributorWorkspace,
     'distributor-mobile': distributorMobile,
     'distributor-keyboard-open': distributorMobile && keyboardOpen,
+    'admin-workspace': adminWorkspace,
   }" :style="{
     '--sidebar-width': collapsed ? 'var(--app-sidebar-collapsed-width)' : 'var(--app-sidebar-width)',
     '--transporter-viewport-height': mobileWorkspace ? viewportHeight : undefined,
@@ -277,4 +280,5 @@ onBeforeUnmount(() => {
   min-width: 0;
   background: var(--app-canvas);
 }
+.admin-workspace > .workspace-content { background: var(--app-canvas); }
 </style>

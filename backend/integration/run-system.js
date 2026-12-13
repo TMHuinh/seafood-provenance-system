@@ -241,6 +241,8 @@ async function main() {
   const transporter = await register('TRANSPORTER'),
     distributor = await register('DISTRIBUTOR'),
     wrongDistributor = await register('DISTRIBUTOR')
+  const admin = await register('TRANSPORTER')
+  sql(`UPDATE public.user_profiles SET role='ADMIN', organization_id=NULL WHERE id='${admin.user.id}'`)
   pass('real Auth registration and login for all workflow roles')
   async function currentOrganization(owner) {
     const { memberships } = await api('GET', '/organizations/workspace', owner.token)
@@ -326,6 +328,8 @@ async function main() {
   assert.equal(batchJob.payload.format, 'batch_version_v1')
   assert.equal(batchJob.payload.snapshot.batch_code, batch.batch_code)
   assert.equal((await rows('batches', { id: batch.id })).length, 1)
+  const failedProofs = await api('GET', '/admin/blockchain?status=FAILED', admin.token)
+  assert.ok(failedProofs.items.some(event => event.event_id === batchJob.event_id))
   await (await contract.setWriter(writer.address, true)).wait()
   await retry()
   assert.equal((await rows('blockchain_outbox', { batch_id: batch.id }))[0].status, 'SUCCESS')
@@ -343,6 +347,30 @@ async function main() {
     logDate: '2026-02-01T00:00:00+07:00',
     details: { feedType: 'Thức ăn E2E', feedAmount: 2 },
   }
+  await api('GET', '/admin/overview', null, undefined, 401)
+  for (const session of [farmer, stranger, employee, transporter, distributor]) {
+    await api('GET', '/admin/farming', session.token, undefined, 403)
+    await api('PATCH', `/admin/users/${admin.user.id}/status`, session.token, { status: false, reason: 'Test' }, 403)
+  }
+  const allFarms = await api('GET', '/admin/farming', admin.token)
+  assert.ok(allFarms.items.some(item => item.id === farm.id))
+  assert.ok(allFarms.items.some(item => item.id === foreignFarm.id))
+  assert.ok((await api('GET', `/admin/farming/farms/${farm.id}`, admin.token)).items.some(item => item.id === pond.id))
+  assert.ok((await api('GET', `/admin/farming/ponds/${pond.id}`, admin.token)).items.some(item => item.id === batch.id))
+  assert.equal((await api('GET', `/admin/farming/batches/${batch.id}`, admin.token)).item.id, batch.id)
+  assert.equal((await api('GET', `/admin/units/${org.id}`, admin.token)).item.name, org.name)
+  assert.ok((await api('GET', `/admin/users?unitId=${org.id}`, admin.token)).items.some(row => row.id === employee.user.id))
+  await api('POST', '/farming-logs', admin.token, logInput, 404)
+  await api('POST', batchPath, admin.token, { ...logInput, species: 'CRAB', seedQuantity: 10, stockingDate: '2026-01-01' }, 404)
+  await api('PATCH', `/admin/users/${admin.user.id}/status`, admin.token, { status: false, reason: 'Kiểm thử' }, 400)
+  await api('PATCH', `/admin/users/${farmer.user.id}/status`, admin.token, { status: false, reason: 'Kiểm thử' }, 409)
+  await api('PATCH', `/admin/users/${employee.user.id}/status`, admin.token, { status: false, reason: 'Kiểm thử khóa', role: 'ADMIN' })
+  await api('GET', '/auth/me', employee.token, undefined, 403)
+  await api('PATCH', `/admin/users/${employee.user.id}/status`, admin.token, { status: true, reason: 'Kiểm thử mở khóa' })
+  assert.equal((await api('GET', '/auth/me', employee.token)).user.role, 'FARMER')
+  const accountAudit = await api('GET', `/admin/users/${employee.user.id}/history`, admin.token)
+  assert.deepEqual(accountAudit.items.map(row => [row.status, row.reason]), [[true, 'Kiểm thử mở khóa'], [false, 'Kiểm thử khóa']])
+  pass('admin reads across both farming units; role guards, protected owners and audited account locks')
   await api('POST', '/farming-logs', employee.token, logInput, 404)
   await grantPond(farmer, org, employee, pond.id, ['READ', 'LOG_CREATE'])
   const draft = (await api('POST', '/farming-logs', employee.token, logInput, 201)).log
@@ -626,6 +654,27 @@ async function main() {
   publicationVersion = updatedPublication.qr.publication_version
   assert.equal(updatedPublication.qr.display_status, 'CLOSED')
   assert.equal((await api('GET', `/public/trace/${code}`, null)).status, 'CLOSED')
+  const adminClosed = await api('GET', `/admin/trace?code=${code}`, admin.token)
+  assert.equal(adminClosed.selectedQr.status, 'CLOSED')
+  assert.equal(adminClosed.lotId, finalLot.id)
+  assert.equal(adminClosed.trace.packaging[0].inspectionResult, packagingInput.inspectionResult)
+  assert.equal(adminClosed.trace.transports.find(item => item.code === trip.transport_code).receiptOutcome, 'PARTIAL')
+  assert.equal((await api('GET', `/admin/trace?code=${finalLot.lot_code}`, admin.token)).lotId, finalLot.id)
+  const adminLots = await api('GET', `/admin/lots?organizationId=${org.id}`, admin.token)
+  assert.ok(adminLots.items.some(item => item.id === finalLot.id && item.codes.some(qr => qr.status === 'CLOSED')))
+  assert.equal((await api('GET', `/admin/lots?organizationId=${otherOrg.id}`, admin.token)).count, 0)
+  const datedReport = `?organizationId=${org.id}&from=2026-02-01&to=2026-02-28`
+  const adminReport = await api('GET', '/admin/reports' + datedReport, admin.token)
+  const ownerReport = await api('GET', '/lots/production' + datedReport, farmer.token)
+  assert.deepEqual(adminReport.summary, ownerReport.summary)
+  assert.ok(adminReport.unitActivity.some(item => item.organization_id === org.id && item.harvests > 0))
+  assert.ok((await api('GET', '/admin/overview?from=2026-02-01&to=2026-02-28', admin.token)).metrics.lots > 0)
+  const evidencePath = `/admin/blockchain/${encodeURIComponent(packagingJob.event_id)}/verification`
+  assert.equal((await api('GET', evidencePath, admin.token)).verification.status, 'MATCH')
+  rpcProxy.setOffline(true)
+  assert.equal((await api('GET', evidencePath, admin.token)).verification.status, 'UNAVAILABLE')
+  rpcProxy.setOffline(false)
+  pass('admin lot, report and private QR reads preserve public closure; blockchain match and RPC outage')
   updatedPublication = await publication('EXTEND')
   publicationVersion = updatedPublication.qr.publication_version
   assert.equal(updatedPublication.qr.display_status, 'CLOSED', 'extending a closed QR does not reopen it')
@@ -786,6 +835,42 @@ async function main() {
     })
   }
   watchBrowser(page)
+  const adminContext = await browser.newContext({ viewport: { width: 1280, height: 850 } })
+  try {
+    await adminContext.addInitScript(token => localStorage.setItem('seafood_provenance_token', token), admin.token)
+    const adminPage = await adminContext.newPage()
+    watchBrowser(adminPage)
+    const adminViews = [
+      ['/admin', 'Tổng quan hệ thống'],
+      ['/admin/users', 'Quản lý tài khoản'],
+      ['/admin/units', 'Quản lý đơn vị'],
+      ['/admin/farming', 'Giám sát nuôi trồng'],
+      ['/admin/lots', 'Giám sát lô thủy sản'],
+      [`/admin/trace?code=${code}`, 'Truy xuất nguồn gốc'],
+      ['/admin/blockchain', 'Giám sát Blockchain'],
+      ['/admin/reports?from=2026-02-01&to=2026-02-28', 'Báo cáo & thống kê'],
+    ]
+    for (const [route, title] of adminViews) {
+      await adminPage.goto(webUrl + route)
+      const view = adminPage.locator('.admin-page')
+      await view.getByRole('heading', { name: title, exact: true }).waitFor()
+      await adminPage.waitForFunction(() => {
+        const page = document.querySelector('.admin-page')
+        return page && !page.querySelector('[aria-busy="true"]')
+      })
+      assert.equal(await view.getByRole('alert').count(), 0, title)
+    }
+    const downloaded = adminPage.waitForEvent('download')
+    await adminPage.getByRole('button', { name: 'Xuất CSV' }).click()
+    assert.equal((await downloaded).suggestedFilename(), 'san-luong-2026-02-01-2026-02-28.csv')
+    await adminPage.setViewportSize({ width: 390, height: 844 })
+    await adminPage.goto(webUrl + '/admin/lots')
+    await adminPage.locator('.admin-page .admin-table').waitFor()
+    assert.ok(await adminPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+  } finally {
+    await adminContext.close()
+  }
+  pass('all eight admin browser views, filtered CSV export and mobile lot layout')
   await page.goto(`${webUrl}/login`)
   assert.ok(await page.locator('.auth-brand img').evaluate(image => image.naturalWidth > 0))
   const favicon = new URL(await page.locator('link[rel="icon"]').getAttribute('href'), page.url())

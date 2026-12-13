@@ -41,7 +41,7 @@ async function listProfiles() {
   return data
 }
 
-function updateProfile(userId, changes, actorId) {
+function updateProfile(userId, changes, actorId, auditReason) {
   return withTransaction(async tx => {
     await lockProfiles(tx, [actorId, userId])
     const actor = await one(tx, "SELECT id FROM public.user_profiles WHERE id=$1 AND role='ADMIN' AND status", [actorId])
@@ -68,7 +68,7 @@ function updateProfile(userId, changes, actorId) {
         if (!otherOwner) throw Object.assign(new Error('Đơn vị phải có chủ sở hữu đang hoạt động'), { status: 409 })
       }
     }
-    return one(tx, `
+    const updated = await one(tx, `
       WITH updated AS (
         UPDATE public.user_profiles SET
           full_name=COALESCE($2,full_name),
@@ -80,6 +80,11 @@ function updateProfile(userId, changes, actorId) {
       SELECT u.*,to_jsonb(o) AS organization FROM updated u LEFT JOIN public.organizations o ON o.id=u.organization_id
     `, [userId, changes.full_name ?? null, Object.hasOwn(changes, 'phone'), changes.phone ?? null,
       Object.hasOwn(changes, 'wallet_address'), changes.wallet_address ?? null, changes.role ?? null, changes.status ?? null])
+    if (auditReason && current.status !== updated.status) {
+      await audit(tx, actorId, 'ADMIN_ACCOUNT_STATUS', userId, 'UPDATE', { status: current.status },
+        { status: updated.status, reason: auditReason })
+    }
+    return updated
   })
 }
 

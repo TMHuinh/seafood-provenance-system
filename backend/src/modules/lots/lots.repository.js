@@ -2,7 +2,7 @@ const { dateBounds, fail } = require('./lots.validation')
 const { productionScope } = require('../ponds/pond-access')
 
 const MAX_ROWS = 20000
-const scopedBatches = `${productionScope}, scoped_batch AS (
+const scopedBatchesFor = scope => `${scope}, scoped_batch AS (
   SELECT batch.id, batch.batch_code, batch.species, batch.pond_id,
     jsonb_build_object('id', batch.id, 'batch_code', batch.batch_code, 'species', batch.species,
       'pond_id', pond.id, 'pond', jsonb_build_object('id', pond.id, 'pond_name', pond.pond_name,
@@ -15,7 +15,8 @@ const scopedBatches = `${productionScope}, scoped_batch AS (
     AND ($3::uuid IS NULL OR farm.id = $3) AND ($4::uuid IS NULL OR pond.id = $4)
 )`
 
-function createLotsRepository(db) {
+function createLotsRepository(db, scope = productionScope) {
+  const scopedBatches = scopedBatchesFor(scope)
   async function readLots(profile, options = {}, id = null) {
     const bounds = dateBounds(options)
     const size = id ? 1 : options.pageSize
@@ -69,7 +70,7 @@ function createLotsRepository(db) {
       return rows
     },
     async options(profile, organizationId) {
-      const { rows } = await db.query(`${productionScope}, visible AS (
+      const { rows } = await db.query(`${scope}, visible AS (
         SELECT pond.id, pond.farm_id, pond.pond_name, pond.pond_code FROM pond_scope pond
         WHERE 'READ' = ANY(pond.permissions) AND ($2::uuid IS NULL OR pond.organization_id = $2)
       ) SELECT COALESCE((SELECT jsonb_agg(jsonb_build_object('id', id, 'farm_name', farm_name) ORDER BY id)

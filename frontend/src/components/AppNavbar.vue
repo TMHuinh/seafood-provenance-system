@@ -9,6 +9,7 @@ import { roleLabels as organizationRoleLabels } from '../pages/organizations/mod
 import { ROLE_LABELS } from '../types'
 import FarmingDialog from './farming/FarmingDialog.vue'
 import { farmingNavigation, matchesFarmingRoute } from './farming/farming-navigation'
+import { adminNavigation } from '../pages/admin/admin-navigation'
 
 const props = defineProps<{ collapsed?: boolean; transporterMobile?: boolean; distributorMobile?: boolean }>()
 const emit = defineEmits<{ 'toggle-sidebar': [] }>()
@@ -100,7 +101,8 @@ function dismissAccountMenu(event: KeyboardEvent) {
 
 const isTransporter = computed(() => authStore.user?.role === 'TRANSPORTER')
 const isDistributor = computed(() => authStore.user?.role === 'DISTRIBUTOR')
-const usesDrawer = computed(() => isDistributor.value || isFarmer.value)
+const isAdmin = computed(() => authStore.user?.role === 'ADMIN')
+const usesDrawer = computed(() => isDistributor.value || isFarmer.value || isAdmin.value)
 const isAuthenticated = computed(() => authStore.isAuthenticated)
 const showNavbar = computed(() => !['login', 'register'].includes(String(route.name)))
 const initials = computed(() => {
@@ -121,6 +123,9 @@ const navigation = computed(() => {
       group: index === 0 ? 'Không gian làm việc' : item.group !== items[index - 1]?.group ? item.group : undefined,
       active: matchesFarmingRoute(item.name, String(route.name), route.query),
     }))
+  }
+  if (authStore.user?.role === 'ADMIN') {
+    return adminNavigation.map(item => ({ ...item, active: route.name === item.name }))
   }
   return [
     { name: authStore.user?.role === 'DISTRIBUTOR' ? 'distributor-overview' : 'home', label: 'Tổng quan', icon: 'dashboard', group: 'Không gian làm việc', active: ['home', 'distributor-overview'].includes(String(route.name)) },
@@ -149,23 +154,6 @@ const navigation = computed(() => {
           { name: 'distributor-qr', label: 'Danh sách mã QR', icon: 'qr_code_2', group: 'Quản lý mã QR',
             active: ['distributor-qr', 'distributor-qr-detail'].includes(String(route.name)) },
           { name: 'distributor-labels', label: 'In nhãn sản phẩm', icon: 'print', active: route.name === 'distributor-labels' },
-        ]
-      : []),
-    ...(authStore.user?.role === 'ADMIN'
-      ? [
-          {
-            name: 'admin-users',
-            label: 'Quản lý người dùng',
-            icon: 'manage_accounts',
-            group: 'Quản trị hệ thống',
-            active: route.name === 'admin-users',
-          },
-        ]
-      : []),
-    ...(authStore.user?.role === 'ADMIN'
-      ? [
-          { name: 'lots', label: 'Lô thu hoạch', icon: 'inventory_2', group: 'Tra cứu và báo cáo', active: ['lots', 'lot-report'].includes(String(route.name)) },
-          { name: 'production', label: 'Thống kê sản lượng', icon: 'bar_chart', active: route.name === 'production' },
         ]
       : []),
   ]
@@ -207,11 +195,17 @@ const pageTitles: Record<string, string> = {
   lots: 'Tìm kiếm lô hàng',
   production: 'Thống kê sản lượng',
   'lot-report': 'Báo cáo truy xuất',
-  'admin-users': 'Quản lý người dùng',
+  ...Object.fromEntries(adminNavigation.map(item => [item.name, item.label])),
 }
 const farmRoutes = ['farms', 'ponds', 'pond-batches', 'farming-logs']
 const breadcrumbs = computed(() => {
   const current = String(route.name)
+  if (isAdmin.value) {
+    return [
+      ...(current === 'admin-overview' ? [] : [{ name: 'admin-overview', label: 'Quản trị', params: {} }]),
+      { name: current, label: pageTitles[current], params: {} },
+    ]
+  }
   if (isDistributor.value) {
     const parent = current === 'distributor-qr-detail' ? 'distributor-qr' : current === 'receipt-detail'
       ? route.query.source === 'packaging' ? 'distributor-packaging' : 'receipts' : undefined
@@ -285,6 +279,7 @@ async function handleHome() {
     :class="{
       'workspace-sidebar': isAuthenticated,
       'is-distributor': usesDrawer,
+      'is-admin': isAdmin,
       'is-farmer': isFarmer,
       'is-collapsed': collapsed,
       'menu-open': mobileMenuOpen,
@@ -340,7 +335,9 @@ async function handleHome() {
             :aria-current="route.name === item.name ? 'page' : item.active ? 'location' : undefined"
             :aria-label="item.label"
             :title="item.label"
-            :to="{ name: item.name, params: 'orgId' in item ? { orgId: String(item.orgId) } : {} }"
+            :to="{ name: item.name, params: 'orgId' in item ? { orgId: String(item.orgId) }
+              : isAdmin && item.name === 'admin-farming' ? { level: '', id: '' }
+                : isAdmin && ['admin-units', 'admin-trace'].includes(item.name) ? { id: '' } : {} }"
             @click="route.name === item.name && closeMobileMenu()"
           >
             <va-icon :name="item.icon" size="20px" aria-hidden="true" />
@@ -350,7 +347,7 @@ async function handleHome() {
       </nav>
 
       <div v-if="isAuthenticated" class="workspace-identity">
-        <va-icon :name="isTransporter ? 'local_shipping' : 'domain'" aria-hidden="true" />
+        <va-icon :name="isAdmin ? 'admin_panel_settings' : isTransporter ? 'local_shipping' : 'domain'" aria-hidden="true" />
         <div>
           <span>{{ roleName }}</span
           ><strong>{{ isTransporter ? authStore.fullName : orgName || authStore.fullName }}</strong>
@@ -367,10 +364,10 @@ async function handleHome() {
       </div>
     </div>
   </header>
-  <header v-if="showNavbar && isAuthenticated" class="workspace-topbar" :class="{ 'is-distributor': usesDrawer, 'farmer-topbar': isFarmer }">
+  <header v-if="showNavbar && isAuthenticated" class="workspace-topbar" :class="{ 'is-distributor': usesDrawer, 'farmer-topbar': isFarmer, 'is-admin': isAdmin }">
     <div class="topbar-leading">
-      <button v-if="isDistributor && !distributorMobile" ref="distributorToggle" type="button" class="distributor-mobile-toggle sidebar-toggle"
-        aria-label="Mở điều hướng" :aria-expanded="mobileMenuOpen" aria-controls="workspace-navigation" @click="openDistributorNavigation">
+      <button v-if="(isDistributor && !distributorMobile) || isAdmin" ref="distributorToggle" type="button" class="distributor-mobile-toggle sidebar-toggle"
+        :aria-label="isAdmin ? 'Mở điều hướng Admin' : 'Mở điều hướng'" :aria-expanded="mobileMenuOpen" aria-controls="workspace-navigation" @click="openDistributorNavigation">
         <va-icon name="menu" size="22px" aria-hidden="true" />
       </button>
       <button
@@ -423,7 +420,10 @@ async function handleHome() {
     >
       <summary ref="accountToggle" :aria-label="`Tài khoản · ${authStore.fullName}`">
         <span class="user-avatar" aria-hidden="true">{{ initials || '·' }}</span>
-        <span v-if="isDistributor" class="account-label account-label--distributor">
+        <span v-if="isAdmin" class="account-label account-label--distributor">
+          <strong>{{ authStore.fullName }}</strong><small>Quản trị hệ thống</small>
+        </span>
+        <span v-else-if="isDistributor" class="account-label account-label--distributor">
           <strong>{{ orgName || authStore.fullName }}</strong>
           <small>{{ authStore.fullName }}</small>
         </span>
@@ -1027,5 +1027,45 @@ async function handleHome() {
 }
 @media (max-width: 600px) {
   .workspace-topbar.is-distributor .account-label--distributor { display: none; }
+}
+.app-navbar.is-admin {
+  color: var(--app-ink);
+  background: var(--app-surface);
+  border-inline-end: 1px solid var(--app-line);
+}
+.app-navbar.is-admin .navbar-inner { gap: 25px; }
+.app-navbar.is-admin .navbar-inner::after { display: none; }
+.app-navbar.is-admin .brand-text strong,
+.app-navbar.is-admin .workspace-identity strong { color: var(--app-ink); font-weight: 700; }
+.app-navbar.is-admin :is(.brand-text small, .nav-group-label, .workspace-identity) { color: var(--app-muted); }
+.app-navbar.is-admin .nav-group-label { font-size: 11px; font-weight: 650; letter-spacing: 0; }
+.app-navbar.is-admin .nav-link { color: var(--app-ink); min-height: 44px; font-weight: 550; }
+.app-navbar.is-admin .nav-link :deep(.va-icon) { color: var(--app-muted); }
+.app-navbar.is-admin .nav-link:hover:not(.active) { background: var(--app-canvas); color: var(--app-primary-dark); }
+.app-navbar.is-admin .nav-link.active {
+  background: var(--app-primary-dark);
+  color: white;
+  font-weight: 650;
+  box-shadow: none;
+}
+.app-navbar.is-admin .nav-link.active :deep(.va-icon) { color: white; }
+.app-navbar.is-admin .workspace-identity { margin-top: auto; border-color: var(--app-line); }
+.app-navbar.is-admin :is(a, button):focus-visible { outline: 2px solid var(--app-info); outline-offset: 2px; }
+.workspace-topbar.is-admin { padding-block: 8px; }
+.workspace-topbar.is-admin .sidebar-toggle { border: 1px solid var(--app-line); box-shadow: none; }
+.workspace-topbar.is-admin .user-avatar { color: var(--app-primary-dark); background: var(--app-primary-soft); }
+.workspace-topbar.is-admin .breadcrumbs { min-width: 0; color: var(--app-muted); font-size: 13px; }
+.workspace-topbar.is-admin .breadcrumbs strong { color: var(--app-ink); font-weight: 650; }
+@media (max-width: 1023px) {
+  .app-navbar.is-admin.menu-open { background: transparent; border: 0; }
+  .app-navbar.is-admin .navbar-inner { position: relative; margin-inline: 0 auto; background: var(--app-surface); gap: 18px; }
+  .app-navbar.is-admin .distributor-drawer-close { top: 12px; color: var(--app-ink); background: var(--app-canvas); border-color: var(--app-line); }
+  .workspace-topbar.is-admin .sidebar-toggle:not(.distributor-mobile-toggle) { display: none; }
+  .workspace-topbar.is-admin .topbar-leading { gap: 10px; }
+}
+@media (max-width: 600px) {
+  .workspace-topbar.is-admin .breadcrumbs li:not(:last-child) { display: none; }
+  .workspace-topbar.is-admin .breadcrumbs li::before { display: none; }
+  .workspace-topbar.is-admin .account-menu > summary { padding-inline: 4px; }
 }
 </style>

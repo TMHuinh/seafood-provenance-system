@@ -93,4 +93,13 @@ async function logout(request, response, next) {
   }
 }
 
-module.exports = { forgotPassword, listUsers, login, logout, me, register, resetPassword, staffSetup, updateUser }
+async function updateMe(request, response, next) {
+  try {
+    const user = await authService.updateMe(request.auth.user.id, request.body)
+    response.set('Cache-Control', 'no-store').json({ success: true, user })
+  } catch (error) {
+    next(error)
+  }
+}
+
+module.exports = { forgotPassword, listUsers, login, logout, me, register, resetPassword, staffSetup, updateMe, updateUser }

@@ -181,7 +181,7 @@ async function listUsers() {
   return authRepository.listProfiles()
 }
 
-async function updateUser(userId, input = {}, actorId) {
+async function updateUser(userId, input = {}, actorId, auditReason) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) input = {}
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(userId))) {
     throw createHttpError('Mã người dùng không hợp lệ')
@@ -220,7 +220,7 @@ async function updateUser(userId, input = {}, actorId) {
   }
 
   try {
-    return await authRepository.updateProfile(userId, changes, actorId)
+    return await authRepository.updateProfile(userId, changes, actorId, auditReason)
   } catch (error) {
     if (error.code === 'PT409') throw createHttpError('Đơn vị phải có chủ sở hữu đang hoạt động', 409)
     throw error
@@ -233,6 +233,32 @@ async function getMe(userId) {
     throw createHttpError('Hồ sơ người dùng chưa được khởi tạo', 404)
   }
   if (profile.status !== true) throw Object.assign(createHttpError('Tài khoản đã bị khóa hoặc ngừng hoạt động', 403), { code: 'ACCOUNT_DISABLED' })
+  return personalProfile(profile)
+}
+
+async function updateMe(userId, input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw createHttpError('Thông tin hồ sơ không hợp lệ')
+  }
+  const fields = Object.keys(input)
+  if (!fields.length || fields.some(field => field !== 'fullName' && field !== 'phone')) {
+    throw createHttpError('Chỉ được cập nhật họ tên và số điện thoại')
+  }
+  const changes = {}
+  if (Object.hasOwn(input, 'fullName')) {
+    if (typeof input.fullName !== 'string' || !input.fullName.trim() || input.fullName.trim().length > 255) {
+      throw createHttpError('Họ tên không được để trống và tối đa 255 ký tự')
+    }
+    changes.fullName = input.fullName.trim()
+  }
+  if (Object.hasOwn(input, 'phone')) {
+    if (input.phone !== null && (typeof input.phone !== 'string' || input.phone.trim().length > 20)) {
+      throw createHttpError('Số điện thoại phải là văn bản và tối đa 20 ký tự')
+    }
+    changes.phone = input.phone?.trim() || null
+  }
+  const profile = await authRepository.updateOwnProfile(userId, changes)
+  if (!profile) throw Object.assign(createHttpError('Tài khoản đã bị khóa hoặc ngừng hoạt động', 403), { code: 'ACCOUNT_DISABLED' })
   return personalProfile(profile)
 }
 
@@ -251,6 +277,7 @@ module.exports = {
   register,
   resetPassword,
   staffSetup,
+  updateMe,
   updateUser,
   USER_ROLES,
 }

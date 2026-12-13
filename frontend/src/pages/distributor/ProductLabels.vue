@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import VietnamDateField from '../../components/VietnamDateField.vue'
 import { notify } from '../../components/feedback'
-import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
+import { computed, inject, nextTick, onScopeDispose, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { VaButton, VaInput } from 'vuestic-ui'
 import { api } from '../../api/client'
 import EmptyState from '../../components/EmptyState.vue'
+import CopyCode from './CopyCode.vue'
+import { distributorAndroid, saveAndroidDocument } from './android-documents'
 import LabelPreview from './LabelPreview.vue'
 import SectionHeading from './SectionHeading.vue'
 import { SPECIES_LABELS } from '../../types'
@@ -13,7 +15,7 @@ import {
   browserPrintPlan, defaults, fromSpecification, groupName, groups, sizes,
   type LabelConfig, type LabelDocument, type LabelGroup, type LabelSnapshot, type LabelSource, type LabelVersion,
 } from './labels'
-import { date, errorMessage, isQrPublic, kg, labels, shortCode, useClock, type DistributorQr } from './workspace'
+import { date, errorMessage, isQrPublic, kg, labels, liveQrStatus, loadError, shortCode, useClock, type DistributorQr } from './workspace'
 
 interface LabelRecord { source: LabelSource; versions: LabelVersion[] }
 interface DraftReference { requestId: string; position: number }
@@ -37,6 +39,7 @@ interface Queued extends LabelDocument {
 }
 
 const route = useRoute()
+const mobile = inject('distributorMobile', ref(false))
 const rows = ref<DistributorQr[]>([])
 const availableTotal = ref(0)
 const page = ref(1)
@@ -83,9 +86,11 @@ const templateNames = { classic: 'Thủy sản Xanh', minimal: 'Tối giản' }
 const validWeight = computed(() => !!form.value && !!current.value && Number.isFinite(form.value.netKg) &&
   form.value.netKg > 0 && form.value.netKg <= current.value.record.source.totalKg &&
   Math.round(form.value.netKg * 1000) / 1000 === form.value.netKg)
-const validSize = computed(() => !!form.value && Number.isFinite(form.value.width) && Number.isFinite(form.value.height) &&
-  form.value.width >= 50 && form.value.width <= 210 && Math.round(form.value.width * 10) / 10 === form.value.width &&
+const validWidth = computed(() => !!form.value && Number.isFinite(form.value.width) &&
+  form.value.width >= 50 && form.value.width <= 210 && Math.round(form.value.width * 10) / 10 === form.value.width)
+const validHeight = computed(() => !!form.value && Number.isFinite(form.value.height) &&
   form.value.height >= 70 && form.value.height <= 297 && Math.round(form.value.height * 10) / 10 === form.value.height)
+const validSize = computed(() => validWidth.value && validHeight.value)
 const snapshot = computed<LabelSnapshot | undefined>(() => {
   if (!source.value || !form.value || !validWeight.value || !validSize.value) return undefined
   if (!dirty.value && loadedVersion.value) return loadedVersion.value.snapshot
@@ -94,8 +99,7 @@ const snapshot = computed<LabelSnapshot | undefined>(() => {
 })
 const previewGroup = computed(() => snapshot.value?.groups.find(g => g.name === draftGroup.value) || snapshot.value?.groups[0])
 const lot = computed(() => current.value?.record.source)
-const lotStatus = computed(() => current.value && (isQrPublic(current.value.qr, now.value) ||
-  !['ACTIVE', 'EXPIRING'].includes(current.value.qr.display_status) ? current.value.qr.display_status : 'EXPIRED'))
+const lotStatus = computed(() => current.value && liveQrStatus(current.value.qr, now.value))
 const included = computed(() => queued.value.filter(item => item.included))
 const totalCopies = computed(() => included.value.reduce((sum, item) => sum + Number(item.copies), 0))
 const printPlan = computed(() => browserPrintPlan(included.value.map(item => item.copies)))
@@ -147,7 +151,7 @@ async function findCodes() {
     const result = await api.get<{ items: DistributorQr[]; total: number }>('/distributor/qr?' +
       new URLSearchParams({ search: search.value, page: String(page.value) }))
     if (token === searchVersion) { rows.value = result.items; availableTotal.value = result.total }
-  } catch (cause) { if (token === searchVersion) searchError.value = errorMessage(cause) }
+  } catch (cause) { if (token === searchVersion) searchError.value = lotPicker.value?.open ? loadError(cause) : errorMessage(cause) }
   finally { if (token === searchVersion) searching.value = false }
 }
 watch(search, () => {
@@ -161,7 +165,7 @@ async function getHistory() {
   try {
     const data = await api.get<{ items: PrintRequest[]; hasMore: boolean }>(`/distributor/labels/print-requests?page=${requestedPage}`)
     if (!disposed && requestedPage === historyPage.value) { history.value = data.items; historyMore.value = data.hasMore }
-  } catch (cause) { if (!disposed && requestedPage === historyPage.value) historyError.value = errorMessage(cause) }
+  } catch (cause) { if (!disposed && requestedPage === historyPage.value) historyError.value = loadError(cause) }
 }
 watch(historyPage, getHistory, { immediate: true })
 onScopeDispose(() => { disposed = true; searchVersion++; clearTimeout(searchTimer) })
@@ -220,11 +224,12 @@ function useSize(value: unknown) {
   const [width, height] = String(value ?? '').split('x').map(Number)
   if (width && height) { form.value.width = width; form.value.height = height }
 }
-function openQueued(item: Queued) {
+async function openQueued(item: Queued) {
   openVersion(item.code, item.version?.id)
   if (!item.version) form.value = { ...item.template.configuration }
   draftGroup.value = item.template.group.name
-  document.getElementById('config-title')?.scrollIntoView({ block: 'nearest' })
+  await nextTick()
+  document.getElementById('config-title')?.scrollIntoView({ block: mobile.value ? 'start' : 'nearest' })
 }
 function closePdfMenu() {
   if (!pdfMenu.value) return
@@ -302,7 +307,8 @@ async function restore(request: PrintRequest) {
   finally { busy.value = false }
 }
 async function output(operation: 'PDF' | 'PRINT') {
-  if (busy.value || !canPrint.value || (operation === 'PDF' && !pdfMode.value)) return
+  // ponytail: Print the saved PDF from an Android viewer until an in-app adapter can preserve label sizes.
+  if ((operation === 'PRINT' && distributorAndroid) || busy.value || !canPrint.value || (operation === 'PDF' && !pdfMode.value)) return
   busy.value = true
   try {
     const mode = pdfMode.value || 'templates'
@@ -333,7 +339,10 @@ async function output(operation: 'PDF' | 'PRINT') {
     const prepared = await renderer.prepareLabels(documents)
     const bytes = operation === 'PDF' ? await renderer.labelPdf(documents, prepared, mode) : null
     if (disposed) return
-    if (bytes) renderer.downloadPdf(bytes)
+    if (bytes && distributorAndroid) {
+      const saved = await saveAndroidDocument(new Blob([new Uint8Array(bytes)], { type: 'application/pdf' }), 'nhan-thuy-san-xanh.pdf')
+      if (!saved || disposed) return
+    } else if (bytes) renderer.downloadPdf(bytes)
     else await renderer.printLabels(documents, prepared)
     retryPrint = undefined
     notify('success', operation === 'PDF'
@@ -347,7 +356,7 @@ async function output(operation: 'PDF' | 'PRINT') {
 
 <template>
   <main class="dist label-studio">
-    <div class="studio-content" tabindex="0" role="region" aria-label="Thiết kế và danh sách in">
+    <div class="studio-content" :tabindex="mobile ? undefined : 0" :role="mobile ? undefined : 'region'" :aria-label="mobile ? undefined : 'Thiết kế và danh sách in'">
       <header class="studio-header">
         <div class="studio-title">
           <span class="material-icons dist-icon" aria-hidden="true">print</span>
@@ -379,7 +388,8 @@ async function output(operation: 'PDF' | 'PRINT') {
                 {{ lot?.species === 'SHRIMP' || lot?.species === 'CRAB' ? '' : lot ? 'set_meal' : 'inventory_2' }}
               </span>
               <div v-if="lot" class="lot-data">
-                <strong :title="lot.lotCode">Lô: {{ shortCode(lot.lotCode) }}</strong>
+                <CopyCode v-if="mobile" :code="lot.lotCode" />
+                <strong v-else :title="lot.lotCode">Lô: {{ shortCode(lot.lotCode) }}</strong>
                 <div class="lot-meta">
                   <span><i class="material-icons" aria-hidden="true">set_meal</i>{{ SPECIES_LABELS[lot.species] || lot.species }}</span>
                   <span v-if="lot.origin"><i class="material-icons" aria-hidden="true">factory</i>{{ lot.origin }}</span>
@@ -392,7 +402,7 @@ async function output(operation: 'PDF' | 'PRINT') {
               <p v-else class="lot-data dist-muted">Chọn mã QR của lô đã đóng gói để thiết kế nhãn.</p>
               <div class="lot-actions">
                 <span v-if="lotStatus" class="dist-badge" :data-state="lotStatus">{{ labels[lotStatus] }}</span>
-                <button type="button" class="dist-button" :disabled="busy" @click="lotPicker?.showModal()">
+                <button type="button" class="dist-button" :disabled="busy" @click="lotPicker?.showModal(); if (searchError) void findCodes()">
                   <span class="material-icons" aria-hidden="true">swap_horiz</span>{{ current ? 'Đổi lô hàng' : 'Chọn lô hàng' }}
                 </button>
               </div>
@@ -426,8 +436,8 @@ async function output(operation: 'PDF' | 'PRINT') {
                   </label>
                   <h3><i class="material-icons" aria-hidden="true">straighten</i>Kích thước tùy chỉnh (mm)</h3>
                   <div class="measurements">
-                    <label class="dist-field">Rộng<input v-model.number="form.width" type="number" min="50" max="210" step="0.1" aria-label="Rộng (mm)" /></label>
-                    <label class="dist-field">Cao<input v-model.number="form.height" type="number" min="70" max="297" step="0.1" aria-label="Cao (mm)" /></label>
+                    <label class="dist-field">Rộng<input v-model.number="form.width" :aria-invalid="!validWidth" type="number" min="50" max="210" step="0.1" aria-label="Rộng (mm)" /></label>
+                    <label class="dist-field">Cao<input v-model.number="form.height" :aria-invalid="!validHeight" type="number" min="70" max="297" step="0.1" aria-label="Cao (mm)" /></label>
                   </div>
                 </div>
               </div>
@@ -527,6 +537,48 @@ async function output(operation: 'PDF' | 'PRINT') {
       <section class="dist-card studio-card queue" aria-labelledby="print-queue-title">
         <SectionHeading id="print-queue-title" icon="layers" :title="`Danh sách in (${queued.length})`" />
         <EmptyState v-if="!queued.length" class="dist-empty-compact" title="Chưa có nhãn trong danh sách in" description="Thêm thiết kế nhãn vào danh sách in." />
+        <div v-else-if="mobile" class="dist-stack">
+          <label class="queue-check">
+            <input type="checkbox" :disabled="busy" :checked="included.length === queued.length"
+              :indeterminate.prop="included.length > 0 && included.length < queued.length" @change="queued.forEach(item => item.included = ($event.target as HTMLInputElement).checked)" />
+            Chọn tất cả mẫu in
+          </label>
+          <ul class="dist-mobile-list">
+            <li v-for="(item, index) in queued" :key="item.key + item.template.group.name" class="dist-card dist-mobile-card queue-card" :data-included="item.included">
+              <div class="dist-row dist-between">
+                <div class="queue-template">
+                  <LabelPreview v-bind="item.template" thumbnail />
+                  <div><h3>{{ templateNames[item.template.configuration.template] }}</h3>
+                    <small class="queue-version" :data-draft="!item.version">{{ item.version ? 'v' + item.version.version : 'Bản nháp' }}</small>
+                  </div>
+                </div>
+                <label class="queue-check"><input v-model="item.included" type="checkbox" :disabled="busy"
+                  :aria-label="`Chọn mẫu in ${index + 1} · ${item.template.snapshot.source.lotCode}`" /> Chọn in</label>
+              </div>
+              <dl class="dist-card-codes"><div><dt>Mã lô</dt><dd><CopyCode :code="item.template.snapshot.source.lotCode" /></dd></div></dl>
+              <dl class="dist-card-facts">
+                <div><dt>Thủy sản</dt><dd>{{ SPECIES_LABELS[item.template.snapshot.source.species] || item.template.snapshot.source.species }}</dd></div>
+                <div><dt>Khổ nhãn</dt><dd>{{ item.template.configuration.width }} × {{ item.template.configuration.height }} mm</dd></div>
+                <div><dt>Quy cách</dt><dd>{{ kg.format(item.template.group.suggested) }} bao × {{ kg.format(item.template.group.netKg) }} kg
+                  <template v-if="item.template.group.name === 'REMAINDER'"> · {{ groupName.REMAINDER }}</template></dd></div>
+                <div><dt>Số trang PDF</dt><dd>{{ !item.included || !pdfMode ? '—' : pdfMode === 'all-copies' ? item.copies : 1 }}</dd></div>
+              </dl>
+              <label class="dist-field">Số bản in
+                <input v-model.number="item.copies" class="compact-select copies" type="number" step="1" min="1" max="5000"
+                  :disabled="busy" :aria-invalid="!Number.isInteger(item.copies) || item.copies < 1 || item.copies > 5000" />
+              </label>
+              <p v-if="selected[item.code] && !isQrPublic(selected[item.code]!.qr, now)" class="dist-muted">QR hiện không công khai</p>
+              <div class="dist-card-actions">
+                <button type="button" class="dist-button" :disabled="busy" @click="openQueued(item)">
+                  <span class="material-icons" aria-hidden="true">edit</span> Chỉnh sửa
+                </button>
+                <button type="button" class="dist-button remove-queue" :disabled="busy" @click="queued.splice(index, 1)">
+                  <span class="material-icons" aria-hidden="true">delete_outline</span> Xóa
+                </button>
+              </div>
+            </li>
+          </ul>
+        </div>
         <div v-else class="dist-table-wrap queue-table">
           <table class="dist-table dist-responsive">
             <thead>
@@ -578,7 +630,8 @@ async function output(operation: 'PDF' | 'PRINT') {
         <p v-if="hasUnavailableQr" class="dist-error" role="status">Chỉ có thể in hoặc xuất PDF khi tất cả mã QR được chọn đang công khai.</p>
         <p v-else-if="included.length && !validQueue" class="dist-error" role="status">Nhập số bản nguyên dương cho mỗi mẫu. Mỗi yêu cầu tối đa 50 mẫu và 5.000 bản.</p>
         <p v-else-if="queued.length && !included.length" class="dist-muted queue-note">Chọn mẫu cần in hoặc xuất PDF.</p>
-        <p v-if="canPrint" class="dist-muted queue-note">
+        <p v-if="distributorAndroid" class="dist-muted queue-note">Lưu PDF rồi mở trong ứng dụng đọc PDF để in ở tỷ lệ 100%.</p>
+        <p v-else-if="canPrint" class="dist-muted queue-note">
           In ở tỷ lệ 100%.
           <template v-if="printPlan.dialogCopies > 1">Chọn {{ kg.format(printPlan.dialogCopies) }} bản sao trong hộp thoại in. Nếu không có mục bản sao, chọn PDF đủ số bản rồi in 1 bản sao.</template>
           <template v-else>Tài liệu in có {{ kg.format(printPlan.pages) }} trang. Chọn 1 bản sao trong hộp thoại in.</template>
@@ -603,7 +656,7 @@ async function output(operation: 'PDF' | 'PRINT') {
             </fieldset>
           </details>
         </div>
-        <button type="button" class="dist-primary" :disabled="busy || !canPrint" @click="output('PRINT')">
+        <button v-if="!distributorAndroid" type="button" class="dist-primary" :disabled="busy || !canPrint" @click="output('PRINT')">
           <span class="material-icons" aria-hidden="true">print</span>In nhãn
         </button>
       </div>
@@ -616,8 +669,8 @@ async function output(operation: 'PDF' | 'PRINT') {
       <va-input v-model="search" type="search" label="Tìm mã QR, mã lô hoặc mã chuyến" input-aria-label="Tìm mã QR, mã lô hoặc mã chuyến" maxlength="160" placeholder="Nhập mã hoặc nguồn nuôi">
         <template #prependInner><span class="material-icons" aria-hidden="true">search</span></template>
       </va-input>
-      <p v-if="searchError" class="dist-error" role="alert">{{ searchError }}</p>
-      <p v-if="searching" class="dist-muted" role="status">Đang tải lô hàng…</p>
+      <va-button v-if="searchError" preset="secondary" @click="findCodes">Tải lại danh sách lô</va-button>
+      <p v-else-if="searching" class="dist-muted" role="status">Đang tải lô hàng…</p>
       <p v-else-if="!rows.length" class="dist-muted">Không tìm thấy mã QR phù hợp.</p>
       <ul v-else class="code-options">
         <li v-for="row in rows" :key="row.trace_code">
@@ -640,7 +693,7 @@ async function output(operation: 'PDF' | 'PRINT') {
       <SectionHeading id="version-history-title" icon="history" title="Lịch sử phiên bản">
         <button type="button" class="icon-button" aria-label="Đóng lịch sử phiên bản" @click="versionHistory?.close()"><span class="material-icons" aria-hidden="true">close</span></button>
       </SectionHeading>
-      <p v-if="historyError" class="dist-error" role="alert">{{ historyError }}</p>
+      <va-button v-if="historyError" preset="secondary" @click="getHistory">Tải lại lịch sử in</va-button>
       <div v-if="current && lot" class="version-list">
         <h3 :title="lot.lotCode">Lô {{ shortCode(lot.lotCode) }}</h3>
         <p v-if="!current.record.versions.length" class="dist-muted">Lô này chưa có phiên bản đã lưu.</p>

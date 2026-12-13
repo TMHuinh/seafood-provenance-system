@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { vietnamDay as localDay } from '../../utils/vietnam-date'
-import { computed } from 'vue'
+import { computed, inject, ref } from 'vue'
 import { VaButton } from 'vuestic-ui'
 import PageHeader from '../../components/PageHeader.vue'
 import LoadingState from '../../components/LoadingState.vue'
@@ -10,10 +10,12 @@ import CopyCode from './CopyCode.vue'
 import SectionHeading from './SectionHeading.vue'
 import StatGrid from './StatGrid.vue'
 import { SPECIES_LABELS } from '../../types'
-import { date, kg, labels, qrTimeLeft, shortCode, useClock, useCollection, useDistributorData, type Collection, type DistributorQr } from './workspace'
+import { date, kg, labels, liveQrStatus, qrTimeLeft, shortCode, useClock, useCollection, useDistributorData, type Collection, type DistributorQr } from './workspace'
 
 const collection = useCollection<DistributorQr>('qr')
+const mobile = inject('distributorMobile', ref(false))
 const { result, loading, error, query, load } = collection
+const mobileRows = computed(() => result.value?.items.map(qr => ({ ...qr, display_status: liveQrStatus(qr, now.value) })) ?? [])
 const states = ['ACTIVE', 'EXPIRING', 'EXPIRED', 'CLOSED', 'REVOKED']
 const icons: Record<string, string> = { ACTIVE: 'visibility', EXPIRING: 'schedule', EXPIRED: 'timer_off', CLOSED: 'lock', REVOKED: 'block' }
 const colors = ['var(--app-primary-dark)', '#e1a02c', '#cf5555', '#397b9b', '#748499']
@@ -65,10 +67,10 @@ function refresh() { void load(); void alerts.load(); void issuance.load() }
 </script>
 
 <template>
-  <main class="dist dist-collection qr-collection">
+  <main class="dist dist-collection qr-collection" :aria-busy="loading || alerts.loading.value || issuance.loading.value">
     <PageHeader title="Danh sách mã QR" description="Quản lý công khai hồ sơ truy xuất và nhãn theo từng chuyến đã đóng gói.">
       <template #actions>
-        <va-button preset="secondary" icon="refresh" :loading="loading" @click="refresh">Làm mới</va-button>
+        <va-button v-if="!mobile" preset="secondary" icon="refresh" :loading="loading" @click="refresh">Làm mới</va-button>
         <RouterLink class="dist-primary" :to="{ name: 'distributor-labels' }"><span class="material-icons" aria-hidden="true">print</span> In nhãn sản phẩm</RouterLink>
       </template>
     </PageHeader>
@@ -76,9 +78,36 @@ function refresh() { void load(); void alerts.load(); void issuance.load() }
       <StatGrid v-if="result" :items="summary" />
       <div class="dist-split">
       <DistributorFilters :collection="collection" :states="states" item-label="mã QR" date-label="Ngày phát hành">
-        <p v-if="error" class="dist-error" role="alert">{{ error }}</p>
+        <va-button v-if="error" preset="secondary" @click="load">Tải lại danh sách QR</va-button>
         <LoadingState v-else-if="loading" />
         <EmptyState v-else-if="!result?.items.length" title="Không có mã QR phù hợp" description="Có thể phát hành từ hồ sơ đã đóng gói và kiểm định." />
+        <ul v-else-if="mobile" class="dist-mobile-list">
+          <li v-for="qr in mobileRows" :key="qr.trace_code" class="dist-card dist-mobile-card">
+            <div class="dist-card-heading">
+              <span class="material-icons dist-icon" aria-hidden="true">qr_code_2</span>
+              <h3>{{ SPECIES_LABELS[qr.species] || 'Thủy sản' }}</h3>
+              <span class="dist-badge" :data-state="qr.display_status">{{ labels[qr.display_status] }}</span>
+            </div>
+            <dl class="dist-card-codes">
+              <div><dt>Mã QR</dt><dd><CopyCode :code="qr.trace_code" /></dd></div>
+              <div><dt>Mã lô</dt><dd><CopyCode :code="qr.lot_code" /></dd></div>
+              <div><dt>Mã chuyến</dt><dd><CopyCode :code="qr.transport_code" /></dd></div>
+            </dl>
+            <dl class="dist-card-facts">
+              <div><dt>Nguồn gốc</dt><dd>{{ qr.origin || '—' }}</dd></div>
+              <div><dt>Khối lượng</dt><dd>{{ qr.packaging ? kg.format(qr.packaging.quantity) + ' kg' : '—' }}</dd></div>
+              <div v-if="qr.packaging?.specification"><dt>Quy cách đóng gói</dt><dd>{{ qr.packaging.specification }}</dd></div>
+              <div><dt>Phát hành</dt><dd>{{ date(qr.created_at, true) }}</dd></div>
+              <div><dt>Hạn công khai</dt><dd>{{ qr.public_expires_at ? date(qr.public_expires_at, true) : 'Không giới hạn' }}</dd></div>
+              <div v-if="qr.public_expires_at && ['ACTIVE', 'EXPIRING'].includes(qr.display_status)"><dt>Còn lại</dt><dd>{{ qrTimeLeft(qr, now) }}</dd></div>
+            </dl>
+            <div class="dist-card-actions">
+              <RouterLink class="dist-primary" :to="{ name: 'distributor-qr-detail', params: { traceCode: qr.trace_code } }">
+                Xem chi tiết<span class="material-icons" aria-hidden="true">chevron_right</span>
+              </RouterLink>
+            </div>
+          </li>
+        </ul>
         <div v-else class="dist-table-wrap" role="region" aria-label="Bảng mã QR" tabindex="0">
           <table class="dist-table dist-list-table">
             <thead><tr><th scope="col">Mã QR</th><th scope="col">Lô và chuyến</th><th scope="col">Sản phẩm và nguồn</th><th scope="col">Đóng gói</th><th scope="col">Phát hành</th><th scope="col">Hạn công khai</th><th scope="col">Trạng thái</th><th scope="col">Thao tác</th></tr></thead>
@@ -116,7 +145,7 @@ function refresh() { void load(); void alerts.load(); void issuance.load() }
         <section class="dist-card dist-pad dist-stack">
           <SectionHeading icon="schedule" title="Sắp hết hạn" tone="warning" description="Mã sẽ hết hạn trong 72 giờ." />
           <LoadingState v-if="alerts.loading.value" />
-          <p v-else-if="alerts.error.value" class="dist-error" role="alert">{{ alerts.error.value }}</p>
+          <va-button v-else-if="alerts.error.value" preset="secondary" @click="alerts.load">Tải lại mã sắp hết hạn</va-button>
           <EmptyState v-else-if="!alerts.data.value?.expiring.length" class="dist-empty-compact" heading="h3" title="Không có mã sắp hết hạn" />
           <ul v-else class="dist-rows">
             <li v-for="item in alerts.data.value.expiring.slice(0, 4)" :key="item.trace_code"><RouterLink :to="{ name: 'distributor-qr-detail', params: { traceCode: item.trace_code } }">
@@ -128,7 +157,7 @@ function refresh() { void load(); void alerts.load(); void issuance.load() }
         <section class="dist-card dist-pad dist-stack">
           <SectionHeading icon="bar_chart" title="Tình hình phát hành" description="Trong 30 ngày gần nhất." />
           <LoadingState v-if="issuance.loading.value" />
-          <p v-else-if="issuance.error.value" class="dist-error" role="alert">{{ issuance.error.value }}</p>
+          <va-button v-else-if="issuance.error.value" preset="secondary" @click="issuance.load">Tải lại tình hình phát hành</va-button>
           <EmptyState v-else-if="!issuance.data.value?.total" title="Chưa phát hành mã QR trong kỳ" />
           <template v-else>
             <p><strong>{{ kg.format(issuance.data.value.total) }}</strong> mã đã phát hành</p>

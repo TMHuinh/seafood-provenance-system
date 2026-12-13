@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useTemplateRef, watch } from 'vue'
 import { VaDateInput, VaTimeInput } from 'vuestic-ui'
 import { vietnamDay } from '../utils/vietnam-date'
 
@@ -13,11 +13,33 @@ const props = defineProps<{
   readonly?: boolean
   datetime?: boolean
   required?: boolean
-  calendarTeleport?: string
+  calendarTeleport?: string | HTMLElement
+  inlineCalendar?: boolean
   allowedDays?: (day: string) => boolean
 }>()
 const picker = ref<InstanceType<typeof VaDateInput>>()
+const calendarOptions = useTemplateRef<HTMLDivElement>('calendarOptions')
+const calendarOpen = ref(false)
 defineExpose({ focus: () => picker.value?.focus() })
+
+watch(calendarOpen, (open, _, cleanup) => {
+  const dialog = calendarOptions.value?.closest('dialog')
+  if (!open || !dialog) return
+  function dismiss(event: Event) {
+    if (event instanceof KeyboardEvent && event.key !== 'Escape') return
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    calendarOpen.value = false
+    picker.value?.focus()
+  }
+  // Desktop Escape and Capacitor's synthetic cancel both close the picker before the sheet.
+  dialog.addEventListener('keydown', dismiss, true)
+  dialog.addEventListener('cancel', dismiss, true)
+  cleanup(() => {
+    dialog.removeEventListener('keydown', dismiss, true)
+    dialog.removeEventListener('cancel', dismiss, true)
+  })
+})
 
 const pad = (n: number) => String(n).padStart(2, '0')
 // Vuestic's calendar uses local Date fields. These Dates carry a calendar day only.
@@ -58,14 +80,16 @@ function updateClock(value?: Date) {
 <template>
   <div :class="{ 'datetime-field': datetime }">
     <VaDateInput ref="picker" :model-value="calendarDay" v-model:view="view" :format-date="showDay"
-      :teleport="calendarTeleport"
+      :teleport="calendarOptions ?? calendarTeleport" :is-open="inlineCalendar ? calendarOpen : undefined"
+      @update:is-open="inlineCalendar && (calendarOpen = $event)"
       :input-aria-label="label" :label="label" placeholder="dd/MM/yyyy" :allowed-days="allowed"
       :month-names="months" :weekday-names="weekdays" first-weekday="Monday"
       :highlight-today="false"
       :disabled="disabled" :readonly="readonly" :required="required" :clearable="!required && !readonly"
       :error="Boolean(error)" :error-messages="error" @update:model-value="updateDay" />
+    <div v-if="inlineCalendar" ref="calendarOptions" class="inline-calendar" />
     <VaTimeInput v-if="datetime" :model-value="clock" :ampm="false" view="minutes" label="Giờ (HH:mm)"
-      :format="showClock"
+      :format="showClock" :teleport="calendarTeleport"
       :input-aria-label="`${label ?? 'Thời gian'} (HH:mm)`" :disabled="disabled || !model" :readonly="readonly"
       @update:model-value="updateClock" />
   </div>
@@ -74,4 +98,17 @@ function updateClock(value?: Date) {
 <style scoped>
 .datetime-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .65fr); gap: 8px; }
 .va-date-input, .va-time-input { width: 100%; }
+.inline-calendar:not(:has(.va-dropdown__content-wrapper)) { display: none; }
+.inline-calendar {
+  display: grid;
+  justify-items: center;
+  min-width: 0;
+  --va-date-picker-cell-size: 32px;
+}
+.inline-calendar :deep(.va-dropdown__content-wrapper) {
+  position: static !important;
+  transform: none !important;
+  max-height: none !important;
+  max-width: 100%;
+}
 </style>

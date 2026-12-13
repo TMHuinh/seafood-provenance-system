@@ -33,6 +33,9 @@ for (const name of fontFiles) {
   printCode = printCode.replace(new RegExp(`from ['"]\\.\\.\\/\\.\\.\\/assets\\/fonts\\/${escaped}\\?url['"]`), `from ${JSON.stringify(fontData(name))}`)
 }
 const print = await import(moduleUrl(printCode))
+const androidSource = await readFile(new URL('../src/pages/distributor/android-documents.ts', import.meta.url), 'utf8')
+const { androidPdfLimit, saveAndroidDocument } = await import(moduleUrl(transpile(androidSource)
+  .replace(/from ['"]@capacitor\/core['"]/g, `from ${JSON.stringify(import.meta.resolve('@capacitor/core'))}`)))
 
 const source = {
   traceCode: 'QR-2026-0123456789', publicUrl: 'https://seafood.example/trace/QR-2026-0123456789',
@@ -49,6 +52,30 @@ const config = (width, height) => ({
   commercialName: 'Tôm sú tươi sống', netKg: 0.5, expiry: '2027-12-02',
   storage: 'Bảo quản lạnh từ 0–4 °C', template: 'classic', width, height,
   showHarvest: true, showPackaging: true,
+})
+
+test('a full 50-design, 5000-copy label PDF fits the Android bridge limit', async (t) => {
+  const documents = Array.from({ length: 50 }, (_, index) => ({
+    copies: 100,
+    template: { configuration: config(210, 297), group, snapshot: {
+      ...snapshot, source: { ...source, lotCode: `TSX-${index}`, publicUrl: `https://trace.seafood.example/trace/12345678-abcd-4321-abcd-${String(index).padStart(12, '0')}` },
+    } },
+  }))
+  const previousFetch = globalThis.fetch
+  globalThis.fetch = async input => new Response(await readFile(String(input) === '/logo.png'
+    ? new URL('../public/logo.png', import.meta.url)
+    : fileURLToPath(String(input))))
+  try {
+    const pdf = await print.labelPdf(documents, await print.prepareLabels(documents), 'all-copies')
+    const { PDFDocument } = await import('pdf-lib')
+    assert.equal((await PDFDocument.load(pdf)).getPageCount(), 5000)
+    assert.ok(pdf.length < androidPdfLimit, `${pdf.length} bytes exceeds Android bridge limit`)
+    t.diagnostic(`5000 pages, ${pdf.length} bytes`)
+    const name = 'nhan-thuy-san-xanh.pdf'
+    await assert.rejects(saveAndroidDocument(new Blob([], { type: 'application/pdf' }), name), /không hợp lệ/)
+    const oversized = new Blob([new Uint8Array(androidPdfLimit + 1)], { type: 'application/pdf' })
+    await assert.rejects(saveAndroidDocument(oversized, name), /8 MiB/)
+  } finally { globalThis.fetch = previousFetch }
 })
 
 test('new labels use the weight per package from the shipment specification', () => {

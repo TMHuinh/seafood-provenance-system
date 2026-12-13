@@ -51,7 +51,7 @@ async function loadSfc(path, extraStubs = {}) {
   return (await import(await compileSfc(path, extraStubs))).default
 }
 const Panel = await loadSfc('../src/components/LotQrPanel.vue')
-const node = (type, text = '') => ({ type, text, props: {}, children: [], parent: null, get options() { return this.children }, addEventListener() {}, getRootNode() { return this.parent?.getRootNode() ?? this }, open: false, showModal() { this.open = true }, close() { this.open = false } })
+const node = (type, text = '') => ({ type, text, props: {}, children: [], parent: null, get options() { return this.children }, addEventListener() {}, querySelector() { return null }, getRootNode() { return this.parent?.getRootNode() ?? this }, open: false, showModal() { this.open = true }, close() { this.open = false } })
 const renderer = createRenderer({
   createElement: type => node(type), createText: text => node('text', text), createComment: text => node('comment', text),
   setText: (el, text) => { el.text = text }, setElementText: (el, text) => { el.text = text; el.children = [] },
@@ -327,6 +327,91 @@ test('collection toolbar resets search and status, and bounds pagination control
     assert.equal(status.value, '')
     assert.equal(button(root, 'Xóa bộ lọc'), undefined)
   } finally { app.unmount() }
+})
+
+test('distributor filter controls move into a dismissible dialog on mobile', async () => {
+  const Toolbar = await loadSfc('../src/components/CollectionToolbar.vue')
+  const mobile = ref(true)
+  const root = node('root')
+  const app = renderer.createApp({ render: () => h(Toolbar, {
+    query: '', total: 3, page: 1, pageSize: 15, board: true, filterSheet: mobile.value,
+    statuses: [{ value: 'ACTIVE', label: 'Đang công khai' }], statusCounts: { '': 3, ACTIVE: 2 },
+  }, { filters: () => h('select', { 'aria-label': 'Nguồn gốc' }) }) })
+  app.mount(root)
+  try {
+    assert.match(text(root), /Đang công khai \(2\)/)
+    const toggle = nodes(root).find(n => n.props['aria-haspopup'] === 'dialog')
+    assert.ok(toggle)
+    toggle.props.onClick()
+    await nextTick()
+    const dialog = nodes(root).find(n => n.type === 'dialog')
+    assert.equal(dialog.open, true)
+    assert.ok(nodes(dialog).some(n => n.props['aria-label'] === 'Nguồn gốc'))
+    dialog.props.onCancel({ preventDefault() {} })
+    await nextTick()
+    assert.equal(dialog.open, false)
+    mobile.value = false
+    await nextTick()
+    assert.equal(nodes(root).some(n => n.type === 'dialog'), false)
+    assert.ok(nodes(root).some(n => n.props['aria-label'] === 'Nguồn gốc'))
+  } finally { app.unmount() }
+})
+
+test('label dimensions flag only the invalid field and keep save failures in a toast', async () => {
+  const workspace = dataModule(`
+    export const date = String, shortCode = String, kg = { format: String }, labels = { ACTIVE: 'Active' };
+    export const useClock = () => ({ value: 0 }), isQrPublic = () => true, liveQrStatus = qr => qr.display_status;
+    export const errorMessage = error => error.message, loadError = errorMessage;
+  `)
+  const labelSource = await readFile(new URL('../src/pages/distributor/labels.ts', import.meta.url), 'utf8')
+  const labelModule = dataModule(ts.transpileModule(labelSource, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+  }).outputText.replace("from 'qrcode'", `from '${import.meta.resolve('qrcode')}'`)
+    .replace("from '../../types'", `from '${typesModule}'`)
+    .replace("from './workspace'", `from '${workspace}'`))
+  const Editor = await loadSfc('../src/pages/distributor/ProductLabels.vue', {
+    'vue-router': dataModule('export const useRoute = () => ({ query: { qr: "code-a" } })'),
+    '../../api/client': stubs['../api/client'],
+    './android-documents': dataModule('export const distributorAndroid = false, saveAndroidDocument = () => {}'),
+    './LabelPreview.vue': dataModule('export default { render: () => null }'),
+    './labels': labelModule, './workspace': workspace,
+  })
+  const view = mount({
+    get: async path => {
+      if (path === '/distributor/labels/code-a') {
+        return { source: { lotCode: 'LOT-A', species: 'SHRIMP', totalKg: 10, specification: '500 g' }, versions: [] }
+      }
+      if (path === '/distributor/qr/code-a') return { qr: { display_status: 'ACTIVE' } }
+      return { items: [], total: 0, hasMore: false }
+    },
+    post: async () => { throw new Error('Không lưu được phiên bản') },
+  }, undefined, Editor)
+  const field = name => nodes(view.root).find(n => n.props['aria-label'] === name)
+  const previousDocument = globalThis.Document, previousShadowRoot = globalThis.ShadowRoot
+  globalThis.Document = class {}
+  globalThis.ShadowRoot = class {}
+  try {
+    await settle()
+    for (const [width, height, invalidWidth, invalidHeight] of [
+      [49.9, 80, true, false], [60, 297.1, false, true],
+      [60.01, 80.01, true, true], ['', 80, true, false], [60, '', false, true],
+      [50, 70, false, false], [210, 297, false, false], [60.1, 80.1, false, false],
+    ]) {
+      field('Rộng (mm)').props['onUpdate:modelValue'](width)
+      field('Cao (mm)').props['onUpdate:modelValue'](height)
+      await nextTick()
+      assert.equal(field('Rộng (mm)').props['aria-invalid'], invalidWidth)
+      assert.equal(field('Cao (mm)').props['aria-invalid'], invalidHeight)
+      assert.equal(button(view.root, 'Lưu phiên bản').props.disabled, invalidWidth || invalidHeight)
+      assert.equal(button(view.root, 'Thêm vào danh sách in').props.disabled, invalidWidth || invalidHeight)
+    }
+    await button(view.root, 'Lưu phiên bản').props.onClick()
+    assert.deepEqual(toasts.value.map(({ kind, message }) => [kind, message]), [['error', 'Không lưu được phiên bản']])
+  } finally {
+    view.close()
+    globalThis.Document = previousDocument
+    globalThis.ShadowRoot = previousShadowRoot
+  }
 })
 
 test('transport UI distinguishes confirmed receipt and uses a toast for invalid cancellation on both layouts', async () => {

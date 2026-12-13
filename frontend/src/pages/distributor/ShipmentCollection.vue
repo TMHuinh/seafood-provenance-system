@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, inject, nextTick, ref, watch } from 'vue'
 import { VaButton } from 'vuestic-ui'
 import PageHeader from '../../components/PageHeader.vue'
 import EmptyState from '../../components/EmptyState.vue'
 import LoadingState from '../../components/LoadingState.vue'
+import FarmingDialog from '../../components/farming/FarmingDialog.vue'
+import ShipmentCards from './ShipmentCards.vue'
 import DistributorFilters from './DistributorFilters.vue'
 import CopyCode from './CopyCode.vue'
 import SectionHeading from './SectionHeading.vue'
@@ -12,6 +14,9 @@ import { date, kg, labels, shortCode, useCollection, useDistributorData, type Co
 import { SPECIES_LABELS } from '../../types'
 
 const props = defineProps<{ packaging?: boolean }>()
+const mobile = inject('distributorMobile', ref(false))
+const workflowOpen = ref(false)
+watch(mobile, () => { workflowOpen.value = false })
 const collection = useCollection<DistributorTrip>(() => props.packaging ? 'packaging' : 'receipts')
 const { result, loading, error, query, load } = collection
 const states = computed(() => props.packaging ? ['WAITING', 'READY', 'ISSUED']
@@ -50,6 +55,7 @@ const metrics = computed(() => cards.value.map(card => ({
 function refresh() { void load(); void loadPending() }
 async function showWorkflow(id: string) {
   selectedId.value = id
+  if (mobile.value) { workflowOpen.value = true; return }
   await nextTick()
   workflowPanel.value?.focus({ preventScroll: true })
   workflowPanel.value?.scrollIntoView({ block: 'nearest' })
@@ -57,18 +63,19 @@ async function showWorkflow(id: string) {
 </script>
 
 <template>
-  <main class="dist dist-collection">
+  <main class="dist dist-collection" :aria-busy="loading || loadingPending">
     <PageHeader :title="packaging ? 'Đóng gói & kiểm định' : 'Hàng nhận'"
       :description="packaging ? 'Theo dõi hồ sơ đóng gói, kiểm định và điều kiện phát hành QR.' : 'Theo dõi chuyến hàng và xác nhận khối lượng thực nhận.'">
-      <template #actions><va-button preset="secondary" icon="refresh" :loading="loading" @click="refresh">Làm mới</va-button></template>
+      <template v-if="!mobile" #actions><va-button preset="secondary" icon="refresh" :loading="loading" @click="refresh">Làm mới</va-button></template>
     </PageHeader>
     <div class="dist-stack">
       <StatGrid v-if="result" :items="metrics" />
       <div class="dist-split">
       <DistributorFilters :collection="collection" :states="states" :item-label="packaging ? 'hồ sơ' : 'chuyến hàng'">
-        <p v-if="error" class="dist-error" role="alert">{{ error }}</p>
+        <va-button v-if="error" preset="secondary" @click="load">Tải lại danh sách</va-button>
         <LoadingState v-else-if="loading" />
         <EmptyState v-else-if="!result?.items.length" title="Không có kết quả phù hợp" description="Thay đổi bộ lọc để xem các hồ sơ khác." />
+        <ShipmentCards v-else-if="mobile" :items="result.items" :packaging="packaging" :query="query" @workflow="showWorkflow" />
         <div v-else class="dist-table-wrap" tabindex="0" role="region" :aria-label="packaging ? 'Bảng hồ sơ đóng gói' : 'Bảng chuyến hàng nhận'">
           <table class="dist-table dist-list-table">
             <thead><tr><th scope="col">Thủy sản / Chuyến và lô</th><th scope="col">Nguồn gửi</th><th scope="col">Ngày chuyển</th><th scope="col">{{ packaging ? 'Khối lượng' : 'Khối lượng gửi' }}</th><th v-if="!packaging" scope="col">Thực nhận</th><th scope="col">Trạng thái</th><th scope="col">Thao tác</th></tr></thead>
@@ -102,9 +109,13 @@ async function showWorkflow(id: string) {
       </DistributorFilters>
       <aside class="dist-aside dist-stack">
         <template v-if="packaging">
-          <section id="shipment-workflow" ref="workflowPanel" class="dist-card dist-pad dist-stack" tabindex="-1" aria-labelledby="shipment-workflow-title">
-            <SectionHeading id="shipment-workflow-title" icon="layers" title="Tiến trình lô hàng" tone="success"
+          <component :is="mobile ? FarmingDialog : 'section'" id="shipment-workflow" ref="workflowPanel"
+            v-bind="mobile ? { modelValue: workflowOpen, title: 'Tiến trình lô hàng', class: 'dist-sheet' }
+              : { class: 'dist-card dist-pad dist-stack', tabindex: -1, 'aria-labelledby': 'shipment-workflow-title' }"
+            @update:model-value="workflowOpen = $event">
+            <SectionHeading v-if="!mobile" id="shipment-workflow-title" icon="layers" title="Tiến trình lô hàng" tone="success"
               :description="selectedTrip ? shortCode(selectedTrip.lot?.lot_code || selectedTrip.transport_code) : undefined" />
+            <CopyCode v-else-if="selectedTrip" :code="selectedTrip.lot?.lot_code || selectedTrip.transport_code" />
             <LoadingState v-if="loading" />
             <EmptyState v-else-if="!selectedTrip" title="Chưa có hồ sơ để xem tiến trình" />
             <ol v-else class="workflow">
@@ -115,7 +126,8 @@ async function showWorkflow(id: string) {
                 </div>
               </li>
             </ol>
-          </section>
+            <template v-if="mobile" #actions><VaButton @click="workflowOpen = false">Đóng</VaButton></template>
+          </component>
           <section v-if="result" class="dist-card dist-pad dist-stack">
             <SectionHeading icon="fact_check" title="Việc cần hoàn tất" tone="success" />
             <ul class="dist-rows">
@@ -129,7 +141,7 @@ async function showWorkflow(id: string) {
         <template v-else>
         <section class="dist-card dist-pad dist-stack" :aria-busy="loadingPending">
           <SectionHeading icon="pending_actions" title="Cần xử lý ngay" tone="warning" description="Các chuyến hàng chờ xác nhận khối lượng." />
-          <p v-if="pendingError" class="dist-error" role="alert">{{ pendingError }}</p>
+          <va-button v-if="pendingError" preset="secondary" @click="loadPending">Tải lại chuyến chờ xác nhận</va-button>
           <LoadingState v-else-if="loadingPending" />
           <EmptyState v-else-if="!pending?.items.length" class="dist-empty-compact" heading="h3" title="Không có chuyến hàng chờ xác nhận" icon="inventory_2" />
           <ul v-else class="dist-rows">

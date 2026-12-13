@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onScopeDispose, ref, watch } from 'vue'
+import { computed, inject, onScopeDispose, ref, watch } from 'vue'
 import { VaButton } from 'vuestic-ui'
 import { api } from '../../api/client'
 import PageHeader from '../../components/PageHeader.vue'
@@ -9,7 +9,9 @@ import { SPECIES_LABELS } from '../../types'
 import SectionHeading from './SectionHeading.vue'
 import StatGrid from './StatGrid.vue'
 import CopyCode from './CopyCode.vue'
-import { date, errorMessage, kg, labels, shortCode, useDistributorData, type Collection, type DistributorQr, type DistributorTrip } from './workspace'
+import ShipmentCards from './ShipmentCards.vue'
+import { useAuthStore } from '../../stores/auth.store'
+import { date, kg, labels, loadError, shortCode, useDistributorData, type Collection, type DistributorQr, type DistributorTrip } from './workspace'
 
 defineOptions({ name: 'DistributorOverview' })
 
@@ -22,6 +24,9 @@ interface Overview {
   packaging: { id: string; transport_code: string; display_status: string }[]
   expiring: { trace_code: string; lot_code: string; public_expires_at: string }[]
 }
+const mobile = inject('distributorMobile', ref(false))
+const auth = useAuthStore()
+const selectedPoint = ref<number>()
 const result = ref<Overview>()
 const days = ref('30')
 const loading = ref(true)
@@ -36,10 +41,10 @@ async function load() {
   try {
     const response = await api.get<Overview>('/distributor/overview?days=' + days.value)
     if (current === version) result.value = response
-  } catch (cause) { if (current === version) error.value = errorMessage(cause) }
+  } catch (cause) { if (current === version) error.value = loadError(cause) }
   finally { if (current === version) loading.value = false }
 }
-watch(days, load, { immediate: true })
+watch(days, () => { selectedPoint.value = undefined; void load() }, { immediate: true })
 onScopeDispose(() => { version++ })
 function refresh() { void load(); void recent.load(); void packaging.load(); void qrCounts.load() }
 const metrics = computed(() => {
@@ -75,6 +80,13 @@ const chartPoints = computed(() => {
     y: 188 - Math.min(1, point.quantity / max.value) * 164,
   }))
 })
+const activePoint = computed(() => chartPoints.value[selectedPoint.value ?? -1])
+function selectPoint(event: MouseEvent) {
+  if (!mobile.value || !chartPoints.value.length) return
+  const bounds = (event.currentTarget as SVGElement).getBoundingClientRect()
+  const ratio = Math.min(1, Math.max(0, (event.clientX - bounds.left) / bounds.width))
+  selectedPoint.value = Math.round(ratio * (chartPoints.value.length - 1))
+}
 const linePath = computed(() => chartPoints.value.map((point, index) => `${index ? 'L' : 'M'}${point.x},${point.y}`).join(' '))
 const areaPath = computed(() => {
   const points = chartPoints.value
@@ -98,7 +110,7 @@ const tasks = computed(() => {
       note: `${shortCode(row.transport_code)} · Báo giao ${date(row.delivery_reported_at, true)}`, to: { name: 'receipt-detail', params: { transportId: row.id } } })),
     ...result.value.packaging.map(row => ({ key: row.id, icon: row.display_status === 'READY' ? 'qr_code_2' : 'inventory_2',
       title: row.display_status === 'READY' ? 'Sẵn sàng phát hành QR' : 'Chờ đóng gói & kiểm định',
-      note: `${shortCode(row.transport_code)} · ${labels[row.display_status]}`, to: { name: 'receipt-detail', params: { transportId: row.id }, query: { tab: row.display_status === 'READY' ? 'qr' : 'packaging' } } })),
+      note: `${shortCode(row.transport_code)} · ${labels[row.display_status]}`, to: { name: 'receipt-detail', params: { transportId: row.id }, query: { tab: row.display_status === 'READY' ? 'qr' : 'packaging', source: mobile.value ? 'packaging' : undefined } } })),
   ]
 })
 const dayOptions = [
@@ -109,7 +121,8 @@ const dayOptions = [
 </script>
 
 <template>
-  <main class="dist dist-stack">
+  <main class="dist dist-stack dist-overview" :aria-busy="loading || recent.loading.value || packaging.loading.value || qrCounts.loading.value">
+    <p v-if="mobile" class="dist-organization">{{ auth.organizationName || auth.fullName }}</p>
     <PageHeader title="Tổng quan vận hành" description="Theo dõi hoạt động tiếp nhận, đóng gói, quản lý mã QR và phân phối thủy sản.">
       <template #actions>
         <RouterLink class="dist-primary" :to="{ name: 'receipts', query: { status: 'PENDING' } }"><span class="material-icons" aria-hidden="true">inventory_2</span>Xác nhận hàng</RouterLink>
@@ -117,7 +130,7 @@ const dayOptions = [
         <RouterLink class="dist-button" :to="{ name: 'distributor-labels' }"><span class="material-icons" aria-hidden="true">print</span>In nhãn</RouterLink>
       </template>
     </PageHeader>
-    <div v-if="error" class="dist-error dist-row dist-between" role="alert">{{ error }} <va-button preset="secondary" @click="refresh">Thử lại</va-button></div>
+    <div v-if="error" class="dist-row"><va-button preset="secondary" @click="refresh">Thử lại tổng quan</va-button></div>
     <LoadingState v-if="loading && !result" />
     <template v-if="result">
       <StatGrid :items="metrics" />
@@ -129,7 +142,7 @@ const dayOptions = [
               <div class="range-select" role="group" aria-label="Khoảng thời gian">
                 <button v-for="option in dayOptions" :key="option.value" type="button" :aria-pressed="days === option.value" @click="days = option.value">{{ option.label }}</button>
               </div>
-              <va-button preset="secondary" icon="refresh" :loading="loading" aria-label="Làm mới dữ liệu tổng quan" title="Làm mới dữ liệu tổng quan" @click="refresh" />
+              <va-button v-if="!mobile" preset="secondary" icon="refresh" :loading="loading" aria-label="Làm mới dữ liệu tổng quan" title="Làm mới dữ liệu tổng quan" @click="refresh" />
             </div>
           </div>
           <LoadingState v-if="loading" />
@@ -142,17 +155,19 @@ const dayOptions = [
           <div class="chart-unit">Khối lượng (kg)</div>
           <div class="chart" role="img" :aria-label="`Biểu đồ khối lượng tiếp nhận trong ${days} ngày, tổng ${kg.format(sum)} kg`">
             <div class="axis" aria-hidden="true"><span v-for="level in chartLevels" :key="level.y" :style="{ top: level.y / 2 + '%' }">{{ kg.format(level.value) }}</span></div>
-            <svg class="chart-plot" viewBox="0 0 1000 200" preserveAspectRatio="none" aria-hidden="true">
+            <svg class="chart-plot" viewBox="0 0 1000 200" preserveAspectRatio="none" aria-hidden="true" @click="selectPoint">
               <defs><linearGradient id="received-area" x1="0%" x2="0%" y1="0%" y2="100%"><stop offset="0%" stop-color="currentColor" stop-opacity=".32" /><stop offset="100%" stop-color="currentColor" stop-opacity=".04" /></linearGradient></defs>
               <line v-for="level in chartLevels" :key="level.y" x1="0" :y1="level.y" x2="1000" :y2="level.y" />
               <path v-if="areaPath" :d="areaPath" fill="url(#received-area)" />
               <path v-if="linePath" :d="linePath" class="chart-line" />
+              <line v-if="mobile && activePoint" class="chart-guide" :x1="activePoint.x" :x2="activePoint.x" y1="24" y2="188" />
               <circle v-for="point in chartPoints" :key="point.day" :cx="point.x" :cy="point.y" r="3" class="chart-point">
                 <title>{{ date(point.day) }} · {{ kg.format(point.quantity) }} kg</title>
               </circle>
             </svg>
           </div>
-          <div class="axis-days" aria-hidden="true"><span v-for="point in chartTicks" :key="point.day">{{ date(point.day) }}</span></div>
+          <div class="axis-days" aria-hidden="true"><span v-for="point in (mobile && chartTicks.length > 3 ? [chartTicks[0]!, chartTicks[2]!, chartTicks[3]!] : chartTicks)" :key="point.day">{{ date(point.day) }}</span></div>
+          <output v-if="mobile && activePoint" class="chart-reading" aria-live="polite">{{ date(activePoint.day) }} · {{ kg.format(activePoint.quantity) }} kg</output>
           </div>
           </div>
           <details><summary>Xem bảng số liệu theo ngày</summary>
@@ -192,8 +207,9 @@ const dayOptions = [
             <RouterLink class="dist-link" :to="{ name: 'receipts' }">Xem tất cả →</RouterLink>
           </div>
           <LoadingState v-if="recent.loading.value" />
-          <p v-else-if="recent.error.value" class="dist-error" role="alert">{{ recent.error.value }} <va-button preset="secondary" @click="recent.load">Thử lại</va-button></p>
+          <div v-else-if="recent.error.value"><va-button preset="secondary" @click="recent.load">Tải lại chuyến gần đây</va-button></div>
           <EmptyState v-else-if="!recent.data.value?.items.length" title="Chưa có chuyến hàng" />
+          <ShipmentCards v-else-if="mobile" :items="recent.data.value.items.slice(0, 5)" />
           <div v-else class="dist-table-wrap" role="region" aria-label="Chuyến hàng gần đây" tabindex="0">
             <table class="dist-table dist-list-table recent-table">
               <thead><tr><th scope="col">Thủy sản / Chuyến và lô</th><th scope="col">Nguồn gửi</th><th scope="col">Ngày chuyển</th><th scope="col">Khối lượng gửi</th><th scope="col">Trạng thái</th><th scope="col">Thao tác</th></tr></thead>

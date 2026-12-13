@@ -3,18 +3,19 @@ import { computed, onBeforeUnmount, onMounted, shallowRef, useTemplateRef, watch
 import { VaToast } from 'vuestic-ui'
 import { activeDialog, toastLimit, visibleToasts, type Toast, type ToastKind } from './feedback'
 
-const props = defineProps<{ transporter?: boolean }>()
-const announcements = computed(() => activeDialog.value && !props.transporter ? [] : visibleToasts.value)
+const props = defineProps<{ transporter?: boolean; distributor?: boolean }>()
+const modalFeedback = computed(() => props.transporter || props.distributor)
+const announcements = computed(() => activeDialog.value && !modalFeedback.value ? [] : visibleToasts.value)
 const errors = computed(() => announcements.value.filter((toast) => toast.kind === 'error'))
 const updates = computed(() => announcements.value.filter((toast) => toast.kind !== 'error'))
 let mobile: MediaQueryList | undefined
 let observer: MutationObserver | undefined
 const modalTarget = shallowRef<HTMLElement>()
 const layer = useTemplateRef<HTMLDivElement>('layer')
-const transportModal = computed(() => props.transporter && modalTarget.value?.matches('dialog:modal'))
+const transportModal = computed(() => modalFeedback.value && modalTarget.value?.matches('dialog:modal'))
 function syncModalTarget() {
   if (!visibleToasts.value.length && !modalTarget.value) return
-  const feedback = props.transporter ? document.querySelector<HTMLDialogElement>('dialog.feedback-dialog:modal') : null
+  const feedback = modalFeedback.value ? document.querySelector<HTMLDialogElement>('dialog.feedback-dialog:modal') : null
   const native = feedback ?? [...document.querySelectorAll<HTMLDialogElement>('dialog:modal:not(.feedback-dialog)')].at(-1)
   const vuestic = [...document.querySelectorAll<HTMLElement>('.va-modal__dialog')]
     .filter((dialog) => dialog.getClientRects().length > 0).at(-1)
@@ -29,7 +30,7 @@ onMounted(() => {
   observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open'] })
   syncModalTarget()
 })
-watch([visibleToasts, () => props.transporter], syncModalTarget, { flush: 'post' })
+watch([visibleToasts, modalFeedback], syncModalTarget, { flush: 'post' })
 watch([transportModal, modalTarget], ([open]) => {
   const element = layer.value
   if (!open || !element?.isConnected || !element.showPopover) return

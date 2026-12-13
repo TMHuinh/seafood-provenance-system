@@ -10,7 +10,7 @@ import { ROLE_LABELS } from '../types'
 import FarmingDialog from './farming/FarmingDialog.vue'
 import { farmingNavigation, matchesFarmingRoute } from './farming/farming-navigation'
 
-const props = defineProps<{ collapsed?: boolean; transporterMobile?: boolean }>()
+const props = defineProps<{ collapsed?: boolean; transporterMobile?: boolean; distributorMobile?: boolean }>()
 const emit = defineEmits<{ 'toggle-sidebar': [] }>()
 
 const router = useRouter()
@@ -32,7 +32,7 @@ const farmerSheetOpen = computed({
   set: (open: boolean) => { if (!open) farmerSheet.value = undefined },
 })
 const transportHistory = computed(() => route.name === 'transports' && route.query.tab === 'history')
-watch(() => props.transporterMobile, (mobile, wasMobile) => {
+watch(() => props.transporterMobile || props.distributorMobile, (mobile, wasMobile) => {
   if (wasMobile && !mobile) farmerSheetOpen.value = false
 })
 const mobileToggle = ref<HTMLButtonElement | null>(null)
@@ -46,11 +46,11 @@ watch(
   () => {
     if (mobileMenuOpen.value) {
       mobileMenuOpen.value = false
-      document.getElementById('main-content')?.focus()
+      document.getElementById('main-content')?.focus({ preventScroll: props.distributorMobile })
     }
     if (farmerSheetOpen.value) {
       farmerSheetOpen.value = false
-      document.getElementById('main-content')?.focus()
+      document.getElementById('main-content')?.focus({ preventScroll: props.distributorMobile })
     }
     if (accountMenu.value) accountMenu.value.open = false
   },
@@ -369,7 +369,7 @@ async function handleHome() {
   </header>
   <header v-if="showNavbar && isAuthenticated" class="workspace-topbar" :class="{ 'is-distributor': usesDrawer, 'farmer-topbar': isFarmer }">
     <div class="topbar-leading">
-      <button v-if="isDistributor" ref="distributorToggle" type="button" class="distributor-mobile-toggle sidebar-toggle"
+      <button v-if="isDistributor && !distributorMobile" ref="distributorToggle" type="button" class="distributor-mobile-toggle sidebar-toggle"
         aria-label="Mở điều hướng" :aria-expanded="mobileMenuOpen" aria-controls="workspace-navigation" @click="openDistributorNavigation">
         <va-icon name="menu" size="22px" aria-hidden="true" />
       </button>
@@ -388,8 +388,9 @@ async function handleHome() {
         :to="{ name: mobileParent.name, params: mobileParent.params }">
         <VaIcon name="arrow_back" aria-hidden="true" />
       </RouterLink>
-      <RouterLink v-else-if="isFarmer || transporterMobile" class="farmer-mobile-brand" :to="{ name: 'home' }" aria-label="Thủy sản Xanh — Trang chủ">
+      <RouterLink v-else-if="isFarmer || transporterMobile || distributorMobile" class="farmer-mobile-brand" :to="{ name: 'home' }" aria-label="Thủy sản Xanh — Trang chủ">
         <img src="/logo.png" alt="" width="32" height="32" />
+        <span v-if="distributorMobile"><strong>Thủy sản Xanh</strong><small>Nhà phân phối</small></span>
       </RouterLink>
       <nav class="breadcrumbs" aria-label="Vị trí hiện tại">
         <ol>
@@ -446,8 +447,16 @@ async function handleHome() {
       </div>
     </details>
   </header>
-  <nav v-if="showNavbar && isAuthenticated && (isFarmer || transporterMobile)" class="farmer-bottom-nav" aria-label="Điều hướng nhanh">
-    <RouterLink :to="{ name: 'home' }" :class="{ active: route.name === 'home' }">
+  <nav v-if="showNavbar && isAuthenticated && (isFarmer || transporterMobile || distributorMobile)" class="farmer-bottom-nav" aria-label="Điều hướng nhanh">
+    <template v-if="distributorMobile">
+      <RouterLink v-for="item in navigation.filter(item => item.name !== 'distributor-labels')" :key="item.name"
+        :to="{ name: item.name }" :class="{ active: item.active && !farmerSheetOpen }"
+        :aria-current="item.active ? 'location' : undefined">
+        <VaIcon :name="item.name === 'distributor-packaging' ? 'inventory' : item.icon" aria-hidden="true" />
+        <span>{{ item.name === 'distributor-packaging' ? 'Đóng gói' : item.name === 'distributor-qr' ? 'QR' : item.label }}</span>
+      </RouterLink>
+    </template>
+    <RouterLink v-else :to="{ name: 'home' }" :class="{ active: route.name === 'home' }">
       <VaIcon name="dashboard" aria-hidden="true" /><span>Tổng quan</span>
     </RouterLink>
     <template v-if="transporterMobile">
@@ -474,22 +483,24 @@ async function handleHome() {
       <VaIcon name="agriculture" aria-hidden="true" /><span>Thu hoạch</span>
     </RouterLink>
     <button type="button" aria-haspopup="dialog" :aria-expanded="farmerSheet === 'more'"
-      :class="{ active: route.name === 'personal-profile' || (transporterMobile && farmerSheetOpen) || (isFarmer && !farmerLotsInHarvest && farmerMore.some(item => item.active)) }" @click="farmerSheet = 'more'">
+      :aria-current="distributorMobile && ['distributor-labels', 'personal-profile'].includes(String(route.name)) ? 'location' : undefined"
+      :class="{ active: route.name === 'personal-profile' || ((transporterMobile || distributorMobile) && farmerSheetOpen) || (distributorMobile && route.name === 'distributor-labels') || (isFarmer && !farmerLotsInHarvest && farmerMore.some(item => item.active)) }" @click="farmerSheet = 'more'">
       <VaIcon name="more_horiz" aria-hidden="true" /><span>Thêm</span>
     </button>
   </nav>
-  <FarmingDialog v-if="showNavbar && isAuthenticated && (isFarmer || transporterMobile)" v-model="farmerSheetOpen" class="farmer-nav-sheet"
+  <FarmingDialog v-if="showNavbar && isAuthenticated && (isFarmer || transporterMobile || distributorMobile)" v-model="farmerSheetOpen" class="farmer-nav-sheet"
     :title="farmerSheet === 'production' ? 'Sản xuất' : 'Thêm'">
-    <div v-if="transporterMobile" class="transporter-account">
+    <div v-if="transporterMobile || distributorMobile" class="transporter-account">
       <span class="user-avatar" aria-hidden="true">{{ initials || '·' }}</span>
       <div>
         <strong>{{ authStore.fullName }}</strong>
         <small>{{ roleName }}</small>
+        <small v-if="distributorMobile && orgName">{{ orgName }}</small>
         <small v-if="authStore.user?.email">{{ authStore.user.email }}</small>
       </div>
     </div>
     <nav :aria-label="farmerSheet === 'production' ? 'Sản xuất' : 'Chức năng khác'">
-      <RouterLink v-for="item in (transporterMobile ? [] : farmerSheet === 'production' ? farmerProduction : farmerMore)" :key="item.name"
+      <RouterLink v-for="item in (distributorMobile ? navigation.filter(item => item.name === 'distributor-labels') : transporterMobile ? [] : farmerSheet === 'production' ? farmerProduction : farmerMore)" :key="item.name"
         :class="{ active: item.active }" :aria-current="item.active ? 'page' : undefined"
         :to="{ name: item.name, params: 'orgId' in item ? { orgId: String(item.orgId) } : {} }" @click="farmerSheetOpen = false">
         <VaIcon :name="item.icon" aria-hidden="true" />{{ item.label }}<VaIcon name="chevron_right" aria-hidden="true" />
@@ -497,7 +508,7 @@ async function handleHome() {
       <RouterLink v-if="farmerSheet === 'more'" :to="{ name: 'personal-profile' }" @click="farmerSheetOpen = false">
         <VaIcon name="person" aria-hidden="true" />Hồ sơ cá nhân<VaIcon name="chevron_right" aria-hidden="true" />
       </RouterLink>
-      <button v-if="transporterMobile" type="button" class="account-logout" @click="farmerSheetOpen = false; handleLogout()">
+      <button v-if="transporterMobile || distributorMobile" type="button" class="account-logout" @click="farmerSheetOpen = false; handleLogout()">
         <VaIcon name="logout" aria-hidden="true" /> Đăng xuất
       </button>
     </nav>

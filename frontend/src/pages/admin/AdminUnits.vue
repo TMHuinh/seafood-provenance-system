@@ -4,7 +4,7 @@ import { useRoute } from 'vue-router'
 import AdminPage from './AdminPage.vue'
 import AdminResults from './AdminResults.vue'
 import AdminBadge from './AdminBadge.vue'
-import { label, number, useAdminData, useAdminQuery, type Page } from './admin-data'
+import { followRow, label, number, useAdminData, useAdminQuery, type Page } from './admin-data'
 interface Unit {
   id: string; name: string; type: string; address: string | null; status: boolean; farm_count: number
   phone: string | null; email: string | null; tax_code: string | null; representative: string | null; certification: string | null
@@ -53,9 +53,9 @@ watch(() => [value('search'), value('type')], ([s, t]) => { search.value = s ?? 
       </article>
       <div v-else-if="data" class="admin-table-wrap"><table class="admin-table admin-card-table" role="table" aria-label="Danh sách đơn vị">
         <thead><tr><th>Đơn vị</th><th>Loại đơn vị</th><th>Trạng thái</th><th>Cơ sở</th></tr></thead>
-        <tbody><tr v-for="unit in data.items" :key="unit.id">
+        <tbody><tr v-for="unit in data.items" :key="unit.id" @click="followRow">
           <td class="admin-cell-main"><div class="admin-avatar"><span class="material-icons" aria-hidden="true">{{ unit.type === 'FARMING_UNIT' ? 'water' : 'corporate_fare' }}</span>
-            <div><RouterLink :to="{ name: 'admin-units', params: { id: unit.id } }">{{ unit.name }}</RouterLink><small>{{ unit.address || 'Chưa có địa chỉ' }}</small></div></div></td>
+            <div><RouterLink class="admin-row-link" :to="{ name: 'admin-units', params: { id: unit.id } }">{{ unit.name }}</RouterLink><small>{{ unit.address || 'Chưa có địa chỉ' }}</small></div></div></td>
           <td data-label="Loại đơn vị"><AdminBadge :status="unit.type" /><small v-if="unit.activities.length">{{ unit.activities.map(label).join(', ') }}</small></td>
           <td data-label="Trạng thái"><AdminBadge :status="unit.status ? 'ACTIVE' : 'INACTIVE'" /></td><td data-label="Cơ sở">{{ number(unit.farm_count) }}</td>
         </tr></tbody>

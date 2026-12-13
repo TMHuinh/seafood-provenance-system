@@ -5,7 +5,7 @@ import { shortCode } from '../distributor/workspace'
 import AdminPage from './AdminPage.vue'
 import AdminResults from './AdminResults.vue'
 import AdminBadge from './AdminBadge.vue'
-import { date, label, number, qrLabel, useAdminData, useAdminQuery, type Page } from './admin-data'
+import { date, followRow, label, number, qrLabel, useAdminData, useAdminQuery, type Page } from './admin-data'
 interface Trip { code: string; status: string; recipient: string | null; receipt: string | null; inspection: string | null }
 interface Lot extends LotItem { trips: Trip[]; codes: { code: string; status: string }[] }
 const { value, update, url } = useAdminQuery()
@@ -34,8 +34,8 @@ const options = useAdminData<LotOptions>(() => url('/lots/options', ['organizati
     <AdminResults :busy="busy" :error="error" :count="data?.count" :page="Number(value('page') || 1)" @retry="load" @page="update({ page: String($event) })">
       <div v-if="data" class="admin-table-wrap" role="region" aria-label="Bảng lô thủy sản" tabindex="0"><table class="admin-table admin-card-table" role="table" aria-label="Danh sách lô">
         <thead><tr><th>Mã lô</th><th>Nguồn gốc</th><th class="admin-number">Khối lượng</th><th>Trạng thái</th><th>Vận chuyển &amp; Kiểm định</th><th>Mã QR</th></tr></thead>
-        <tbody><tr v-for="lot in data.items" :key="lot.id">
-          <td class="admin-cell-main"><RouterLink class="admin-code" :title="lot.lotCode" :aria-label="`Xem hồ sơ ${lot.lotCode}`" :to="{ name: 'admin-trace', params: { id: lot.id } }">{{ shortCode(lot.lotCode) }}</RouterLink><small>{{ date(lot.harvestDate) }} · {{ label(lot.species) }}</small></td>
+        <tbody><tr v-for="lot in data.items" :key="lot.id" @click="followRow">
+          <td class="admin-cell-main"><RouterLink class="admin-code admin-row-link" :title="lot.lotCode" :aria-label="`Xem hồ sơ ${lot.lotCode}`" :to="{ name: 'admin-trace', params: { id: lot.id } }">{{ shortCode(lot.lotCode) }}</RouterLink><small>{{ date(lot.harvestDate) }} · {{ label(lot.species) }}</small></td>
           <td data-label="Nguồn gốc"><strong>{{ lot.farm.name }}</strong><small :title="lot.batch.code">{{ lot.pond.name }} · {{ shortCode(lot.batch.code) }}</small></td>
           <td class="admin-number" data-label="Khối lượng"><strong>{{ number(lot.quantity) }} kg</strong></td><td data-label="Trạng thái"><AdminBadge :status="lot.status" /></td>
           <td data-label="Vận chuyển và kiểm định"><ul v-if="lot.trips.length"><li v-for="trip in lot.trips" :key="trip.code"><strong class="admin-code" :title="trip.code">{{ shortCode(trip.code) }}</strong>

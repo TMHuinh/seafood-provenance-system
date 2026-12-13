@@ -4,7 +4,7 @@ import { useRoute } from 'vue-router'
 import AdminPage from './AdminPage.vue'
 import AdminResults from './AdminResults.vue'
 import AdminBadge from './AdminBadge.vue'
-import { date, label, number, useAdminData, useAdminQuery, type Page } from './admin-data'
+import { date, followRow, label, number, useAdminData, useAdminQuery, type Page } from './admin-data'
 
 interface FarmRow {
   id: string; name?: string; code?: string; unit?: string; address?: string; status?: string | boolean
@@ -99,15 +99,15 @@ const related = useAdminData<Page<FarmRow>>(() => context.value?.path ?? null)
     <AdminResults :busy="busy" :error="error" :count="data?.count" :page="Number(value('page') || 1)" @retry="load" @page="update({ page: String($event) })">
       <div v-if="data" class="admin-table-wrap" role="region" aria-label="Bảng hồ sơ nuôi trồng" tabindex="0"><table class="admin-table">
         <thead><tr><th v-for="heading in headings" :key="heading">{{ heading }}</th></tr></thead>
-        <tbody><tr v-for="row in data.items" :key="row.id">
+        <tbody><tr v-for="row in data.items" :key="row.id" @click="followRow">
           <template v-if="nextLevel">
-            <td><RouterLink :to="{ name: 'admin-farming', params: { level: nextLevel, id: row.id } }">{{ row.name || row.code }}</RouterLink><small v-if="row.address">{{ row.address }}</small></td>
+            <td><RouterLink class="admin-row-link" :to="{ name: 'admin-farming', params: { level: nextLevel, id: row.id } }">{{ row.name || row.code }}</RouterLink><small v-if="row.address">{{ row.address }}</small></td>
             <template v-if="nextLevel === 'batches'"><td>{{ label(row.species) }}</td><td>{{ date(row.stocking_date) }}</td><td><AdminBadge :status="statusText(row.status)" /></td></template>
             <template v-else><td>{{ row.unit || row.code || '—' }}</td><td><AdminBadge :status="statusText(row.status)" /></td><td>{{ number(row.pond_count ?? row.batch_count ?? 0) }}</td></template>
           </template>
           <template v-else-if="section === 'harvests'">
             <td>{{ date(row.harvest_date) }}</td><td>{{ number(row.quantity ?? 0) }} kg</td><td>{{ row.is_final ? 'Đợt cuối' : 'Thu một phần' }}</td>
-            <td><RouterLink v-if="row.lot_id" :to="{ name: 'admin-trace', params: { id: row.lot_id } }">{{ row.lot_code }}</RouterLink><span v-else>—</span></td>
+            <td><RouterLink v-if="row.lot_id" class="admin-row-link" :to="{ name: 'admin-trace', params: { id: row.lot_id } }">{{ row.lot_code }}</RouterLink><span v-else>—</span></td>
           </template>
           <template v-else-if="section === 'history'"><td>{{ row.version_number }}</td><td>{{ date(row.created_at, true) }}</td><td>{{ row.correction_reason || 'Khởi tạo vụ nuôi' }}</td></template>
           <template v-else>

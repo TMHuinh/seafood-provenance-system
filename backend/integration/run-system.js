@@ -863,10 +863,26 @@ async function main() {
     const downloaded = adminPage.waitForEvent('download')
     await adminPage.getByRole('button', { name: 'Xuất CSV' }).click()
     assert.equal((await downloaded).suggestedFilename(), 'san-luong-2026-02-01-2026-02-28.csv')
+    await adminPage.goto(webUrl + '/admin/units')
+    await adminPage.getByRole('row').filter({ hasText: org.name }).getByRole('cell').last().click()
+    await adminPage.waitForURL(`**/admin/units/${org.id}`)
+    await adminPage.getByRole('link', { name: 'Xem cơ sở' }).click()
+    await adminPage.getByRole('row').filter({ hasText: farm.farm_name }).getByRole('cell').last().click()
+    await adminPage.waitForURL(`**/admin/farming/farms/${farm.id}`)
+    await adminPage.getByRole('row').filter({ hasText: pond.pond_name }).getByRole('cell').last().click()
+    await adminPage.waitForURL(`**/admin/farming/ponds/${pond.id}`)
+    await adminPage.getByRole('row').filter({ hasText: batch.batch_code }).getByRole('cell').last().click()
+    await adminPage.waitForURL(`**/admin/farming/batches/${batch.id}`)
     await adminPage.setViewportSize({ width: 390, height: 844 })
     await adminPage.goto(webUrl + '/admin/lots')
     await adminPage.locator('.admin-page .admin-table').waitFor()
     assert.ok(await adminPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+    const lotRow = adminPage.getByRole('row').filter({ has: adminPage.getByRole('link', { name: `Xem hồ sơ ${finalLot.lot_code}`, exact: true }) })
+    await lotRow.locator('a').filter({ hasText: 'Đang công khai' }).first().click()
+    await adminPage.waitForURL(/\/admin\/trace\?code=/)
+    await adminPage.goBack()
+    await lotRow.getByRole('cell').filter({ hasText: '7,5 kg' }).click()
+    await adminPage.waitForURL(`**/admin/trace/${finalLot.id}`)
   } finally {
     await adminContext.close()
   }
@@ -1439,6 +1455,39 @@ async function main() {
   await occupancyNotice.getByText(following.batch_code, { exact: true }).waitFor()
   assert.equal(await page.getByRole('button', { name: 'Thêm vụ nuôi', exact: true }).isDisabled(), true)
   pass('one batch per pond, concurrent create and final harvest, cancellation and inclusive Vietnam calendar days')
+
+  await api('PATCH', '/auth/me', null, { fullName: 'Không có phiên' }, 401)
+  const alternate = (await api('GET', '/auth/me', stranger.token)).user
+  for (const changes of [{ id: alternate.id }, { role: 'ADMIN' }, { status: false },
+    { email: 'other@seafood.test' }, { organizationId: otherOrg.id }, { fullName: ' ' }, { phone: 123 }]) {
+    await api('PATCH', '/auth/me', farmer.token, { fullName: 'Tên không được lưu', ...changes }, 400)
+  }
+  assert.deepEqual((await api('GET', '/auth/me', stranger.token)).user, alternate)
+  for (const session of [farmer, employee, transporter, distributor, admin]) {
+    const previous = (await api('GET', '/auth/me', session.token)).user
+    const { user } = await api('PATCH', '/auth/me', session.token, { fullName: '  Hồ sơ đã cập nhật  ', phone: '  0912345678 ' })
+    assert.equal(user.id, previous.id)
+    assert.equal(user.role, previous.role)
+    assert.equal(user.email, previous.email)
+    assert.equal(user.organization_id, previous.organization_id)
+    assert.equal(user.full_name, 'Hồ sơ đã cập nhật')
+    assert.equal(user.phone, '0912345678')
+    assert.equal((await api('PATCH', '/auth/me', session.token, { phone: null })).user.phone, null)
+    assert.equal((await api('GET', '/auth/me', session.token)).user.full_name, user.full_name)
+  }
+  pass('authenticated users can only edit their own name and phone across all account roles')
+
+  await page.goto(webUrl + '/profile')
+  const profile = page.getByRole('region', { name: 'Thông tin tài khoản' })
+  await profile.getByRole('button', { name: 'Chỉnh sửa', exact: true }).click()
+  await profile.getByLabel('Họ và tên').fill('Chủ cơ sở đã cập nhật')
+  await profile.getByLabel('Số điện thoại').fill('0987654321')
+  await profile.getByRole('button', { name: 'Lưu thay đổi' }).click()
+  await profile.getByRole('status').getByText('Đã cập nhật thông tin cá nhân.').waitFor()
+  await page.getByLabel('Tài khoản · Chủ cơ sở đã cập nhật').waitFor()
+  await page.reload()
+  await profile.getByText('0987654321', { exact: true }).waitFor()
+  pass('personal profile saves edits, updates the workspace header and survives reload')
 
   console.log(`\n${checks.length} system checks passed (real local PostgreSQL/Auth/PostgREST/EVM/browser).`)
 }

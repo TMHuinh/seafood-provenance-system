@@ -236,6 +236,32 @@ async function getMe(userId) {
   return personalProfile(profile)
 }
 
+async function updateMe(userId, input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw createHttpError('Thông tin hồ sơ không hợp lệ')
+  }
+  const fields = Object.keys(input)
+  if (!fields.length || fields.some(field => field !== 'fullName' && field !== 'phone')) {
+    throw createHttpError('Chỉ được cập nhật họ tên và số điện thoại')
+  }
+  const changes = {}
+  if (Object.hasOwn(input, 'fullName')) {
+    if (typeof input.fullName !== 'string' || !input.fullName.trim() || input.fullName.trim().length > 255) {
+      throw createHttpError('Họ tên không được để trống và tối đa 255 ký tự')
+    }
+    changes.fullName = input.fullName.trim()
+  }
+  if (Object.hasOwn(input, 'phone')) {
+    if (input.phone !== null && (typeof input.phone !== 'string' || input.phone.trim().length > 20)) {
+      throw createHttpError('Số điện thoại phải là văn bản và tối đa 20 ký tự')
+    }
+    changes.phone = input.phone?.trim() || null
+  }
+  const profile = await authRepository.updateOwnProfile(userId, changes)
+  if (!profile) throw Object.assign(createHttpError('Tài khoản đã bị khóa hoặc ngừng hoạt động', 403), { code: 'ACCOUNT_DISABLED' })
+  return personalProfile(profile)
+}
+
 async function logout(token) {
   const { error } = await supabase.auth.admin.signOut(token, 'local')
   if (error) throw mapAuthError(error)
@@ -251,6 +277,7 @@ module.exports = {
   register,
   resetPassword,
   staffSetup,
+  updateMe,
   updateUser,
   USER_ROLES,
 }

@@ -7,7 +7,7 @@ import AdminResults from './AdminResults.vue'
 import AdminMetric from './AdminMetric.vue'
 import AdminBars from './AdminBars.vue'
 import AdminBreakdown from './AdminBreakdown.vue'
-import { date, label, number, useAdminData, useAdminQuery } from './admin-data'
+import { date, followRow, label, number, useAdminData, useAdminQuery } from './admin-data'
 interface Report extends ProductionResponse {
   unitActivity: { organization_id: string | null; name: string | null; quantity: string; harvests: number; trips: number; receipts: number }[]
 }
@@ -95,15 +95,15 @@ function exportCsv() {
       <section class="admin-panel"><h2>Sản lượng theo tháng</h2><AdminBars :items="monthSeries" /></section>
       <section class="admin-panel"><h2>Sản lượng theo cơ sở</h2>
         <div v-if="data.byFarm.length" class="admin-table-wrap" role="region" aria-label="Bảng sản lượng theo cơ sở" tabindex="0"><table class="admin-table"><thead><tr><th>Cơ sở nuôi</th><th class="admin-number">Sản lượng</th><th class="admin-number">Lần thu hoạch</th></tr></thead>
-          <tbody><tr v-for="row in data.byFarm" :key="row.farmId"><td><RouterLink :to="{ name: 'admin-farming', params: { level: 'farms', id: row.farmId } }">{{ row.farmName }}</RouterLink></td><td class="admin-number">{{ number(row.quantity) }} kg</td><td class="admin-number">{{ number(row.harvestCount) }}</td></tr></tbody>
+          <tbody><tr v-for="row in data.byFarm" :key="row.farmId" @click="followRow"><td><RouterLink class="admin-row-link" :to="{ name: 'admin-farming', params: { level: 'farms', id: row.farmId } }">{{ row.farmName }}</RouterLink></td><td class="admin-number">{{ number(row.quantity) }} kg</td><td class="admin-number">{{ number(row.harvestCount) }}</td></tr></tbody>
         </table></div><p v-else class="admin-muted">Chưa có dữ liệu theo cơ sở.</p>
       </section>
       <section class="admin-panel"><h2>Hoạt động của các đơn vị</h2>
         <p class="admin-muted">Chuyến phụ trách và chuyến đã nhận được tính trên các lô thu hoạch trong kỳ.</p>
         <div v-if="data.unitActivity.length" class="admin-table-wrap" role="region" aria-label="Bảng hoạt động của các đơn vị" tabindex="0"><table class="admin-table">
           <thead><tr><th>Đơn vị</th><th>Sản lượng</th><th>Lần thu hoạch</th><th>Chuyến phụ trách</th><th>Chuyến đã nhận</th></tr></thead>
-          <tbody><tr v-for="row in data.unitActivity" :key="row.organization_id || 'none'">
-            <td><RouterLink v-if="row.organization_id" :to="{ name: 'admin-units', params: { id: row.organization_id } }">{{ row.name }}</RouterLink><span v-else>Chưa gắn đơn vị</span></td>
+          <tbody><tr v-for="row in data.unitActivity" :key="row.organization_id || 'none'" @click="followRow">
+            <td><RouterLink v-if="row.organization_id" class="admin-row-link" :to="{ name: 'admin-units', params: { id: row.organization_id } }">{{ row.name }}</RouterLink><span v-else>Chưa gắn đơn vị</span></td>
             <td>{{ number(row.quantity) }} kg</td><td>{{ number(row.harvests) }}</td><td>{{ number(row.trips) }}</td><td>{{ number(row.receipts) }}</td>
           </tr></tbody>
         </table></div><p v-else class="admin-muted">Chưa có hoạt động trong kỳ đã chọn.</p>

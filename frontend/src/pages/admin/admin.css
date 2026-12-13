@@ -66,6 +66,8 @@
 .admin-table td { font-variant-numeric: tabular-nums; }
 .admin-table tbody tr:last-child td { border-bottom: 0; }
 .admin-table tbody tr:hover td { background: color-mix(in srgb, var(--app-primary-soft) 28%, var(--app-surface)); }
+.admin-table tr:has(.admin-row-link) { cursor: pointer; }
+.admin-table tr:has(.admin-row-link:focus-visible) { background: var(--app-primary-soft); }
 .admin-table td small { display: block; margin-top: 4px; color: var(--app-muted); font-size: var(--app-text-xs); overflow-wrap: anywhere; }
 .admin-table td ul { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }
 .admin-table .admin-number { white-space: nowrap; text-align: right; }

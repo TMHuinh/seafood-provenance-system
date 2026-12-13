@@ -106,6 +106,13 @@ export const useAuthStore = defineStore('auth', {
       }
     },
 
+    async updateProfile(changes: { fullName?: string; phone?: string | null }): Promise<void> {
+      const current = captureSession()
+      const result = await api.patch<{ user: UserProfile }>('/auth/me', changes)
+      if (!current()) throw new StaleRequestError()
+      this.user = result.user
+    },
+
     async logout(): Promise<void> {
       const current = captureSession()
       clearStaffActivation()

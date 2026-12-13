@@ -13,6 +13,7 @@ router.post('/reset-password', authController.resetPassword)
 router.get('/users', requireAuth, requireAdmin, authController.listUsers)
 router.patch('/users/:userId', requireAuth, requireAdmin, authController.updateUser)
 router.get('/me', requireAuth, authController.me)
+router.patch('/me', requireAuth, authController.updateMe)
 router.post('/logout', requireAuth, authController.logout)
 
 module.exports = router

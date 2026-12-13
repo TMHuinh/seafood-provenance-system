@@ -1,5 +1,6 @@
 const supabase = require('../../config/supabase')
-const { withTransaction } = require('../../config/postgres')
+const db = require('../../config/postgres')
+const { withTransaction } = db
 const { one, lockProfiles, audit } = require('../organizations/organizations.repository')
 
 async function findProfileById(userId) {
@@ -39,6 +40,19 @@ async function listProfiles() {
 
   if (error) throw error
   return data
+}
+
+function updateOwnProfile(userId, { fullName, phone }) {
+  return one(db, `
+    WITH updated AS (
+      UPDATE public.user_profiles
+      SET full_name=COALESCE($2,full_name), phone=CASE WHEN $3 THEN $4 ELSE phone END,
+        updated_at=clock_timestamp()
+      WHERE id=$1 AND status RETURNING *
+    )
+    SELECT u.*,to_jsonb(o) AS organization FROM updated u
+    LEFT JOIN public.organizations o ON o.id=u.organization_id
+  `, [userId, fullName ?? null, phone !== undefined, phone ?? null])
 }
 
 function updateProfile(userId, changes, actorId, auditReason) {
@@ -127,6 +141,7 @@ function createProfile(authUser, profile, { retry = false } = {}) {
 }
 
 module.exports = {
+  updateOwnProfile,
   createProfile,
   findProfileByEmail,
   findProfileById,

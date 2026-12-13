@@ -9,6 +9,16 @@ export interface Page<T> {
 }
 
 export const pageSize = 12
+export function followRow(event: MouseEvent) {
+  const row = event.currentTarget
+  const target = event.target
+  if (!(row instanceof HTMLElement) || !(target instanceof Element) || event.defaultPrevented
+    || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey
+    || target.closest('a, button, input, select, textarea, label, details, [role="button"], [contenteditable]')) return
+  const selection = window.getSelection()
+  if (selection?.type === 'Range' && row.contains(selection.anchorNode)) return
+  row.querySelector<HTMLAnchorElement>('a.admin-row-link')?.click()
+}
 export const errorText = (cause: unknown) => cause instanceof Error ? cause.message : 'Không thể tải dữ liệu.'
 
 export function useAdminData<T>(path: MaybeRefOrGetter<string | null>) {

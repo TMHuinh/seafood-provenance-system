@@ -18,12 +18,14 @@ export function traceSourceTarget(
 ): { id: string; log?: PublicTrace['logs'][number] } | undefined {
   const { section, sourceKeys } = source
   if (section === 'origin' || section === 'lot-title' || section === 'verification') return { id: section }
-  if (!sourceKeys?.length) return
   if (source.sectionSummary) {
     const keys = Object.values(trace.summaryKeys?.[source.label] ?? {})
-    if (sourceKeys.every(key => keys.includes(key))) return { id: section === 'journal' ? 'care' : section }
+    if (sourceKeys?.every(key => keys.includes(key))) {
+      return { id: section === 'journal' ? 'care' : section }
+    }
     return
   }
+  if (!sourceKeys?.length) return
 
   if (section === 'journal') {
     const log = trace.logs.find(item =>

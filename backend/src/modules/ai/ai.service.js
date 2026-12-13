@@ -28,7 +28,7 @@ function unavailable() {
 }
 
 function createAiService({ provider, timeoutMs = 12_000 } = {}) {
-  async function generate({ name, instructions, input, schema, validate, observe = () => {} }) {
+  async function generate({ name, instructions, input, schema, validate, observe = () => {}, budgetMs = timeoutMs }) {
     if (!provider) throw unavailable()
     const content = JSON.stringify(input)
     if (Buffer.byteLength(content) + Buffer.byteLength(instructions) > MAX_INPUT_BYTES) {
@@ -37,14 +37,15 @@ function createAiService({ provider, timeoutMs = 12_000 } = {}) {
     }
 
     const controller = new AbortController()
-    const expiresAt = performance.now() + timeoutMs
+    const budget = Math.min(timeoutMs, budgetMs)
+    const expiresAt = performance.now() + budget
     let timer
     try {
       const deadline = new Promise((_, reject) => {
         timer = setTimeout(() => {
           reject(providerError('AI_TIMEOUT'))
           controller.abort()
-        }, timeoutMs)
+        }, budget)
       })
       let retryJson = false
       for (let attempt = 1; attempt <= 2; attempt++) {
@@ -80,6 +81,9 @@ function createAiService({ provider, timeoutMs = 12_000 } = {}) {
     } catch (error) {
       if (error?.code === PROVIDER_QUOTA_EXHAUSTED) {
         throw Object.assign(unavailable(), { code: 'AI_QUOTA_EXHAUSTED' })
+      }
+      if (error?.code === 'PROVIDER_OUTPUT_SCHEMA') {
+        throw Object.assign(unavailable(), { providerCode: error.code })
       }
       throw unavailable()
     } finally {

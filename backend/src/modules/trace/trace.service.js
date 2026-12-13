@@ -75,7 +75,7 @@ function createTraceService(repo, { read } = {}, { timeoutMs = 2500, now = Date.
     if (!qr) fail('Không tìm thấy mã truy xuất', 404)
     return publicStatus(qr, now())
   }
-  async function publicTrace(code, evidenceVersions, { measure = direct, history = true } = {}) {
+  async function publicTrace(code, evidenceVersions, { measure = direct, history = true, evidenceScopes } = {}) {
     validateTraceCode(code)
     const qr = await measure('qr_db', () => repo.findQr(code))
     if (!qr) fail('Không tìm thấy mã truy xuất', 404)
@@ -96,6 +96,7 @@ function createTraceService(repo, { read } = {}, { timeoutMs = 2500, now = Date.
     }
     const result = { status, trace, ...(last.public_expires_at ? { expiresAt: last.public_expires_at } : {}) }
     evidenceVersions?.set(result, revision)
+    evidenceScopes?.set(result, shipment ? 'SHIPMENT' : 'LOT')
     return result
   }
   async function dossier(lot, shipment, evidenceVersions, {

@@ -1,4 +1,5 @@
 import type { PublicTrace } from './trace'
+import type { IntegrityResult } from './integrity'
 
 export interface ProductionFilters { farmId: string; pondId: string; species: string; from: string; to: string }
 export interface LotOptions {
@@ -22,5 +23,5 @@ export interface ProductionResponse {
 }
 export interface LotReportResponse {
   trace: PublicTrace; generatedAt: string; qrStatus: string | null
-  history: { version_number: number; correction_reason: string | null; created_at: string }[]
+  history: { version_number: number; correction_reason: string | null; created_at: string; integrity?: IntegrityResult }[]
 }

@@ -37,7 +37,7 @@ function createLotsRepository(db, scope = productionScope) {
       SELECT * FROM matching ORDER BY created_at DESC, id LIMIT $11 OFFSET $12
     ) SELECT (SELECT count(*)::int FROM matching) AS count,
       COALESCE((SELECT jsonb_agg(jsonb_build_object('id', lot.id, 'lot_code', lot.lot_code,
-        'batch_id', lot.batch_id, 'quantity', lot.quantity, 'status', lot.status, 'created_at', lot.created_at,
+        'batch_id', lot.batch_id, 'harvest_id', lot.harvest_id, 'quantity', lot.quantity, 'status', lot.status, 'created_at', lot.created_at,
         'provenance', lot.provenance, 'blockchain_event_id', lot.blockchain_event_id, 'batch', lot.detail,
         'harvest', jsonb_build_object('harvest_date', lot.harvest_date), 'qr', qr.detail)
         ORDER BY lot.created_at DESC, lot.id)
@@ -83,12 +83,6 @@ function createLotsRepository(db, scope = productionScope) {
         fail('Phạm vi dữ liệu quá lớn. Vui lòng thu hẹp bộ lọc để thống kê', 422)
       }
       return rows[0]
-    },
-    async history(batchId) {
-      const { rows } = await db.query(`SELECT version_number, correction_reason, created_at
-        FROM public.batch_versions WHERE batch_id = $1 ORDER BY version_number LIMIT 2001`, [batchId])
-      if (rows.length > 2000) fail('Phạm vi dữ liệu quá lớn. Vui lòng thu hẹp bộ lọc để thống kê', 422)
-      return rows
     },
   }
 }

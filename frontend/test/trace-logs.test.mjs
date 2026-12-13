@@ -38,6 +38,7 @@ test('trace references use stable keys when same-day journals move or disappear'
   assert.equal(traceSourceTarget({ logs: [old, corrected] }, source), undefined)
   assert.equal(traceSourceTarget({ logs: [added] }, { ...source, sourceKeys: undefined }), undefined)
   assert.equal(traceSourceTarget({ logs: [added] }, { section: 'journal', sectionSummary: true }), undefined)
+  assert.deepEqual(traceSourceTarget({ logs: [] }, { section: 'journal', sectionSummary: true, sourceKeys: [] }), { id: 'care' })
 })
 
 test('summary links require all cited keys and ignore unrelated summary changes', () => {

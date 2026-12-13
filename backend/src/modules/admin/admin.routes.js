@@ -7,7 +7,7 @@ const { createLotsService } = require('../lots/lots.service')
 const { dateBounds, fail, filters, UUID } = require('../lots/lots.validation')
 const { dossier } = require('../trace/trace.routes')
 const { publicStatus } = require('../trace/qr-publication')
-const { getDataHashFromContract } = require('../blockchain/blockchain.service')
+const { inspectEvidence } = require('./admin-integrity')
 const { createAdminRepository, administratorReadScope } = require('./admin.repository')
 
 const vnDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' })
@@ -16,7 +16,6 @@ const adminLots = client => createLotsService(createLotsRepository(client, admin
   dossier: lot => dossier(lot, undefined, undefined, { history: true }),
 })
 const lots = adminLots(db)
-const sha256 = /^[a-f0-9]{64}$/i
 
 function identifier(value) {
   if (typeof value !== 'string' || !UUID.test(value)) fail('Không tìm thấy hồ sơ', 404)
@@ -50,24 +49,7 @@ function qrState(qr) {
   return { code: qr.trace_code, status: publicStatus(qr, Date.now()), expiresAt: qr.public_expires_at }
 }
 
-async function verifyEvidence(event, read = getDataHashFromContract) {
-  const checkedAt = new Date().toISOString()
-  if (!sha256.test(event.data_hash ?? '') || !event.contract_address || !event.chain_id) return {
-    status: event.status === 'PENDING' ? 'PENDING' : 'UNAVAILABLE', checkedAt, onChainHash: null,
-  }
-  try {
-    const observed = await read(event.event_id, event.contract_address, event.chain_id)
-    if (typeof observed !== 'string' || !sha256.test(observed)) {
-      return { status: 'UNAVAILABLE', checkedAt, onChainHash: null }
-    }
-    return { status: observed.toLowerCase() === event.data_hash.toLowerCase() ? 'MATCH' : 'MISMATCH',
-      checkedAt, onChainHash: observed }
-  } catch {
-    return { status: 'UNAVAILABLE', checkedAt, onChainHash: null }
-  }
-}
-
-function createAdminRouter() {
+function createAdminRouter({ readIntegrityHash } = {}) {
   const router = express.Router()
   router.use(requireAuth, requireAdmin)
   router.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next() })
@@ -142,7 +124,8 @@ function createAdminRouter() {
   get('/blockchain', ({ query }) => repo.evidence(pageFilters(query)))
   get('/blockchain/:eventId/verification', async ({ params }) => {
     const event = required(await repo.evidenceEvent(text(params.eventId, 255)))
-    return { verification: await verifyEvidence(event) }
+    const result = await inspectEvidence(event.event_id, event.status, readIntegrityHash)
+    return { verification: { ...result, status: result.verificationStatus, onChainHash: result.hashes.onChain } }
   })
   get('/reports', ({ auth, query }) => {
     const reportFilters = filters(query)
@@ -156,4 +139,4 @@ function createAdminRouter() {
   return router
 }
 
-module.exports = { createAdminRouter, verifyEvidence }
+module.exports = { createAdminRouter }

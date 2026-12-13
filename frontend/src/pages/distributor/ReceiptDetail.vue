@@ -6,6 +6,9 @@ import { VaButton } from 'vuestic-ui'
 import PageHeader from '../../components/PageHeader.vue'
 import LoadingState from '../../components/LoadingState.vue'
 import EmptyState from '../../components/EmptyState.vue'
+import BlockchainIntegrity from '../../components/BlockchainIntegrity.vue'
+import TransportIntegrityCheck from '../../components/TransportIntegrityCheck.vue'
+import type { TransportIntegrity } from '../../types/integrity'
 import ReceiptForm from '../transports/ReceiptForm.vue'
 import ReceiptSummary from '../transports/ReceiptSummary.vue'
 import PackagingForm from '../transports/PackagingForm.vue'
@@ -20,6 +23,7 @@ const mobile = inject('distributorMobile', ref(false))
 const route = useRoute()
 const router = useRouter()
 const trip = ref<DistributorTrip>()
+const integrity = ref<TransportIntegrity>()
 const loading = ref(true)
 const saving = ref(false)
 const error = ref('')
@@ -53,6 +57,7 @@ const eventLabels: Record<string, string> = {
   CHECKPOINT: 'Điểm kiểm tra', RECIPIENT_ASSIGNED: 'Gán tổ chức nhận', TRACKING_UPDATE: 'Cập nhật hành trình',
   DELIVERY_REPORTED: 'Báo giao', DELIVERED: 'Xác nhận nhận hàng', CANCELLED: 'Hủy chuyến', REJECTED: 'Từ chối nhận',
 }
+const recordingLabels = { SUCCESS: 'Đã ghi Blockchain', FAILED: 'Ghi Blockchain thất bại', PENDING: 'Đang chờ ghi' }
 const tracking: Record<string, string> = {
   PICKED_UP: 'Đã lấy hàng', IN_TRANSIT: 'Đang trên đường', AT_SORTING_FACILITY: 'Đến trung chuyển',
   DEPARTED_FACILITY: 'Rời trung chuyển', OUT_FOR_DELIVERY: 'Đang giao',
@@ -116,6 +121,8 @@ onScopeDispose(() => { version++ })
             :aria-selected="item.key === tab" :tabindex="item.key === tab ? 0 : -1" aria-controls="receipt-tab-panel" @click="select(item.key)" @keydown="move($event, index)">{{ item.label }}</button>
         </div>
         <div id="receipt-tab-panel" role="tabpanel" :aria-labelledby="'receipt-tab-' + tab" class="dist-pad dist-stack">
+          <TransportIntegrityCheck v-show="['overview', 'journey', 'packaging'].includes(tab)" :key="trip.id"
+            :path="`/transports/${trip.id}/verification`" :subject="trip" @checked="integrity = $event" />
           <template v-if="tab === 'overview'">
             <SectionHeading icon="local_shipping" title="Thông tin giao nhận" />
             <dl class="facts">
@@ -168,6 +175,8 @@ onScopeDispose(() => { version++ })
               <li v-for="event in trip.events" :key="event.id">
                 <time :datetime="event.occurred_at">{{ date(event.occurred_at, true) }}</time>
                 <strong>{{ tracking[String(event.payload.trackingStatus)] || eventLabels[event.event_type] || event.event_type }}</strong>
+                <BlockchainIntegrity :check="integrity?.events.find(check => check.eventId === event.event_id)?.integrity" />
+                <small>{{ recordingLabels[event.blockchain_status] || 'Chưa có trạng thái ghi' }}</small>
                 <p v-if="event.payload.location">{{ event.payload.location }}</p>
                 <p v-if="event.payload.temperature != null">{{ event.payload.temperature }} °C</p>
                 <p v-if="event.payload.note">{{ event.payload.note }}</p>

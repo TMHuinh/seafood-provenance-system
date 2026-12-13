@@ -42,9 +42,9 @@ export const usePondBatchesStore = defineStore('pond-batches', {
       } catch (e) { if (scoped()) this.error = msg(e, 'Không thể cập nhật vụ nuôi'); throw e }
       finally { if (scoped()) this.saving = false }
     },
-    async history(farmId: string, pondId: string, id: string) {
+    async history(farmId: string, pondId: string, id: string, verify = false) {
       const current = captureStoreRequest(this)
-      const result = await api.get<BatchHistoryResponse>(`${base(farmId, pondId)}/${id}/history`)
+      const result = await api.get<BatchHistoryResponse>(`${base(farmId, pondId)}/${id}/history${verify ? '?verify=true' : ''}`)
       requireCurrent(() => current() && this.scope === base(farmId, pondId))
       return result.items
     },

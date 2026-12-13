@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { VaAlert, VaButton } from 'vuestic-ui'
 import LotPackagingDetails from '../../components/LotPackagingDetails.vue'
+import BlockchainIntegrity from '../../components/BlockchainIntegrity.vue'
 import { api } from '../../api/client'
 import { useAuthStore } from '../../stores/auth.store'
 import LoadingState from '../../components/LoadingState.vue'
@@ -87,16 +88,32 @@ onUnmounted(() => {
         <div><dt>Loài nuôi</dt><dd>{{ speciesLabel(trace.species) }}</dd></div><div><dt>Nguồn giống</dt><dd>{{ trace.batch.seedSource || 'Chưa có thông tin' }}</dd></div>
         <div><dt>Ngày thả giống</dt><dd>{{ date(trace.batch.stockingDate) }}</dd></div><div><dt>Ngày thu hoạch</dt><dd>{{ date(trace.harvestDate) }}</dd></div>
         <div><dt>Khối lượng lô</dt><dd>{{ quantity(trace.quantity) }} kg</dd></div><div><dt>Quy mô hồ sơ</dt><dd>{{ trace.logs.length }} nhật ký · {{ trace.transports.length }} chuyến vận chuyển</dd></div>
-      </dl></section>
+      </dl>
+        <BlockchainIntegrity v-if="trace.originIntegrity" :check="trace.originIntegrity" show-scope />
+        <BlockchainIntegrity v-if="trace.batchIntegrity" :check="trace.batchIntegrity" label="Phiên bản vụ nuôi lúc thu hoạch" show-recording />
+      </section>
       <section id="report-proof"><h2>2. Kiểm tra thông tin thu hoạch</h2><p class="proof-result" :class="{ mismatch: trace.proof.status === 'MISMATCH' }">{{ proofLabels[trace.proof.status] }}</p>
         <p>Trạng thái ghi nhận thu hoạch: {{ chainLabels[trace.proof.recordedStatus || ''] || 'Chưa xác định' }}.</p>
         <p v-if="trace.proof.checkedAt">Thời điểm kiểm tra: {{ date(trace.proof.checkedAt, true) }}.</p>
         <p v-if="trace.proof.transactionHash" class="hash">Mã giao dịch: {{ trace.proof.transactionHash }}</p>
-        <p class="scope-note">Nhật ký nuôi và vận chuyển hiển thị trạng thái ghi nhận.</p>
+        <BlockchainIntegrity v-if="trace.harvestIntegrity" :check="trace.harvestIntegrity" show-scope />
+        <BlockchainIntegrity v-if="trace.harvestCurrentIntegrity" :check="trace.harvestCurrentIntegrity" show-scope />
       </section>
       <section id="report-logs"><h2>3. Nhật ký nuôi liên quan</h2><p>Nhật ký đã xác nhận, còn hiệu lực đến hết ngày thu hoạch theo giờ Việt Nam. Nội dung là phiên bản hiện còn hiệu lực tại thời điểm lập báo cáo.</p>
         <p v-if="!trace.logs.length">Chưa có nhật ký đã xác nhận để tổng hợp.</p>
-        <div v-else class="table-scroll"><table><thead><tr><th>Ngày ghi nhận</th><th>Hoạt động</th><th>Nội dung</th><th>Blockchain</th></tr></thead><tbody><tr v-for="(log, index) in trace.logs" :key="index"><td>{{ date(log.date, true) }}</td><td>{{ logLabels[log.type] || log.type }}</td><td>{{ details(log.details) }}</td><td :class="{ mismatch: log.verificationStatus === 'MISMATCH' }">{{ chainLabels[log.blockchainStatus || ''] || 'Chưa xác định' }}</td></tr></tbody></table></div>
+        <div v-else class="table-scroll"><table><thead><tr><th>Ngày ghi nhận</th><th>Hoạt động</th><th>Nội dung</th><th>Blockchain</th></tr></thead><tbody>
+          <tr v-for="(log, index) in trace.logs" :key="index">
+            <td>{{ date(log.date, true) }}</td><td>{{ logLabels[log.type] || log.type }}</td><td>{{ details(log.details) }}</td>
+            <td>
+              <BlockchainIntegrity v-if="log.integrity" :check="log.integrity" show-scope show-recording />
+              <template v-else>{{ chainLabels[log.blockchainStatus || ''] || 'Chưa xác định' }}</template>
+              <BlockchainIntegrity v-if="log.currentIntegrity" :check="log.currentIntegrity" show-scope />
+              <template v-for="version in log.history?.versions" :key="version.number">
+                <BlockchainIntegrity v-if="version.status !== 'ACTIVE'" :check="version.integrity" :label="`Phiên bản ${version.number}`" show-recording />
+              </template>
+            </td>
+          </tr>
+        </tbody></table></div>
       </section>
       <section id="report-transport"><h2>4. Vận chuyển và đơn vị nhận</h2><p v-if="!trace.transports.length">Chưa có thông tin vận chuyển gắn với lô này.</p>
         <article v-for="(trip, index) in trace.transports" :key="index" class="trip-report"><h3>{{ trip.code }}</h3><p>{{ date(trip.date, true) }} · {{ tripLabels[trip.status] || trip.status }}</p>
@@ -106,10 +123,15 @@ onUnmounted(() => {
           </p>
           <p v-else-if="trip.status === 'DELIVERED'">Chưa ghi khối lượng thực nhận.</p>
           <p>Đơn vị nhận {{ trip.status === 'DELIVERED' ? 'đã xác nhận' : 'dự kiến' }}: {{ trip.recipientName || 'Chưa xác định' }}</p>
-          <div v-if="trip.events.length" class="table-scroll"><table><thead><tr><th>Thời điểm</th><th>Mốc hành trình</th><th>Nhiệt độ</th><th>Blockchain</th></tr></thead><tbody><tr v-for="(event, idx) in trip.events" :key="idx"><td>{{ date(event.date, true) }}</td><td>{{ eventLabels[event.type] || event.type }}<small v-if="event.trackingStatus">{{ trackingLabels[event.trackingStatus] || event.trackingStatus }}</small></td><td>{{ event.temperature == null ? '—' : `${quantity(event.temperature)} °C` }}</td><td>{{ chainLabels[event.blockchainStatus || ''] || 'Chưa xác định' }}</td></tr></tbody></table></div><p v-else>Chưa có mốc hành trình.</p>
+          <BlockchainIntegrity v-if="trip.chainIntegrity" :check="trip.chainIntegrity" show-scope />
+          <BlockchainIntegrity v-if="trip.currentIntegrity" :check="trip.currentIntegrity" show-scope />
+          <BlockchainIntegrity v-if="trip.receiptIntegrity" :check="trip.receiptIntegrity" show-scope />
+          <BlockchainIntegrity v-if="trip.receiptConfirmationIntegrity?.scope.kind === 'RECEIPT_CONFIRMATION'"
+            :check="trip.receiptConfirmationIntegrity" show-scope />
+          <div v-if="trip.events.length" class="table-scroll"><table><thead><tr><th>Thời điểm</th><th>Mốc hành trình</th><th>Nhiệt độ</th><th>Blockchain</th></tr></thead><tbody><tr v-for="(event, idx) in trip.events" :key="idx"><td>{{ date(event.date, true) }}</td><td>{{ eventLabels[event.type] || event.type }}<small v-if="event.trackingStatus">{{ trackingLabels[event.trackingStatus] || event.trackingStatus }}</small></td><td>{{ event.temperature == null ? '—' : `${quantity(event.temperature)} °C` }}</td><td><BlockchainIntegrity v-if="event.integrity" :check="event.integrity" show-recording /><template v-else>{{ chainLabels[event.blockchainStatus || ''] || 'Chưa xác định' }}</template></td></tr></tbody></table></div><p v-else>Chưa có mốc hành trình.</p>
         </article>
       </section>
-      <section v-if="report.history.length" id="report-history"><h2>5. Lịch sử cập nhật vụ nuôi</h2><div class="table-scroll"><table><thead><tr><th>Phiên bản</th><th>Thời điểm</th><th>Nội dung cập nhật</th></tr></thead><tbody><tr v-for="item in report.history" :key="item.version_number"><td>{{ item.version_number }}</td><td>{{ date(item.created_at, true) }}</td><td>{{ item.correction_reason || 'Khởi tạo vụ nuôi' }}</td></tr></tbody></table></div></section>
+      <section v-if="report.history.length" id="report-history"><h2>5. Lịch sử cập nhật vụ nuôi</h2><div class="table-scroll"><table><thead><tr><th>Phiên bản</th><th>Thời điểm</th><th>Nội dung cập nhật</th></tr></thead><tbody><tr v-for="item in report.history" :key="item.version_number"><td>{{ item.version_number }}</td><td>{{ date(item.created_at, true) }}</td><td>{{ item.correction_reason || 'Khởi tạo vụ nuôi' }}<BlockchainIntegrity v-if="item.integrity" :check="item.integrity" show-scope show-recording /></td></tr></tbody></table></div></section>
       <section id="report-packaging"><h2>Đóng gói và kiểm định</h2><LotPackagingDetails :items="trace.packaging ?? []" /></section>
       <footer class="document-footer"><p>Báo cáo phản ánh dữ liệu tại thời điểm lập; nhật ký có thể được đính chính hoặc thu hồi sau đó. Nội dung này không thay thế chứng nhận chất lượng sản phẩm.</p><p class="hash">Nguồn tra cứu: {{ sourceUrl }}</p><p class="no-print">Chọn “In / Lưu PDF”, sau đó chọn máy in hoặc “Lưu dưới dạng PDF” trong hộp thoại của trình duyệt.</p></footer>
     </article>

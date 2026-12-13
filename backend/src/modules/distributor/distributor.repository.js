@@ -137,7 +137,7 @@ async function receipt(org, id) {
       (SELECT trace_code FROM public.lot_trace_codes WHERE issuance_transport_id = t.id AND issuer_organization_id = $1
         ORDER BY status, created_at DESC, trace_code DESC LIMIT 1) AS trace_code,
       COALESCE((SELECT jsonb_agg(e ORDER BY sequence) FROM (
-        SELECT id,event_type,occurred_at,payload,blockchain_status,sequence
+        SELECT id,event_id,event_type,occurred_at,payload,blockchain_status,sequence
         FROM public.transport_events WHERE transport_id = t.id
       ) e), '[]') AS events
     FROM public.transport_logs t LEFT JOIN public.harvest_lots l ON l.id = t.harvest_lot_id

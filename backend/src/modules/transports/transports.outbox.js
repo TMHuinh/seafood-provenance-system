@@ -1,6 +1,7 @@
 const supabase = require('../../config/supabase')
 const blockchain = require('../blockchain/blockchain.service')
 const { claimTransportEvent } = require('../blockchain/blockchain.repository')
+const { eventEnvelope } = require('./transport-event-proof')
 
 let timer = null
 let running = false
@@ -8,20 +9,6 @@ let stopped = false
 
 function retryDelaySeconds(attempt) {
   return Math.min(60 * (2 ** Math.min(attempt, 6)), 3600)
-}
-
-function eventEnvelope(event, previousHash) {
-  return {
-    schema: 'seafood-transport-event-v1',
-    eventId: event.event_id,
-    eventType: event.event_type,
-    transportId: event.transport_id,
-    sequence: event.sequence,
-    occurredAt: new Date(event.occurred_at).toISOString(),
-    actorId: event.actor_id,
-    previousHash,
-    payload: event.payload,
-  }
 }
 
 async function previousEvent(event) {

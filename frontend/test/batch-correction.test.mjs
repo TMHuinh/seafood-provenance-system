@@ -87,6 +87,59 @@ const nodes = el => [el, ...el.children.flatMap(nodes)]
 const content = el => el.text + el.children.map(content).join('')
 const settle = () => new Promise(resolve => setImmediate(resolve))
 
+async function compileComponent(path, dependencies) {
+  const source = await readFile(new URL(path, import.meta.url), 'utf8')
+  const script = compileScript(parse(source).descriptor, { id: path, inlineTemplate: true })
+  return moduleUrl(transpile(script.content).replace(/from (['"])([^'"]+)\1/g, (_, _quote, specifier) =>
+    `from ${JSON.stringify(dependencies[specifier] ?? import.meta.resolve(specifier))}`))
+}
+
+function integrityBadge() {
+  const badge = moduleUrl(`import { h } from '${import.meta.resolve('vue')}';
+    export const VaBadge = { props: ['text'], render() { return h('span', this.text) } }`)
+  return compileComponent('../src/components/BlockchainIntegrity.vue', {
+    'vuestic-ui': badge, '../utils/vietnam-date': new URL('../src/utils/vietnam-date.ts', import.meta.url).href,
+  })
+}
+
+test('batch history keeps recording and integrity badges separate and retries on demand', async () => {
+  const date = new URL('../src/utils/vietnam-date.ts', import.meta.url).href
+  const list = await compileComponent('../src/pages/batches/BatchVersionList.vue', {
+    'vuestic-ui': wrappers, '../../utils/vietnam-date': date, '../../types': typesUrl,
+    '../../components/BlockchainIntegrity.vue': await integrityBadge(), '../distributor/CopyCode.vue': stub,
+    '../../components/feedback': new URL('../src/components/feedback.ts', import.meta.url).href,
+  })
+  const { default: BatchVersionList } = await import(list)
+  const root = node('root')
+  const saved = { id: 'v1', version_number: 1, created_at: '2026-12-13T00:00:00Z',
+    snapshot: { species: 'SHRIMP', status: 'GROWING', seed_quantity: 30 }, blockchain: { status: 'SUCCESS' } }
+  const harvest = { ...saved, id: 'harvest', version_number: 2 }
+  const result = (kind, verificationStatus, reason) => ({
+    scope: { kind }, verificationStatus, reason, recordingStatus: 'SUCCESS', checkedAt: saved.created_at,
+  })
+  let finish
+  const app = renderer.createApp(BatchVersionList, { versions: [saved, harvest],
+    verify: () => new Promise(resolve => { finish = resolve }) })
+  try {
+    app.mount(root)
+    const button = () => nodes(root).find(el => el.type === 'button')
+    const badges = () => nodes(root).map(el => el.props.text || el.text).filter(Boolean)
+    assert.ok(badges().includes('Chưa xác thực'))
+    const pending = button().props.onClick()
+    await settle()
+    assert.equal(button().props.disabled, true)
+    finish([{ ...saved, integrity: result('BATCH_CREATION', 'MISMATCH', 'PAYLOAD_HASH_MISMATCH') },
+      { ...harvest, integrity: result('HARVEST_EVIDENCE', 'UNAVAILABLE', 'HARVEST_EVIDENCE_ONLY') }])
+    await pending
+    await settle()
+    assert.ok(badges().includes('Đã ghi Blockchain'))
+    assert.ok(badges().includes('Sai lệch dữ liệu'))
+    assert.ok(!badges().includes('Không thể xác thực'))
+    assert.match(content(root), /tham chiếu bằng chứng thu hoạch/)
+    assert.match(content(root), /Kiểm tra lại Blockchain/)
+  } finally { app.unmount() }
+})
+
 test('Vietnam date field preserves ISO and blocks calendar selections outside its bounds', async () => {
   const source = await readFile(new URL('../src/components/VietnamDateField.vue', import.meta.url), 'utf8')
   const compiled = compileScript(parse(source).descriptor, { id: 'vn-date-field', inlineTemplate: true })
@@ -317,13 +370,14 @@ test('log warnings stay on the affected row and only block confirmation', async 
 })
 
 
-test('farmer lot verifies the report proof independently of the recorded status', async () => {
+test('farmer verifies the harvest snapshot and current lot via the scoped API', async () => {
   const source = await readFile(new URL('../src/pages/batches/HarvestModal.vue', import.meta.url), 'utf8')
   const compiled = compileScript(parse(source).descriptor, { id: 'harvest-proof', inlineTemplate: true })
   const dateUrl = new URL('../src/utils/vietnam-date.ts', import.meta.url).href
   const lotUtils = await readFile(new URL('../src/pages/lots/lot-utils.ts', import.meta.url), 'utf8')
   const imports = {
     vue: import.meta.resolve('vue'), 'vuestic-ui': wrappers, '../../types': typesUrl,
+    '../../components/BlockchainIntegrity.vue': await integrityBadge(),
     '../../utils/vietnam-date': dateUrl,
     '../lots/lot-utils': moduleUrl(transpile(lotUtils).replace('../../utils/vietnam-date', dateUrl)),
     './batch-lifecycle': new URL('../src/pages/batches/batch-lifecycle.ts', import.meta.url).href,
@@ -337,11 +391,14 @@ test('farmer lot verifies the report proof independently of the recorded status'
   globalThis.batchCorrectionFixture = {
     async readHarvests(path) {
       paths.push(path)
-      if (path === '/lots/lot-a/report') {
+      if (path === '/farms/farm/ponds/pond/batches/batch/lots/lot-a/verification') {
         if (proofStatus === 'ERROR') throw new Error('RPC unavailable')
         const pending = proofStatus === 'PENDING'
-        return { trace: { proof: { status: proofStatus, recordedStatus: pending ? 'PENDING' : 'SUCCESS',
-          transactionHash: 'private-hash', checkedAt: pending ? null : '2026-12-06T14:04:00Z' } } }
+        return { integrity: {
+          snapshot: { verificationStatus: pending ? 'PENDING' : 'MATCH', recordingStatus: pending ? 'PENDING' : 'SUCCESS',
+            scope: { kind: 'HARVEST_SNAPSHOT' }, checkedAt: pending ? null : '2026-12-06T14:04:00Z', hashes: { private: 'private-hash' } },
+          current: { verificationStatus: proofStatus, scope: { kind: 'HARVEST_CURRENT' }, differences: ['lot_code'] },
+        } }
       }
       return { items: [{
         ...finalLot, id: 'lot-a', quantity: 8, lot_code: 'LO-A', status: 'CREATED',
@@ -363,7 +420,8 @@ test('farmer lot verifies the report proof independently of the recorded status'
     assert.equal(paths.length, 1)
     const verify = () => nodes(root).find(el => el.type === 'button' && /Kiểm tra Blockchain|Kiểm tra lại/.test(content(el))).props.onClick()
     await verify()
-    assert.deepEqual(paths.slice(1), ['/lots/lot-a/report'])
+    assert.deepEqual(paths.slice(1), ['/farms/farm/ponds/pond/batches/batch/lots/lot-a/verification'])
+    assert.match(content(root), /Hồ sơ lúc thu hoạchKhớp dữ liệu/)
     assert.match(content(root), /Sai lệch dữ liệu/)
     assert.match(content(root), /06\/12\/2026 21:04/)
     assert.doesNotMatch(content(root), /private-hash|stored-hash/)
@@ -372,11 +430,12 @@ test('farmer lot verifies the report proof independently of the recorded status'
     assert.match(content(root), /Khớp dữ liệu/)
     proofStatus = 'PENDING'
     await verify()
-    assert.match(content(root), /Chưa ghi Blockchain/)
+    assert.match(content(root), /Đang chờ Blockchain/)
     proofStatus = 'ERROR'
     await verify()
-    assert.match(content(root), /Không thể xác thực/)
+    assert.ok(toasts.value.some(toast => toast.message.includes('Không thể xác thực hồ sơ thu hoạch')))
   } finally {
+    toasts.value.forEach(toast => toast.dismiss())
     app.unmount()
     delete globalThis.batchCorrectionFixture
   }
@@ -386,9 +445,15 @@ test('farmer transport timeline shows recorded states and delivery evidence with
   const source = await readFile(new URL('../src/pages/batches/LotTransportPanel.vue', import.meta.url), 'utf8')
   const compiled = compileScript(parse(source).descriptor, { id: 'lot-transport', inlineTemplate: true })
   const dateUrl = new URL('../src/utils/vietnam-date.ts', import.meta.url).href
+  const checkUrl = await integrityBadge()
+  const feedbackUrl = new URL('../src/components/feedback.ts', import.meta.url).href
   const lotUtils = await readFile(new URL('../src/pages/lots/lot-utils.ts', import.meta.url), 'utf8')
   const imports = {
     vue: import.meta.resolve('vue'), 'vuestic-ui': wrappers,
+    '../../components/BlockchainIntegrity.vue': checkUrl,
+    '../../components/TransportIntegrityCheck.vue': await compileComponent('../src/components/TransportIntegrityCheck.vue', {
+      'vuestic-ui': wrappers, './BlockchainIntegrity.vue': checkUrl, './feedback': feedbackUrl, '../api/client': data,
+    }),
     '../../utils/vietnam-date': dateUrl,
     '../lots/lot-utils': moduleUrl(transpile(lotUtils).replace('../../utils/vietnam-date', dateUrl)),
     '../../components/feedback': new URL('../src/components/feedback.ts', import.meta.url).href,
@@ -396,18 +461,27 @@ test('farmer transport timeline shows recorded states and delivery evidence with
   const component = (await import(moduleUrl(transpile(compiled.content).replace(
     /from (['"])([^'"]+)\1/g, (_, _quote, path) => `from ${JSON.stringify(imports[path] ?? (path.endsWith('.vue') ? stub : data))}`,
   )))).default
+  const paths = []
   globalThis.batchCorrectionFixture = {
-    readHarvests: async path => ({ items: path === '/transports/recipients' ? [] : [{
+    readHarvests: async path => {
+      paths.push(path)
+      if (path.endsWith('/verification')) return { integrity: {
+        chain: { verificationStatus: 'MISMATCH', scope: { kind: 'TRANSPORT_CHAIN' }, reason: 'TRANSPORT_PREVIOUS_HASH_MISMATCH' },
+        current: { verificationStatus: 'UNAVAILABLE', scope: { kind: 'TRANSPORT_CURRENT' } },
+        events: [{ eventId: 'saved-event', integrity: { verificationStatus: 'MATCH', scope: { kind: 'TRANSPORT_EVENT' } } }],
+      } }
+      return { items: path === '/transports/recipients' ? [] : [{
       id: 'trip', transport_code: 'VC-A', quantity: 8, status: 'IN_TRANSIT', from_location: 'Ao A', to_location: 'Kho B',
       transport_date: '2026-12-06T14:04:00Z', blockchain: { status: 'SUCCESS' }, events: [{
-        id: 'event', event_type: 'DELIVERY_REPORTED', occurred_at: '2026-12-06T14:04:00Z', blockchain_status: 'SUCCESS',
+        id: 'event', event_id: 'saved-event', event_type: 'DELIVERY_REPORTED', occurred_at: '2026-12-06T14:04:00Z', blockchain_status: 'SUCCESS',
         payload: { deliveryReport: { recipientName: 'Người nhận', proofImageUrl: 'https://example.test/proof.png' } },
         data_hash: 'internal-hash', previous_hash: 'previous-hash', transaction_hash: 'private-transaction',
       }, {
         id: 'failed', event_type: 'CHECKPOINT', occurred_at: '2026-12-06T14:04:00Z', blockchain_status: 'FAILED',
         payload: { location: 'Điểm kiểm tra A' }, last_error: 'technical-error',
       }],
-    }] }),
+      }] }
+    },
   }
   const root = node('root')
   const app = renderer.createApp(component, {
@@ -426,6 +500,13 @@ test('farmer transport timeline shows recorded states and delivery evidence with
     assert.match(content(timeline), /Đã ghi Blockchain.*Ghi Blockchain thất bại.*Điểm kiểm tra A/)
     assert.equal(nodes(timeline).find(el => el.type === 'a').props.href, 'https://example.test/proof.png')
     assert.doesNotMatch(content(timeline), /Khớp dữ liệu|internal-hash|previous-hash|private-transaction|technical-error/)
+    assert.ok(!paths.some(path => path.endsWith('/verification')))
+    const verify = nodes(timeline).find(el => el.type === 'button' && content(el).includes('Kiểm tra Blockchain'))
+    await verify.props.onClick()
+    await settle()
+    assert.equal(paths.at(-1), '/farms/farm/ponds/pond/batches/batch/lots/lot/transports/trip/verification')
+    assert.match(content(timeline), /Toàn chuỗi vận chuyểnSai lệch dữ liệu/)
+    assert.match(content(timeline), /Khớp dữ liệu/)
   } finally {
     app.unmount()
     delete globalThis.batchCorrectionFixture

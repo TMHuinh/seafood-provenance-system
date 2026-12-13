@@ -68,8 +68,9 @@ function createLotsService(repo, trace) {
       if (!UUID.test(String(id))) fail('Không tìm thấy lô hàng', 404)
       const lot = await repo.find(profile, id)
       if (!lot) fail('Không tìm thấy lô hàng', 404)
-      const [dossier, history] = await Promise.all([trace.dossier(lot), repo.history(lot.batch_id)])
-      return { trace: dossier, history, qrStatus: one(lot.qr)?.status ?? null, generatedAt: new Date().toISOString() }
+      const { batchVersions: history = [], ...dossier } = await trace.dossier(lot)
+      return { trace: dossier, history,
+        qrStatus: one(lot.qr)?.status ?? null, generatedAt: new Date().toISOString() }
     },
   }
 }

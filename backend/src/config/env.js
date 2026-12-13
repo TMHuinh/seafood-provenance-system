@@ -53,6 +53,8 @@ module.exports = Object.freeze({
   cloudinaryApiSecret: process.env.CLOUDINARY_API_SECRET,
   blockchainRpcUrl: process.env.BLOCKCHAIN_RPC_URL,
   blockchainContractAddress: process.env.BLOCKCHAIN_CONTRACT_ADDRESS,
+  blockchainIntegrityLegacyContracts: (process.env.BLOCKCHAIN_INTEGRITY_LEGACY_CONTRACTS ?? '')
+    .split(',').map(address => address.trim()).filter(Boolean),
   blockchainPrivateKey: process.env.BLOCKCHAIN_PRIVATE_KEY,
   aiProvider: process.env.AI_PROVIDER?.trim(),
   aiBaseUrl: process.env.AI_BASE_URL?.trim(),

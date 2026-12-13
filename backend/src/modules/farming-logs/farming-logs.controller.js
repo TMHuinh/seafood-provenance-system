@@ -41,7 +41,13 @@ async function update(request, response, next) {
 async function confirm(request, response, next) { try { response.json({ success: true, log: await farmingLogsService.confirm(request.auth.profile, request.params.id) }) } catch (error) { next(error) } }
 async function correct(request, response, next) { try { response.json({ success: true, log: await farmingLogsService.correct(request.auth.profile, request.params.id, request.body) }) } catch (error) { next(error) } }
 async function revoke(request, response, next) { try { response.json({ success: true, log: await farmingLogsService.revoke(request.auth.profile, request.params.id, request.body) }) } catch (error) { next(error) } }
-async function history(request, response, next) { try { response.json({ success: true, ...(await farmingLogsService.history(request.auth.profile, request.params.id)) }) } catch (error) { next(error) } }
+async function history(request, response, next) {
+  try {
+    const verify = request.query.verify === 'true'
+    if (verify) response.set('Cache-Control', 'no-store')
+    response.json({ success: true, ...await farmingLogsService.history(request.auth.profile, request.params.id, { verify }) })
+  } catch (error) { next(error) }
+}
 
 async function listByBatch(request, response, next) {
   try {
@@ -54,6 +60,7 @@ async function listByBatch(request, response, next) {
 
 async function verifyBatch(request, response, next) {
   try {
+    response.set('Cache-Control', 'no-store')
     const result = await farmingLogsService.verify(request.auth.profile, request.params.batchId)
     response.json({ success: true, ...result })
   } catch (error) {

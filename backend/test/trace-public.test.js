@@ -2,40 +2,60 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { createTraceService } = require('../src/modules/trace/trace.service')
 const { createPublicRouter } = require('../src/modules/trace/trace.public-routes')
+const { hashData } = require('../src/modules/blockchain/blockchain.service')
+const { eventEnvelope } = require('../src/modules/transports/transport-event-proof')
+const { createIntegrityReader } = require('../src/modules/blockchain/integrity-reader')
+const { boundedVerification } = require('../src/modules/trace/trace-integrity')
+const { createLotsService } = require('../src/modules/lots/lots.service')
 const express = require('express')
 const { once } = require('node:events')
 const lotId = '00000000-0000-4000-8000-000000000001'
 const traceCode = '00000000-0000-4000-8000-000000000002'
-function setup(findQr, overrides = {}, chain = {}) {
+const harvest = { id: 'harvest', batch_id: 'batch', harvest_date: '2026-11-08T00:00:00+07:00', quantity: 10, is_final: true }
+const lot = { id: lotId, batch_id: 'batch', harvest_id: harvest.id, lot_code: 'LOT-A', quantity: 10,
+  blockchain_event_id: 'HARVEST_RECORDED:harvest', provenance: {
+    lotId, lotCode: 'LOT-A', harvest, farm: { name: 'Farm A', address: 'Address' },
+    pond: { code: 'P1', name: 'Pond 1' }, batch: { id: 'batch', species: 'SHRIMP', batch_code: 'B1',
+      seed_source: 'Seed', stocking_date: '2026-01-01' },
+  } }
+function record(event_id, event_type, entity_type, entity_id, data_hash, status = 'SUCCESS') {
+  return { event_id, event_type, entity_type, entity_id, data_hash, status, batch_id: 'batch',
+    contract_address: '0x0000000000000000000000000000000000000001', chain_id: 31337, transaction_hash: 'PRIVATE_TX' }
+}
+function setup(findQr, overrides = {}, chain = {}, options) {
   const repo = {
     findQr: findQr ?? (async () => ({ lot_id: lotId, status: 'ACTIVE', issued_by: 'PRIVATE' })),
-    findLot: async () => ({ id: lotId, batch_id: 'batch', lot_code: 'LOT-A', quantity: 10, provenance: {
-      harvest: { harvest_date: '2026-11-08T00:00:00+07:00' }, farm: { name: 'Farm A', address: 'Address' },
-      pond: { code: 'P1', name: 'Pond 1' }, batch: { species: 'SHRIMP', batch_code: 'B1', seed_source: 'Seed', stocking_date: '2026-01-01' },
-    } }),
-    logs: async () => [], transports: async () => [], proof: async () => null,
+    findLot: async () => lot,
+    harvest: async () => harvest,
+    logs: async () => [], transports: async () => [],
+    readProofs: async () => new Map([[lot.blockchain_event_id, { queuedStatus: 'PENDING' }]]),
     ...overrides,
   }
-  return createTraceService(repo, chain)
+  return createTraceService(repo, chain, options)
 }
 test('public packaging distinguishes a match, a difference, a queued write and an unavailable check', async () => {
   for (const [recorded, onChain, expected] of [
-    ['SUCCESS', 'expected', 'MATCH'],
-    ['SUCCESS', 'different', 'MISMATCH'],
+    ['SUCCESS', true, 'MATCH'],
+    ['SUCCESS', false, 'MISMATCH'],
     ['PENDING', null, 'PENDING'],
     ['SUCCESS', null, 'UNAVAILABLE'],
   ]) {
     const transport = 'transport-a'
+    const eventId = `QUALITY_INSPECTION_RECORDED:${transport}`
+    const snapshot = { lotId, transportId: transport, transportCode: 'T-A', distributorName: 'Kho A', quantity: 5,
+      specification: 'Túi 500 g', packagedDate: '2026-11-09', inspectionDate: '2026-11-09', inspectionUnit: 'Lab A',
+      inspectionResult: 'Đạt', confirmedAt: '2026-11-09T00:00:00Z' }
+    const hash = hashData(snapshot)
     const service = setup(async () => ({ lot_id: lotId, status: 'ACTIVE', issuance_transport_id: transport }), {
+      transports: async () => [{ id: transport, batch_id: 'batch', harvest_lot_id: lotId, transport_code: 'T-A', status: 'DELIVERED' }],
       packaging: async (id, trip) => {
         assert.equal(id, lotId)
         assert.equal(trip, transport)
-        return [{
-          snapshot: { specification: 'Túi 500 g' }, eventId: 'packaging-proof',
-          record: { status: recorded, data_hash: 'expected', contract_address: 'contract', chain_id: 31337, transaction_hash: 'hidden' },
-        }]
+        return [{ snapshot, event_id: eventId, lot_id: lotId, transport_id: transport }]
       },
-    }, { hash: () => 'expected', read: async () => onChain })
+      readProofs: async () => new Map([[eventId, { record: record(eventId, 'QUALITY_INSPECTION_RECORDED',
+        'LOT_PACKAGING', transport, hash, recorded) }]]),
+    }, { read: async () => onChain === null ? null : onChain ? hash : hashData({ different: true }) })
     const { trace } = await service.publicTrace(traceCode)
     assert.equal(trace.packaging[0].verificationStatus, expected)
     assert.equal(Object.hasOwn(trace.packaging[0], 'transactionHash'), false)
@@ -51,18 +71,21 @@ test('public trace stays readable without identity and does not expose publisher
   assert.doesNotMatch(JSON.stringify(value), /PRIVATE|issued_by|canIssue|canRevoke/)
 })
 test('public QR and report flag a modified confirmed log while retaining the current content', async () => {
-  const { hashData, hashLegacyData } = require('../src/modules/blockchain/blockchain.service')
   const original = { batchId: 'batch', logType: 'MEDICINE', logDate: '2026-11-07T10:00:00.000Z',
     details: { medicineName: 'Vitamin C', dose: '20l' } }
   const dataHash = hashData(original)
   let dose = '20l'
   let onChain = dataHash
+  const journalId = 'log-event'
+  const eventId = `FARMING_LOG_RECORDED:${journalId}`
   const service = setup(undefined, { logs: async () => [{
-    batch_id: 'batch', lifecycle_status: 'CONFIRMED', current_version_id: 'version',
-    version: { id: 'version', status: 'ACTIVE', log_type: original.logType, log_date: original.logDate,
-      details: { ...original.details, dose }, blockchain_event_id: 'log-event' },
-    record: { status: 'SUCCESS', data_hash: dataHash, contract_address: 'contract', chain_id: 31337 },
-  }] }, { hash: hashData, hashLegacy: hashLegacyData, read: async () => onChain })
+    id: journalId, batch_id: 'batch', lifecycle_status: 'CONFIRMED', current_version_id: 'version', current_version: 1,
+    log_type: original.logType, log_date: original.logDate, details: original.details, data_hash: dataHash,
+    version: { id: 'version', farming_log_id: journalId, version_number: 1, status: 'ACTIVE',
+      log_type: original.logType, log_date: original.logDate, data_hash: dataHash,
+      details: { ...original.details, dose }, blockchain_event_id: eventId },
+  }], readProofs: async () => new Map([[eventId, { record: record(eventId, 'FARMING_LOG_RECORDED', 'FARMING_LOG', journalId, dataHash) }]]) },
+  { read: async () => onChain })
 
   assert.equal((await service.publicTrace(traceCode)).trace.logs[0].verificationStatus, 'MATCH')
   onChain = null
@@ -84,9 +107,9 @@ test('revoked legacy or distributor QR never returns a dossier', async () => {
 })
 
 test('public journal history exposes only eligible numeric changes and verifies each version independently', async () => {
-  const { hashData, hashLegacyData } = require('../src/modules/blockchain/blockchain.service')
   const { blockchainPayload } = require('../src/modules/farming-logs/farming-log-proof')
   const seen = new Map()
+  const proofs = new Map()
   const chainReads = []
   function row(number, amount, status = 'SUPERSEDED') {
     const version = {
@@ -95,18 +118,21 @@ test('public journal history exposes only eligible numeric changes and verifies 
       log_date: '2026-11-08T22:00:00+07:00', log_type: 'FEEDING', confirmed_at: '2026-11-10T09:00:00+07:00',
       details: { feedAmount: amount, feedType: number === 3 ? 'Public feed' : 'PRIVATE_OLD_FEED', note: 'PRIVATE_NOTE' },
       image_url: 'PRIVATE_IMAGE', correction_reason: 'PRIVATE_REASON', confirmed_by: 'PRIVATE_USER',
-      blockchain_event_id: `PRIVATE_EVENT_${number}`,
+      blockchain_event_id: 'FARMING_LOG_RECORDED:PRIVATE_JOURNAL' + (number > 1 ? `:v${number}` : ''),
     }
     const data_hash = hashData(blockchainPayload({ ...version, batch_id: 'batch' }))
-    const record = number === 1 ? undefined : { status: 'SUCCESS', data_hash, contract_address: 'contract' }
-    seen.set(version.blockchain_event_id, number === 2 ? 'different-hash' : data_hash)
-    return { version, record }
+    version.data_hash = data_hash
+    const id = version.blockchain_event_id
+    if (number > 1) proofs.set(id, { record: record(id, 'FARMING_LOG_RECORDED', 'FARMING_LOG', version.farming_log_id, data_hash) })
+    seen.set(id, number === 2 ? hashData({ different: true }) : data_hash)
+    return { version }
   }
   const old = row(1, 2)
   const middle = row(2, 3)
   const current = row(3, 4, 'ACTIVE')
   const log = { id: 'PRIVATE_JOURNAL', batch_id: 'batch', lifecycle_status: 'CONFIRMED',
-    current_version_id: current.version.id, ...current, previousVersions: [old, middle] }
+    ...current.version, id: 'PRIVATE_JOURNAL', current_version: 3, current_version_id: current.version.id,
+    ...current, previousVersions: [old, middle] }
   const service = setup(async () => ({ lot_id: lotId, status: 'ACTIVE', issuance_transport_id: 'same-trip' }), {
     packaging: async (id, trip) => {
       assert.equal(id, lotId)
@@ -120,7 +146,8 @@ test('public journal history exposes only eligible numeric changes and verifies 
       return [log, { ...log, batch_id: 'other-batch' }, { ...log, lifecycle_status: 'DRAFT' },
         { ...log, lifecycle_status: 'REVOKED' }]
     },
-  }, { hash: hashData, hashLegacy: hashLegacyData, read: async id => { chainReads.push(id); return seen.get(id) } })
+    readProofs: async () => proofs,
+  }, { read: async id => { chainReads.push(id); return seen.get(id) } })
 
   const trace = (await service.publicTrace(traceCode)).trace
   assert.equal(trace.logs.length, 1)
@@ -135,7 +162,7 @@ test('public journal history exposes only eligible numeric changes and verifies 
   assert.deepEqual(versions[0].changes, [{ field: 'feedAmount', before: 3, after: 4 }])
   assert.deepEqual(versions[1].changes, [{ field: 'feedAmount', before: 2, after: 3 }])
   assert.deepEqual(versions[2].measurements, { feedAmount: 2 })
-  assert.equal(chainReads.length, 2)
+  assert.deepEqual([...new Set(chainReads)].sort(), [...proofs.keys()].sort())
 
   for (const excluded of [
     { status: 'REVOKED' }, { log_date: '2026-11-09T00:00:00+07:00' },
@@ -152,6 +179,171 @@ test('revocation during trace assembly prevents returning an active dossier', as
   let reads = 0
   const service = setup(async () => ({ lot_id: lotId, status: ++reads === 1 ? 'ACTIVE' : 'REVOKED' }))
   assert.deepEqual(await service.publicTrace(traceCode), { status: 'REVOKED' })
+})
+
+function journey(id, distributor, proofs, { gap = false } = {}) {
+  const trip = { id, harvest_lot_id: lotId, batch_id: 'batch', recipient_organization_id: distributor,
+    transport_code: `CODE-${id}`, recipient: { name: distributor }, quantity: 10, status: 'IN_TRANSIT' }
+  trip.events = ['IN_TRANSIT', 'CHECKPOINT'].map((event_type, index) => {
+    const sequence = index + 1 + Number(gap)
+    const event = { event_id: `TRANSPORT:${id}:${sequence}`, sequence, event_type, transport_id: id,
+      batch_id: 'batch', actor_id: 'PRIVATE_DRIVER', occurred_at: '2026-11-09T01:00:00Z',
+      previous_hash: null, payload: { harvestLotId: lotId, temperature: index + 1, note: 'PRIVATE_PAYLOAD' } }
+    event.data_hash = hashData(eventEnvelope(event, null))
+    proofs.set(event.event_id, { record: record(event.event_id, 'TRANSPORT_RECORDED', 'TRANSPORT', id, event.data_hash) })
+    return event
+  })
+  return trip
+}
+
+test('scoped internal report keeps snapshot, current rows, individual milestones and chain independent', async () => {
+  const anchor = record(lot.blockchain_event_id, 'HARVEST_RECORDED', 'HARVEST', harvest.id, hashData(lot.provenance))
+  const proofs = new Map([[anchor.event_id, { record: anchor }]])
+  const trip = journey('internal', 'Kho A', proofs)
+  proofs.delete(trip.events[1].event_id)
+  trip.events[1].blockchain_status = 'PENDING'
+  const changed = { ...lot, quantity: 20 }
+  const version = { version_number: 2, created_at: '2026-11-08T00:00:00+07:00', correction_reason: 'Ghi nhận thu hoạch',
+    blockchain_event_id: anchor.event_id }
+  const trace = setup(undefined, { transports: async () => [trip], packaging: async () => [], readProofs: async () => proofs,
+    batchVersions: async () => [version] }, { read: async id => proofs.get(id)?.record.data_hash })
+  const { trace: report, history } = await createLotsService({ find: async () => changed }, trace)
+    .report({ role: 'ADMIN', status: true }, lotId)
+  assert.equal(report.quantity, 20)
+  assert.equal(report.harvestIntegrity.verificationStatus, 'MATCH')
+  assert.equal(report.harvestCurrentIntegrity.verificationStatus, 'MISMATCH')
+  assert.equal(report.batchIntegrity.verificationStatus, 'UNAVAILABLE')
+  assert.equal(history[0].integrity.verificationStatus, 'MATCH')
+  assert.equal(history[0].integrity.scope.kind, 'HARVEST_EVIDENCE')
+  assert.equal(history[0].correction_reason, version.correction_reason)
+  assert.equal(report.transports[0].events[0].integrity.verificationStatus, 'MATCH')
+  assert.equal(report.transports[0].events[1].integrity.verificationStatus, 'PENDING')
+  assert.equal(report.transports[0].chainIntegrity.verificationStatus, 'MISMATCH')
+  assert.ok(report.harvestCurrentIntegrity.checkedAt)
+})
+
+test('modern QR checks only issued trip, flags an independently broken chain and hides foreign packaging', async () => {
+  const proofs = new Map()
+  const a = journey('trip-a', 'Kho A', proofs, { gap: true })
+  const b = journey('trip-b', 'PRIVATE_KHO_B', proofs)
+  const eventId = `QUALITY_INSPECTION_RECORDED:${a.id}`
+  const lotPackage = { transport_id: a.id, lot_id: lotId, event_id: eventId,
+    snapshot: { lotId, transportId: b.id, inspectionResult: 'PRIVATE_OTHER_PACKAGE' } }
+  let modern = true
+  const service = setup(async () => ({ lot_id: lotId, status: 'ACTIVE',
+    ...(modern && { issuance_transport_id: a.id, issuer_organization_id: 'Kho A' }) }), {
+    transports: async (_, trip, issuer) => {
+      assert.deepEqual([trip, issuer], modern ? [a.id, 'Kho A'] : [false, undefined])
+      return [a, b]
+    },
+    packaging: async () => { assert.ok(modern); return [lotPackage] },
+    transportRegistry: async ids => {
+      assert.deepEqual(ids, modern ? [a.id] : [a.id, b.id])
+      return new Map()
+    },
+    readProofs: async ids => {
+      if (modern) assert.ok(ids.every(id => !id.includes(b.id)))
+      return proofs
+    },
+  }, { read: async id => proofs.get(id)?.record.data_hash })
+  const { trace } = await service.publicTrace(traceCode)
+  assert.deepEqual(trace.transports.map(trip => trip.code), [a.transport_code])
+  assert.equal(trace.transports[0].events[0].integrity.verificationStatus, 'MATCH')
+  assert.equal(trace.transports[0].chainIntegrity.reason, 'TRANSPORT_GENESIS_MISMATCH')
+  assert.equal(trace.packaging[0].integrity.reason, 'PACKAGING_LINK_MISMATCH')
+  assert.equal(trace.packaging[0].inspectionResult, null)
+  assert.doesNotMatch(JSON.stringify(trace), /PRIVATE_|actor_id|event_id|data_hash|onChain|transactionHash|contract_address/)
+  modern = false
+  const legacy = (await service.publicTrace(traceCode)).trace
+  assert.equal(legacy.transports.length, 2)
+  assert.deepEqual(legacy.packaging, [])
+})
+
+test('foreign provenance cannot expand journal publication or expose another site', async () => {
+  let readLogs = false
+  const foreign = { ...lot, provenance: { ...lot.provenance, lotId: 'PRIVATE_LOT', farm: { name: 'PRIVATE_FARM' } } }
+  const service = setup(undefined, { findLot: async () => foreign, logs: async () => { readLogs = true; return [] } })
+  const { trace } = await service.publicTrace(traceCode)
+  assert.equal(readLogs, false)
+  assert.equal(trace.originIntegrity.reason, 'HARVEST_LINK_MISMATCH')
+  assert.equal(trace.farm.name, null)
+  assert.doesNotMatch(JSON.stringify(trace), /PRIVATE_/)
+})
+
+test('publication revision changes during assembly invalidate an otherwise active QR', async () => {
+  let revision = 0
+  const service = setup(async () => ({ lot_id: lotId, status: 'ACTIVE', publication_version: revision++ }))
+  await assert.rejects(service.publicTrace(traceCode), { status: 503 })
+})
+
+test('a stalled proof record query shares the deadline and concurrent QR requests never start late RPCs', async () => {
+  let finishRecords
+  const records = new Promise(resolve => { finishRecords = resolve })
+  let reads = 0
+  const service = setup(undefined, { readProofs: () => records }, { read: async () => { reads++; return null } }, { timeoutMs: 25 })
+  const results = await Promise.all(Array.from({ length: 4 }, () => service.publicTrace(traceCode)))
+  for (const result of results) {
+    assert.equal(result.status, 'ACTIVE')
+    assert.equal(result.trace.harvestIntegrity.verificationStatus, 'UNAVAILABLE')
+    assert.equal(result.trace.harvestIntegrity.reason, 'DOSSIER_DEADLINE')
+  }
+  const proof = record(lot.blockchain_event_id, 'HARVEST_RECORDED', 'HARVEST', harvest.id, hashData(lot.provenance))
+  finishRecords(new Map([[proof.event_id, { record: proof }]]))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(reads, 0)
+})
+
+test('QR deadline cancels queued RPCs while an independent subscriber keeps a deduplicated read', async () => {
+  const proofs = new Map()
+  const trip = journey('slow', 'Kho A', proofs)
+  const anchor = record(lot.blockchain_event_id, 'HARVEST_RECORDED', 'HARVEST', harvest.id, hashData(lot.provenance))
+  proofs.set(anchor.event_id, { record: anchor })
+  const started = []
+  let release
+  const read = createIntegrityReader(async id => {
+    started.push(id)
+    if (id === anchor.event_id) return new Promise(resolve => { release = () => resolve(anchor.data_hash) })
+    return proofs.get(id).record.data_hash
+  }, { trustedAddresses: [anchor.contract_address], concurrency: 1, queueLimit: 1, timeoutMs: 500 })
+  const service = setup(undefined, { transports: async () => [trip], readProofs: async () => proofs }, { read }, { timeoutMs: 25 })
+  const other = read(anchor.event_id, anchor.contract_address, anchor.chain_id)
+  const start = performance.now()
+  try {
+    const { trace } = await service.publicTrace(traceCode)
+    assert.ok(performance.now() - start < 400)
+    assert.equal(trace.harvestIntegrity.reason, 'DOSSIER_DEADLINE')
+    assert.deepEqual(trace.transports[0].events.map(event => event.integrity.reason), ['DOSSIER_DEADLINE', 'RPC_BUSY'])
+  } finally { release() }
+  assert.equal(await other, anchor.data_hash)
+  assert.deepEqual(started, [anchor.event_id])
+  const changed = setup(undefined, { findLot: async () => ({ ...lot, provenance: { ...lot.provenance,
+    farm: { name: 'Changed' } } }), readProofs: async () => proofs }, { read })
+  assert.equal((await changed.publicTrace(traceCode)).trace.originIntegrity.verificationStatus, 'MISMATCH')
+  assert.deepEqual(started, [anchor.event_id])
+})
+
+test('a large QR batch preserves completed checks and aborts outstanding reads at its deadline', async () => {
+  const hash = hashData('QR batch')
+  const proofs = new Map()
+  const tasks = Array.from({ length: 100 }, (_, index) => {
+    const id = `event:${index}`
+    proofs.set(id, { record: record(id, 'HARVEST_RECORDED', 'HARVEST', harvest.id, hash) })
+    return { id, source: { scope: { kind: 'HARVEST_SNAPSHOT', fields: [] }, hashes: new Set([hash]) } }
+  })
+  const started = [], aborted = []
+  const read = createIntegrityReader(async (id, _address, _chain, { signal }) => {
+    started.push(id)
+    if (id === tasks[0].id) return hash
+    await once(signal, 'abort')
+    aborted.push(id)
+    signal.throwIfAborted()
+  }, { trustedAddresses: [proofs.get(tasks[0].id).record.contract_address] })
+
+  await boundedVerification(tasks, async () => proofs, read, 50)
+  assert.equal(tasks[0].result.verificationStatus, 'MATCH')
+  assert.ok(tasks.slice(1).every(({ result }) => result.verificationStatus === 'UNAVAILABLE' && result.reason === 'DOSSIER_DEADLINE'))
+  assert.deepEqual(started, tasks.slice(0, 5).map(task => task.id))
+  assert.deepEqual(aborted, started.slice(1))
 })
 
 async function withPublicRouter(service, run) {

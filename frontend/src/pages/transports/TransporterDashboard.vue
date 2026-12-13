@@ -4,6 +4,9 @@ import { draftDismiss, dismissOnBackdrop } from '../../components/overlay-dismis
 import { notify, useFeedbackDialog } from '../../components/feedback'
 import ReceiptSummary from './ReceiptSummary.vue'
 import TransportProgress from './TransportProgress.vue'
+import BlockchainIntegrity from '../../components/BlockchainIntegrity.vue'
+import TransportIntegrityCheck from '../../components/TransportIntegrityCheck.vue'
+import type { TransportIntegrity } from '../../types/integrity'
 import TransportCode from './TransportCode.vue'
 import PageHeader from '../../components/PageHeader.vue'
 import EmptyState from '../../components/EmptyState.vue'
@@ -62,6 +65,7 @@ function selectTab(tab: Group) {
 const search = ref('')
 const dialog = ref<HTMLDialogElement | null>(null)
 const selectedId = ref('')
+const integrity = ref<TransportIntegrity>()
 const dialogTrigger = ref<HTMLElement | null>(null)
 function rejectField(field: keyof TransportForm, message: string) {
   invalidField.value = field
@@ -625,6 +629,8 @@ onMounted(() => {
             <div v-else-if="job.delivery_reported_at && job.status === 'IN_TRANSIT'" class="completed-note awaiting-confirmation"><span>…</span>Người vận chuyển đã báo giao thành công. Đang chờ nhà phân phối xác nhận đã nhận hàng.</div>
             <ReceiptSummary v-else-if="job.status === 'DELIVERED' || job.status === 'REJECTED'" :trip="job" :mobile="mobile" />
             <div v-else class="completed-note">Chuyến vận chuyển đã được hủy.</div>
+            <TransportIntegrityCheck v-if="stage(job) !== 'available'" :path="`/transports/${job.id}/verification`" :subject="job"
+              @checked="integrity = $event" />
             <details v-if="job.events?.length" open class="event-disclosure">
               <summary>Lịch sử sự kiện <span>{{ job.events.length }} mốc</span></summary>
               <ol class="event-list">
@@ -636,6 +642,8 @@ onMounted(() => {
                   </div>
                   <small v-if="eventSummary(event)" class="event-summary">{{ eventSummary(event) }}</small>
                   <div class="proof-line"><span class="proof-dot" :class="event.blockchain_status.toLowerCase()"></span>{{ proofLabel(event.blockchain_status) }}<template v-if="!mobile"> · {{ event.event_id }}</template></div>
+                  <BlockchainIntegrity v-if="stage(job) !== 'available'"
+                    :check="integrity?.events.find(check => check.eventId === event.event_id)?.integrity" />
                   <small v-if="!mobile && event.last_error && event.blockchain_status === 'FAILED'" class="event-error">{{ event.last_error }}</small>
                   <a v-if="deliveryProofForEvent(event)" class="delivery-proof-link" :href="deliveryProofForEvent(event)" target="_blank" rel="noopener noreferrer">Xem ảnh bằng chứng giao hàng</a>
                   <img v-if="deliveryProofForEvent(event)" class="delivery-proof-preview" :src="deliveryProofForEvent(event)" alt="Ảnh bằng chứng giao hàng" loading="lazy" />

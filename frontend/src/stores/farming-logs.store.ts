@@ -47,10 +47,10 @@ export const useFarmingLogsStore = defineStore('farming-logs', {
       return await this.mutate(id, `/farming-logs/${id}/corrections`, input)
     },
     async revoke(id: string, reason: string) { return await this.mutate(id, `/farming-logs/${id}/revoke`, { reason }) },
-    async history(id: string) {
+    async history(id: string, verify = false) {
       const current = captureStoreRequest(this)
       requireCurrent(() => this.items.some((log) => log.id === id))
-      const result = await api.get<FarmingLogHistoryResponse>(`/farming-logs/${id}/history`)
+      const result = await api.get<FarmingLogHistoryResponse>(`/farming-logs/${id}/history${verify ? '?verify=true' : ''}`)
       requireCurrent(current); return result
     },
     async mutate(id: string, path: string, body: unknown) {

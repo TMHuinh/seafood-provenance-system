@@ -98,7 +98,7 @@ async function ask(text: string) {
     <div v-else-if="answer" class="answer" role="status">
       <h3 class="submitted-question">{{ submitted }}</h3>
       <p v-if="answer.outcome === 'INSUFFICIENT_EVIDENCE'">
-        Hồ sơ công khai của mã QR này chưa đủ thông tin để trả lời câu hỏi.
+        {{ answer.answer || 'Chưa tìm được bằng chứng phù hợp trong hồ sơ công khai của mã QR này.' }}
       </p>
       <template v-else>
         <p v-if="answer.answer">{{ answer.answer }}</p>

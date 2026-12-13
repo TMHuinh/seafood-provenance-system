@@ -1,5 +1,7 @@
 const { withTransaction } = require('../../config/postgres')
-const { blockchainPayload, payloadHashes } = require('./farming-log-proof')
+const { blockchainPayload, revocationPayload } = require('./farming-log-proof')
+const { journalCurrentSource, journalVersionSource, journalRevocationSource } = require('../blockchain/integrity-payloads')
+const { verifySources, presentIntegrity } = require('../blockchain/integrity.service')
 const repository = require('./farming-logs.repository')
 const { normalizeFarmingLogInput, validateFarmingLog, farmingLogIssue, UUID_PATTERN } = require('./farming-logs.validation')
 const blockchain = require('../blockchain/blockchain.service')
@@ -128,14 +130,26 @@ function revoke(profile, id, input) {
       reason: explanation,
       eventId: `${base}:revoke:v${prior.current_version}`,
       competingEventId: `${base}:v${prior.current_version + 1}`,
-      payload: { targetEventId: prior.current_version_id, reason: explanation },
+      payload: revocationPayload(prior.current_version_id, explanation),
     }
   })
 }
 
-function history(profile, id) {
+async function history(profile, id, { verify = false } = {}) {
   validateId(id, 'Mã nhật ký')
-  return repository.history(profile.id, id)
+  if (!verify) return repository.history(profile.id, id)
+  const { log, ...history } = await repository.history(profile.id, id, { verify })
+  const versions = new Map(history.items.map(version => [version.version_number, version]))
+  const currentVersion = history.items.find(version => version.id === log.current_version_id)
+  const sources = history.items.map(version => journalVersionSource(log, version, versions.get(version.version_number - 1)?.id))
+  const revocation = currentVersion && log.lifecycle_status === 'REVOKED' && journalRevocationSource(log, currentVersion)
+  const checks = await verifySources([...sources, journalCurrentSource(log, currentVersion), ...(revocation ? [revocation] : [])])
+  return {
+    ...history,
+    items: history.items.map((version, index) => ({ ...version, integrity: presentIntegrity(checks[index].result) })),
+    currentIntegrity: presentIntegrity(checks[sources.length].result),
+    revocationIntegrity: revocation ? presentIntegrity(checks.at(-1).result) : null,
+  }
 }
 
 async function listByBatch(profile, batchId) {
@@ -146,64 +160,51 @@ async function listByBatch(profile, batchId) {
   })) }
 }
 
+function integrityIssue(reason) {
+  const messages = {
+    PAYLOAD_HASH_MISMATCH: 'Nội dung nhật ký không khớp hash đã ghi',
+    SOURCE_HASH_MISMATCH: 'Hash lưu trên nhật ký không khớp',
+    VERSION_LINK_MISMATCH: 'Liên kết phiên bản nhật ký không khớp',
+    RECORD_METADATA_MISMATCH: 'Thông tin bản ghi Blockchain không khớp',
+    RECORD_CHAIN_MISMATCH: 'Hash bản ghi không khớp Smart Contract',
+    AWAITING_RECORDING: 'Giao dịch chưa được xác nhận trên Blockchain',
+    AWAITING_RETRY: 'Lần ghi gần nhất thất bại và đang chờ thử lại',
+    RECORDING_FAILED: 'Giao dịch ghi Blockchain đã thất bại',
+  }
+  return messages[reason] ?? 'Không thể đối soát Blockchain tại thời điểm kiểm tra'
+}
+
 async function verify(profile, batchId) {
   validateId(batchId, 'Mã lô nuôi (batchId)')
-  const { logs } = await repository.readBatch(profile.id, batchId)
-  const records = await blockchain.getRecordsByBatch(batchId)
-  const recordByEventId = new Map(records.map(record => [record.event_id, record]))
-
-  const details = await Promise.all(logs.map(async (log) => {
-    const validPayloadHashes = payloadHashes(log, blockchain.hashData, blockchain.hashLegacyData)
-    const storedMatches = Boolean(log.data_hash) && validPayloadHashes.has(log.data_hash)
-    const baseEventId = logEventId(log)
-    const eventId = log.current_event_id ?? (log.current_version > 1 ? `${baseEventId}:v${log.current_version}` : baseEventId)
-    const record = recordByEventId.get(eventId) ?? null
-    let onChainDataHash = '', unavailable = false
-    if (log.lifecycle_status === 'CONFIRMED' && record?.status === 'SUCCESS') {
-      try { onChainDataHash = await blockchain.getDataHashFromContract(eventId, record.contract_address, record.chain_id) }
-      catch { unavailable = true }
-    }
-
-    const issues = []
-    if (log.lifecycle_status === 'CONFIRMED') {
-      if (!log.data_hash) issues.push('Chưa có data_hash trên nhật ký')
-      else if (!storedMatches) issues.push('Văn bản dữ liệu hiện tại không khớp data_hash đã lưu')
-      if (!record) issues.push('Không có bản ghi trên blockchain_records')
-      else if (record.status === 'FAILED') issues.push('Giao dịch trên blockchain đã thất bại')
-      else if (record.status === 'PENDING') issues.push('Giao dịch chưa được xác nhận trên blockchain')
-      else if (!validPayloadHashes.has(record.data_hash)) issues.push('data_hash của blockchain_records không khớp')
-      if (unavailable) issues.push('Không thể đối soát Blockchain tại thời điểm kiểm tra')
-      else if (record?.status === 'SUCCESS' && !onChainDataHash) issues.push('Không có bằng chứng trên Smart Contract')
-      else if (onChainDataHash && !validPayloadHashes.has(onChainDataHash)) issues.push('data_hash trên Smart Contract không khớp dữ liệu hiện tại')
-      if (onChainDataHash && log.data_hash && onChainDataHash !== log.data_hash) issues.push('data_hash trong nhật ký không khớp Smart Contract')
-      if (onChainDataHash && record && onChainDataHash !== record.data_hash) issues.push('blockchain_records không khớp Smart Contract')
-    }
-
-    const mismatch = !storedMatches || (record && !validPayloadHashes.has(record.data_hash))
-    const verificationStatus = log.lifecycle_status === 'DRAFT' ? 'DRAFT'
-      : log.lifecycle_status === 'REVOKED' ? 'REVOKED'
-      : mismatch ? 'DESYNCED'
-      : !record || record.status !== 'SUCCESS' ? 'PENDING'
-      : unavailable ? 'UNAVAILABLE' : issues.length ? 'DESYNCED' : 'SYNCED'
+  const { logs } = await repository.readBatch(profile.id, batchId, { verify: true })
+  const sources = []
+  const byLog = logs.map(log => {
+    const current = journalCurrentSource(log, log.proof_version)
+    const version = log.proof_version && journalVersionSource(log, log.proof_version, log.predecessor_id)
+    const revoke = log.proof_version && log.lifecycle_status === 'REVOKED' && journalRevocationSource(log, log.proof_version)
+    const indices = { current: sources.push(current) - 1 }
+    if (version) indices.version = sources.push(version) - 1
+    if (revoke) indices.revoke = sources.push(revoke) - 1
+    return { log, indices, eventId: current.expected?.event_id ?? logEventId(log) }
+  })
+  const checks = await verifySources(sources)
+  const details = byLog.map(({ log, indices, eventId }) => {
+    const { result, record } = checks[indices.current]
+    const version = checks[indices.version]?.result
+    const revoke = checks[indices.revoke]?.result
+    const legacy = { MATCH: 'SYNCED', MISMATCH: 'DESYNCED', PENDING: 'PENDING', UNAVAILABLE: 'UNAVAILABLE' }
+    const status = ['DRAFT', 'REVOKED'].includes(log.lifecycle_status) ? log.lifecycle_status : legacy[result.verificationStatus]
     return {
-      id: log.id,
-      eventId,
-      logType: log.log_type,
-      logDate: log.log_date,
-      dataHash: log.data_hash,
-      onChainDataHash: onChainDataHash || null,
-      status: verificationStatus,
-      issues,
-      record: record
-        ? {
-            eventType: record.event_type,
-            status: record.status,
-            txHash: record.transaction_hash,
-            dataHash: record.data_hash,
-          }
-        : null,
+      id: log.id, eventId, logType: log.log_type, logDate: log.log_date, status,
+      dataHash: log.data_hash, onChainDataHash: result.hashes.onChain,
+      issues: result.reason && log.lifecycle_status !== 'DRAFT' ? [integrityIssue(result.reason)] : [],
+      record: record ? { eventType: record.event_type, status: record.status,
+        txHash: record.transaction_hash, dataHash: record.data_hash } : null,
+      currentIntegrity: presentIntegrity(result),
+      versionIntegrity: version ? presentIntegrity(version) : null,
+      revocationIntegrity: revoke ? presentIntegrity(revoke) : null,
     }
-  }))
+  })
 
   const summary = {
     total: details.length,

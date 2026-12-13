@@ -29,6 +29,7 @@ const phrases = {
   'Tóm tắt thay đổi': value => value.replace(/\.$/, ''),
   'Phạm vi lịch sử': value => value,
   'Phạm vi đối soát': value => value,
+  'Tình trạng dữ liệu': value => value,
 }
 
 function sentence(text) {
@@ -43,7 +44,12 @@ function phrase([field, value, when]) {
   if (field === 'Nhiệt độ ghi nhận khi vận chuyển (°C)') {
     return `ghi nhận ${value} °C${when ? ` lúc ${when}` : ''}`
   }
-  if (field.startsWith('Đối soát') || field === 'Kết quả đối soát') return `đối soát cho thấy ${value[0].toLocaleLowerCase('vi-VN')}${value.slice(1).replace(/\.$/, '')}`
+  if (field.startsWith('Đối soát') || field === 'Kết quả đối soát') {
+    return `${field.toLowerCase()}${when ? ` lúc ${when}` : ''} cho thấy ${value[0].toLocaleLowerCase('vi-VN')}${value.slice(1).replace(/\.$/, '')}`
+  }
+  if (when && ['Mốc vận chuyển', 'Trạng thái hành trình', 'Ghi Blockchain'].includes(field)) {
+    return `${field.toLowerCase()} lúc ${when} ghi nhận ${value}`
+  }
   if (Object.hasOwn(phrases, field)) return phrases[field](value)
   if (field.startsWith('Tổng ') || field.startsWith('Khoảng ') || field.startsWith('Số ')) {
     return `${field.toLowerCase()} là ${value}`
@@ -72,25 +78,41 @@ function journalTitle(label) {
 }
 
 function formatSource({ section, label, entries, version, summary }) {
-  const facts = [...entries.values()]
+  const all = [...entries.values()]
+  const facts = all.filter(([field]) => field !== 'Tình trạng dữ liệu')
+  const note = all.find(([field]) => field === 'Tình trạng dữ liệu')?.[1]
+  const annotated = text => [text, note].filter(Boolean).join(' ')
   if (version) {
     const state = facts.find(([field]) => field === 'Trạng thái phiên bản')[1]
     const hasComparison = facts.some(([field]) => field.startsWith('Trước và sau · '))
     const rest = facts.filter(([field]) => !['Phiên bản', 'Trạng thái phiên bản'].includes(field) &&
       !(hasComparison && field === 'Tóm tắt thay đổi'))
-    return [`Phiên bản ${version} ${state.toLowerCase()}`, details(rest)].filter(Boolean).join(', ')
+    const text = [`Phiên bản ${version} ${state.toLowerCase()}`, details(rest)].filter(Boolean).join(', ')
+    return note ? annotated(sentence(text)) : text
   }
-  if (section === 'origin') return origin(facts)
+  if (!facts.length) return note ?? ''
+  if (section === 'origin') return annotated(origin(facts))
   if (summary) {
     const scope = facts.filter(([field]) => field === 'Phạm vi đối soát')
     const totals = facts.filter(([field]) => field !== 'Phạm vi đối soát')
     return [details(totals), details(scope)].filter(Boolean).map(sentence).join(' ')
   }
   const body = details(facts)
-  if (section === 'verification') return sentence(body)
-  if (section === 'journal') return sentence(`${journalTitle(label)} ${body}`)
-  if (section === 'lot-title') return sentence(`Lô này ${body}`)
-  return sentence(`${label} ${body}`)
+  if (section === 'verification') return annotated(sentence(body))
+  if (section === 'journal') return annotated(sentence(`${journalTitle(label)} ${body}`))
+  if (section === 'lot-title') return annotated(sentence(`Lô này ${body}`))
+  return annotated(sentence(`${label} ${body}`))
+}
+
+function factEntries({ entries, fieldNotes, note }, fact) {
+  const field = entries[fact][0]
+  const compares = /^(?:Trước và sau · |Chênh lệch sau trừ trước · |Tóm tắt thay đổi$)/.test(field)
+  const facts = [entries[fact], ...entries.filter(([name, value]) =>
+    ['Trạng thái phiên bản', 'Phạm vi lịch sử', 'Phạm vi đối soát', 'Tình trạng dữ liệu'].includes(name) ||
+    (compares && name === 'Đối soát thay đổi') ||
+    (name.startsWith('Đối soát') && value.includes('không khớp Blockchain')))]
+  if (fieldNotes?.includes(field)) facts.push(['Tình trạng dữ liệu', note])
+  return facts
 }
 
 function composeTraceAnswer(selection, byId, metadata, missing) {
@@ -98,13 +120,15 @@ function composeTraceAnswer(selection, byId, metadata, missing) {
   const groups = new Map()
   for (const { id, fact } of selection.references) {
     const { section, label } = byId.get(id)
-    const { source, entries, journal, journalLabel, version, summary, summaryKeys, trip, tripLabel, when, mismatch } = metadata.get(id)
-    const key = trip ?? source
+    const record = metadata.get(id)
+    const { source, journal, journalLabel, version, summary, summaryKeys, trip, tripLabel, when, prefix } = record
+    const key = summary ? `${prefix}:${label}` : trip ?? source
     // Several business sections share the dossier object but cite different sources.
     if (!sources.has(section)) sources.set(section, new Map())
     const sectionSources = sources.get(section)
     if (!sectionSources.has(key)) {
-      const reference = { section, label: tripLabel ?? label, entries: new Map(), version, summary, sourceKeys: new Set() }
+      const reference = { section, label: tripLabel ?? label, entries: new Map(), version, summary,
+        sectionSummary: summary && (Boolean(summaryKeys) || !source.sourceKey), sourceKeys: new Set() }
       sectionSources.set(key, reference)
       const group = journal ?? reference
       if (!groups.has(group)) groups.set(group, { label: journalLabel ?? label, sources: [] })
@@ -114,20 +138,17 @@ function composeTraceAnswer(selection, byId, metadata, missing) {
     }
     const reference = sectionSources.get(key)
     if (source.sourceKey) reference.sourceKeys.add(source.sourceKey)
-    const facts = [entries[fact], ...entries.filter(([field]) =>
-      ['Trạng thái phiên bản', 'Phạm vi lịch sử', 'Phạm vi đối soát'].includes(field) ||
-      (mismatch && field.startsWith('Đối soát')))]
-    for (const [field, value] of facts) {
+    for (const [field, value] of factEntries(record, fact)) {
       if (summaryKeys?.[field]) reference.sourceKeys.add(summaryKeys[field])
       reference.entries.set(JSON.stringify([field, value, when]), [field, value, when])
     }
   }
 
-  const references = [...groups.values()].flatMap(({ sources }) => sources).map(({ section, label, entries, sourceKeys, summary }) => ({
+  const references = [...groups.values()].flatMap(({ sources }) => sources).map(({ section, label, entries, sourceKeys, sectionSummary }) => ({
     section, label,
     text: [...entries.values()].map(([field, value, when]) => `${field}${when ? ` (${when})` : ''}: ${value}`).join(' · '),
-    ...(summary ? { sectionSummary: true } : {}),
-    ...(sourceKeys.size ? { sourceKeys: [...sourceKeys] } : {}),
+    ...(sectionSummary ? { sectionSummary: true } : {}),
+    ...(sourceKeys.size || sectionSummary ? { sourceKeys: [...sourceKeys] } : {}),
   }))
   const paragraphs = [...groups.values()].flatMap(({ label, sources }) => {
     const versions = sources.filter(source => source.version)
@@ -141,4 +162,4 @@ function composeTraceAnswer(selection, byId, metadata, missing) {
   return { answer: [...new Set(paragraphs), ...missing].join(' '), references }
 }
 
-module.exports = { composeTraceAnswer }
+module.exports = { composeTraceAnswer, factEntries }

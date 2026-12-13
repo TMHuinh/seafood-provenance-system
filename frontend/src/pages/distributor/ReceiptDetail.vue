@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { notify } from '../../components/feedback'
-import { computed, onScopeDispose, ref, watch } from 'vue'
+import { computed, inject, onScopeDispose, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { VaButton } from 'vuestic-ui'
 import PageHeader from '../../components/PageHeader.vue'
@@ -14,8 +14,9 @@ import CopyCode from './CopyCode.vue'
 import SectionHeading from './SectionHeading.vue'
 import { api, ApiError } from '../../api/client'
 import { SPECIES_LABELS, type ReceiptInput } from '../../types'
-import { date, errorMessage, kg, labels, type DistributorTrip } from './workspace'
+import { date, errorMessage, kg, labels, loadError, type DistributorTrip } from './workspace'
 
+const mobile = inject('distributorMobile', ref(false))
 const route = useRoute()
 const router = useRouter()
 const trip = ref<DistributorTrip>()
@@ -36,6 +37,12 @@ const back = computed(() => {
   delete query.source
   return { name: route.query.source === 'packaging' ? 'distributor-packaging' : 'receipts', query }
 })
+function restoreList(event: MouseEvent) {
+  if (!mobile.value || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  if (window.history.state?.back !== router.resolve(back.value).fullPath) return
+  event.preventDefault()
+  router.back()
+}
 const stepLabels = ['Vận chuyển', 'Báo giao', 'Xác nhận', 'Đóng gói', 'Phát hành QR']
 const qr = ref<string>()
 const progress = computed(() => qr.value ? 4 : trip.value?.packaging ? 3
@@ -69,7 +76,7 @@ async function load() {
   try {
     const { trip: result } = await api.get<{ trip: DistributorTrip }>(`/distributor/receipts/${encodeURIComponent(id.value)}`)
     if (current === version) { trip.value = result; qr.value = result.trace_code }
-  } catch (cause) { if (current === version) { trip.value = undefined; error.value = errorMessage(cause) } }
+  } catch (cause) { if (current === version) { trip.value = undefined; error.value = loadError(cause) } }
   finally { if (current === version) loading.value = false }
 }
 async function confirm(input: ReceiptInput) {
@@ -90,11 +97,11 @@ onScopeDispose(() => { version++ })
 </script>
 
 <template>
-  <main class="dist">
-    <PageHeader title="Chi tiết chuyến hàng" :description="trip ? `${trip.lot?.lot_code || 'Chưa gắn mã lô'} · ${date(trip.transport_date)}` : undefined">
-      <template #actions><RouterLink class="dist-button" :to="back"><span class="material-icons" aria-hidden="true">arrow_back</span>{{ back.name === 'receipts' ? 'Hàng nhận' : 'Đóng gói & kiểm định' }}</RouterLink><CopyCode v-if="trip" :code="trip.transport_code" /><span v-if="trip" class="dist-badge" :data-state="outcomes">{{ labels[outcomes] }}</span></template>
+  <main class="dist dist-receipt-detail" :aria-busy="loading">
+    <PageHeader title="Chi tiết chuyến hàng" :description="trip ? mobile ? date(trip.transport_date) : `${trip.lot?.lot_code || 'Chưa gắn mã lô'} · ${date(trip.transport_date)}` : undefined">
+      <template #actions><RouterLink class="dist-button" :to="back" @click.capture="restoreList"><span class="material-icons" aria-hidden="true">arrow_back</span>{{ back.name === 'receipts' ? 'Hàng nhận' : 'Đóng gói & kiểm định' }}</RouterLink><CopyCode v-if="trip" :code="trip.transport_code" /><span v-if="trip" class="dist-badge" :data-state="outcomes">{{ labels[outcomes] }}</span></template>
     </PageHeader>
-    <p v-if="error" class="dist-error" role="alert">{{ error }} <va-button preset="secondary" @click="load">Thử lại</va-button></p>
+    <va-button v-if="error" preset="secondary" @click="load">Tải lại chuyến hàng</va-button>
     <LoadingState v-else-if="loading && !trip" />
     <div v-if="trip" class="dist-stack" :aria-busy="loading">
       <ol class="dist-card dist-pad steps" aria-label="Tiến độ chuyến hàng">
@@ -127,7 +134,7 @@ onScopeDispose(() => { version++ })
           <template v-else-if="tab === 'lots'">
             <SectionHeading icon="inventory_2" title="Thông tin lô thu hoạch" />
             <dl v-if="trip.lot" class="facts">
-              <div><dt>Mã lô thu hoạch</dt><dd>{{ trip.lot.lot_code }}</dd></div>
+              <div><dt>Mã lô thu hoạch</dt><dd><CopyCode v-if="mobile" :code="trip.lot.lot_code" /><template v-else>{{ trip.lot.lot_code }}</template></dd></div>
               <div><dt>Loại thủy sản</dt><dd>{{ SPECIES_LABELS[trip.lot.provenance.batch.species] || '—' }}</dd></div>
               <div><dt>Cơ sở nuôi</dt><dd>{{ trip.lot.provenance.farm.name }}</dd></div>
               <div><dt>Mã vụ nuôi</dt><dd>{{ trip.lot.provenance.batch.batch_code }}</dd></div>

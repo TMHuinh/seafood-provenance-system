@@ -4,10 +4,12 @@ import { draftDismiss, dismissOnBackdrop } from '../../components/overlay-dismis
 import { notify, useFeedbackDialog } from '../../components/feedback'
 import ReceiptSummary from './ReceiptSummary.vue'
 import TransportProgress from './TransportProgress.vue'
+import TransportCode from './TransportCode.vue'
 import PageHeader from '../../components/PageHeader.vue'
 import EmptyState from '../../components/EmptyState.vue'
-import { computed, nextTick, onMounted, ref } from 'vue'
-import { VaAlert, VaButton, VaIcon } from 'vuestic-ui'
+import { computed, inject, nextTick, onMounted, ref, watch, type Ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { VaButton, VaIcon } from 'vuestic-ui'
 import { useAuthStore } from '../../stores/auth.store'
 import { api } from '../../api/client'
 import type { LotTransport, Species, TransportEvent } from '../../types'
@@ -29,24 +31,46 @@ interface TransportJob extends LotTransport {
 }
 const props = defineProps<{ overview?: boolean }>()
 const auth = useAuthStore()
+const mobile = inject<Readonly<Ref<boolean>>>('transporterMobile', ref(false))
+const route = useRoute()
+const router = useRouter()
 const available = ref<TransportJob[]>([])
 const assigned = ref<TransportJob[]>([])
 const loading = ref(true)
 const loadedJobs = ref(false)
 const busyId = ref<string | null>(null)
-const error = ref('')
-const details = ref<Record<string, {
+const loadFailed = ref(false)
+interface TransportForm {
   vehicle: string; driver: string; temperature: string | number
   cancellationReason: string
   trackingStatus: string; trackingLocation: string; trackingTemperature: string | number; trackingNote: string
   deliveryProofUrl: string
-}>>({})
-const selectedView = ref(props.overview ? 'all' : 'available')
+}
+const details = ref<Record<string, TransportForm>>({})
+const invalidField = ref<keyof TransportForm>()
+const selectedView = ref<Group>(props.overview ? 'all' : 'available')
+watch([mobile, () => route.query.tab], ([, tab]) => {
+  if (!props.overview) selectedView.value = tab === 'history' || tab === 'active' ? tab : 'available'
+}, { immediate: true })
+function selectTab(tab: Group) {
+  if (props.overview || (!mobile.value && !route.query.tab)) {
+    selectedView.value = tab
+    return
+  }
+  void router[mobile.value ? 'push' : 'replace']({ query: { ...route.query, tab: tab === 'available' ? undefined : tab } })
+}
 const search = ref('')
 const dialog = ref<HTMLDialogElement | null>(null)
 const selectedId = ref('')
 const dialogTrigger = ref<HTMLElement | null>(null)
-const actionError = ref('')
+function rejectField(field: keyof TransportForm, message: string) {
+  invalidField.value = field
+  notify('error', message)
+  return false
+}
+function clearInvalidField(event: Event) {
+  if (event.target instanceof HTMLElement && event.target.getAttribute('aria-invalid') === 'true') invalidField.value = undefined
+}
 const statusLabels: Record<string, string> = {
   available: 'Chờ nhận', planning: 'Chờ khởi hành', moving: 'Đang vận chuyển',
   reported: 'Chờ xác nhận bàn giao', delivered: 'Đã bàn giao', rejected: 'Đã từ chối nhận', cancelled: 'Đã hủy',
@@ -71,6 +95,15 @@ const trackingStatuses = [
 ]
 const trackingStatusLabels = Object.fromEntries(trackingStatuses.map(({ value, label }) => [value, label])) as Record<string, string>
 const eventLabels: Record<string, string> = { REQUESTED: 'Tạo yêu cầu', CLAIMED: 'Người vận chuyển nhận chuyến', IN_TRANSIT: 'Bắt đầu vận chuyển', CHECKPOINT: 'Điểm kiểm tra', DELIVERY_REPORTED: 'Báo đã giao', RECIPIENT_ASSIGNED: 'Gán nhà phân phối nhận', TRACKING_UPDATE: 'Cập nhật hành trình', DELIVERED: 'Nhà phân phối xác nhận đã nhận', REJECTED: 'Nhà phân phối từ chối nhận', CANCELLED: 'Hủy chuyến' }
+const eventIcons: Record<TransportEvent['event_type'], string> = {
+  REQUESTED: 'assignment', CLAIMED: 'inventory_2', IN_TRANSIT: 'local_shipping',
+  CHECKPOINT: 'place', DELIVERY_REPORTED: 'assignment_turned_in', RECIPIENT_ASSIGNED: 'person_add',
+  TRACKING_UPDATE: 'route', DELIVERED: 'task_alt', REJECTED: 'block', CANCELLED: 'cancel',
+}
+function mobileEventType(event: TransportEvent) {
+  return event.event_type === 'TRACKING_UPDATE' && event.payload.trackingStatus === 'DELIVERED_REPORTED'
+    ? 'DELIVERY_REPORTED' : event.event_type
+}
 const jobs = computed(() => [...available.value, ...assigned.value])
 const groups = computed(() => ({
   all: jobs.value,
@@ -114,7 +147,7 @@ const stats = computed(() => [
 const progressTotal = computed(() => jobs.value.length - groups.value.history.length + groups.value.delivered.length)
 const progressPercent = computed(() => progressTotal.value ? groups.value.delivered.length / progressTotal.value * 100 : 0)
 const visibleJobs = computed(() => {
-  const source = groups.value[selectedView.value as Group]
+  const source = groups.value[selectedView.value]
   if (props.overview) return (selectedView.value === 'all'
     ? [...pending.value, ...groups.value.reported, ...groups.value.history]
     : source).slice(0, 3)
@@ -153,16 +186,17 @@ async function openDetail(job: TransportJob, trigger?: Event) {
   dialogTrigger.value = trigger?.currentTarget instanceof HTMLElement ? trigger.currentTarget : null
   selectedId.value = job.id
   detailDismiss.markClean()
-  actionError.value = ''
+  invalidField.value = undefined
   await nextTick()
   if (!dialog.value?.open) dialog.value?.showModal()
 }
 function closeDetail() {
   delete details.value[selectedId.value]
   selectedId.value = ''
-  actionError.value = ''
-  if (dialogTrigger.value?.isConnected) dialogTrigger.value.focus()
+  invalidField.value = undefined
+  if (dialogTrigger.value?.isConnected) dialogTrigger.value.focus({ preventScroll: mobile.value })
   else document.getElementById('transport-list-title')?.focus()
+  dialogTrigger.value = null
 }
 
 function formFor(job: TransportJob) {
@@ -180,9 +214,9 @@ async function uploadDeliveryProof(event: Event, job: TransportJob) {
   const file = input.files?.[0]
   input.value = ''
   if (!file) return
-  actionError.value = ''
-  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) { actionError.value = 'Chỉ hỗ trợ ảnh JPG, PNG hoặc WebP.'; return }
-  if (file.size > 10 * 1024 * 1024) { actionError.value = 'Ảnh không được lớn hơn 10 MB.'; return }
+  invalidField.value = undefined
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) return rejectField('deliveryProofUrl', 'Chỉ hỗ trợ ảnh JPG, PNG hoặc WebP.')
+  if (file.size > 10 * 1024 * 1024) return rejectField('deliveryProofUrl', 'Ảnh không được lớn hơn 10 MB.')
   const payload = new FormData()
   payload.append('image', file)
   busyId.value = job.id
@@ -193,29 +227,31 @@ async function uploadDeliveryProof(event: Event, job: TransportJob) {
   } catch (e) { notify('error', e instanceof Error ? e.message : 'Không tải được ảnh bằng chứng giao hàng.') }
   finally { busyId.value = null }
 }
-function validText(value: string, label: string, min: number, max: number) {
+function validText(field: keyof TransportForm, value: string, label: string, min: number, max: number) {
   const normalized = value.trim()
-  if (normalized.length < min) { actionError.value = `${label} cần ít nhất ${min} ký tự.`; return false }
-  if (normalized.length > max) { actionError.value = `${label} không được vượt quá ${max} ký tự.`; return false }
+  if (normalized.length < min) return rejectField(field, `${label} cần ít nhất ${min} ký tự.`)
+  if (normalized.length > max) return rejectField(field, `${label} không được vượt quá ${max} ký tự.`)
   return true
 }
-function validTemperature(value: string | number) {
+function validTemperature(field: 'temperature' | 'trackingTemperature', value: string | number) {
   if (value === '') return true
   const parsed = Number(value)
   if (!Number.isFinite(parsed) || parsed < -100 || parsed > 100 || Math.abs(parsed * 100 - Math.round(parsed * 100)) > 0.001) {
-    actionError.value = 'Nhiệt độ phải từ -100 đến 100 °C, tối đa 2 chữ số thập phân.'
-    return false
+    return rejectField(field, 'Nhiệt độ phải từ -100 đến 100 °C, tối đa 2 chữ số thập phân.')
   }
   return true
 }
 async function load() {
-  loading.value = true; error.value = ''
+  loading.value = true; loadFailed.value = false
   try {
     const result = await api.get<{ available: TransportJob[]; assigned: TransportJob[] }>('/transports')
     available.value = result.available; assigned.value = result.assigned
     for (const item of [...result.available, ...result.assigned]) formFor(item)
     loadedJobs.value = true
-  } catch (e) { error.value = e instanceof Error ? e.message : 'Không tải được danh sách chuyến' }
+  } catch (e) {
+    loadFailed.value = true
+    notify('error', e instanceof Error ? e.message : 'Không tải được danh sách chuyến')
+  }
   finally { loading.value = false }
 }
 async function claim(job: TransportJob) {
@@ -228,7 +264,7 @@ async function claim(job: TransportJob) {
     confirmLabel: 'Nhận chuyến',
     async onConfirm() {
       if (busyId.value) return
-      busyId.value = job.id; actionError.value = ''
+      busyId.value = job.id
       try { await api.post(`/transports/${job.id}/claim`); notify('success', `Đã nhận chuyến ${job.transport_code}.`); await load() }
       catch (e) { notify('error', e instanceof Error ? e.message : 'Không nhận được chuyến') }
       finally { busyId.value = null }
@@ -237,11 +273,11 @@ async function claim(job: TransportJob) {
 }
 async function update(job: TransportJob, status: LotTransport['status']) {
   if (busyId.value) return
-  actionError.value = ''
+  invalidField.value = undefined
   const form = formFor(job)
-  if (status === 'IN_TRANSIT' && (!validText(form.vehicle, 'Phương tiện', 1, 255) || !validText(form.driver, 'Tài xế', 1, 255))) return
-  if (status === 'CANCELLED' && !validText(form.cancellationReason, 'Lý do hủy', 3, 1000)) return
-  if (!validTemperature(form.temperature)) return
+  if (status === 'IN_TRANSIT' && (!validText('vehicle', form.vehicle, 'Phương tiện', 1, 255) || !validText('driver', form.driver, 'Tài xế', 1, 255))) return
+  if (status === 'CANCELLED' && !validText('cancellationReason', form.cancellationReason, 'Lý do hủy', 3, 1000)) return
+  if (!validTemperature('temperature', form.temperature)) return
   async function save() {
     if (busyId.value) return
     busyId.value = job.id
@@ -274,13 +310,16 @@ async function update(job: TransportJob, status: LotTransport['status']) {
 }
 async function recordTrackingUpdate(job: TransportJob) {
   if (busyId.value) return
-  actionError.value = ''
+  invalidField.value = undefined
   const form = formFor(job)
-  if (!validText(form.trackingLocation, 'Địa điểm cập nhật', 2, 500)) return
-  if (!validTemperature(form.trackingTemperature)) return
-  if (form.trackingNote.trim() && !validText(form.trackingNote, 'Ghi chú cập nhật', 1, 1000)) return
-  if (form.trackingStatus === 'OTHER' && !validText(form.trackingNote, 'Ghi chú khi chọn cập nhật khác', 2, 1000)) return
-  if (form.trackingStatus === 'DELIVERED_REPORTED' && !form.deliveryProofUrl) { actionError.value = 'Vui lòng tải ảnh bằng chứng giao hàng trước khi báo giao thành công.'; return }
+  if (!validText('trackingLocation', form.trackingLocation, 'Địa điểm cập nhật', 2, 500)) return
+  if (!validTemperature('trackingTemperature', form.trackingTemperature)) return
+  if (form.trackingNote.trim() && !validText('trackingNote', form.trackingNote, 'Ghi chú cập nhật', 1, 1000)) return
+  if (form.trackingStatus === 'OTHER' && !validText('trackingNote', form.trackingNote, 'Ghi chú khi chọn cập nhật khác', 2, 1000)) return
+  if (form.trackingStatus === 'DELIVERED_REPORTED' && !form.deliveryProofUrl) {
+    rejectField('deliveryProofUrl', 'Vui lòng tải ảnh bằng chứng giao hàng trước khi báo giao thành công.')
+    return
+  }
   async function save() {
     if (busyId.value) return
     busyId.value = job.id
@@ -312,20 +351,42 @@ async function recordTrackingUpdate(job: TransportJob) {
   } else await save()
 }
 const formatDate = (value: string) => formatVietnamDate(value, true)
-function proofLabel(status?: string) { return status === 'SUCCESS' ? 'Đã xác nhận' : status === 'FAILED' ? 'Cần thử lại' : 'Đang chờ blockchain' }
+function proofLabel(status: TransportEvent['blockchain_status']) {
+  if (!mobile.value) return status === 'SUCCESS' ? 'Đã xác nhận' : status === 'FAILED' ? 'Cần thử lại' : 'Đang chờ blockchain'
+  return status === 'SUCCESS' ? 'Đã ghi lên Blockchain' : status === 'FAILED' ? 'Ghi lên Blockchain thất bại' : 'Đang chờ ghi lên Blockchain'
+}
 function eventSummary(event: TransportEvent) {
   const payload = event.payload
   const value = (key: string) => payload[key] == null ? '' : String(payload[key])
+  const temperature = value('temperature') && `${value('temperature')} °C`
+  const route = value('fromLocation') && value('toLocation') && `${value('fromLocation')} → ${value('toLocation')}`
+  if (mobile.value) {
+    if (event.event_type === 'REQUESTED') return [value('quantity') && `${value('quantity')} kg`, route,
+      value('vehicle'), value('driver') && `Tài xế ${value('driver')}`, temperature, value('note')].filter(Boolean).join(' · ')
+    if (event.event_type === 'CLAIMED') return value('quantity') && `${value('quantity')} kg`
+    if (event.event_type === 'RECIPIENT_ASSIGNED') return value('toLocation')
+    if (event.event_type === 'IN_TRANSIT') return [route, value('vehicle'), value('driver') && `Tài xế ${value('driver')}`, temperature].filter(Boolean).join(' · ')
+  }
   if (event.event_type === 'REQUESTED') return `${value('quantity')} kg · ${value('fromLocation')} → ${value('toLocation')}`
   if (event.event_type === 'IN_TRANSIT') return [value('vehicle'), value('driver') && `Tài xế ${value('driver')}`, value('temperature') && `${value('temperature')} °C`].filter(Boolean).join(' · ')
   if (event.event_type === 'CHECKPOINT') return [value('temperature') && `${value('temperature')} °C`, value('location'), value('note')].filter(Boolean).join(' · ')
   if (event.event_type === 'TRACKING_UPDATE') return [trackingStatusLabels[value('trackingStatus')] ?? value('trackingStatus'), value('location'), value('temperature') && `${value('temperature')} °C`, value('note')].filter(Boolean).join(' · ')
   if (event.event_type === 'CANCELLED') {
     const evidence = payload.evidence && typeof payload.evidence === 'object' ? payload.evidence as Record<string, unknown> : {}
-    return evidence.cancellationReason ? `Lý do: ${String(evidence.cancellationReason)}` : ''
+    const reason = evidence.cancellationReason ? `Lý do: ${String(evidence.cancellationReason)}` : ''
+    return mobile.value ? [route, temperature, reason].filter(Boolean).join(' · ') : reason
   }
-  if (event.event_type === 'DELIVERY_REPORTED' || event.event_type === 'DELIVERED') {
+  if (event.event_type === 'DELIVERY_REPORTED' || event.event_type === 'DELIVERED' || (mobile.value && event.event_type === 'REJECTED')) {
     const report = payload.deliveryReport && typeof payload.deliveryReport === 'object' ? payload.deliveryReport as Record<string, unknown> : {}
+    if (mobile.value) {
+      const receipt = payload.receiverConfirmation && typeof payload.receiverConfirmation === 'object'
+        ? payload.receiverConfirmation as Record<string, unknown> : {}
+      return [report.location, report.temperature != null && `${report.temperature} °C`,
+        report.recipientName && `Người nhận: ${report.recipientName}`,
+        report.receiptReference && `Phiếu: ${report.receiptReference}`, report.note && `Ghi chú báo giao: ${report.note}`,
+        receipt.receivedQuantity != null && `Thực nhận ${receipt.receivedQuantity} kg`,
+        receipt.note && `Ghi chú bên nhận: ${receipt.note}`].filter(Boolean).join(' · ')
+    }
     return [report.recipientName && `Người nhận: ${String(report.recipientName)}`, report.receiptReference && `Phiếu: ${String(report.receiptReference)}`, report.note && `Ghi chú: ${String(report.note)}`].filter(Boolean).join(' · ')
   }
   return ''
@@ -344,7 +405,7 @@ onMounted(() => {
 <template>
   <main class="transport-workspace-page" :class="{ 'transport-overview': overview }" :aria-busy="loading">
     <header v-if="overview" class="transport-banner">
-      <h1>Chào {{ auth.fullName }}! <span aria-hidden="true">👋</span></h1>
+      <h1>Chào {{ auth.fullName }}! <span v-if="!mobile" aria-hidden="true">👋</span></h1>
       <p>Quản lý các chuyến vận chuyển, nhận hàng và theo dõi giao hàng an toàn, đúng thời gian.</p>
     </header>
     <PageHeader v-else title="Quản lý vận chuyển" description="Tiếp nhận yêu cầu, quản lý các chuyến hàng và cập nhật tiến trình vận chuyển.">
@@ -353,8 +414,8 @@ onMounted(() => {
       </template>
     </PageHeader>
 
-    <div v-if="error" class="load-error">
-      <va-alert color="danger" role="alert">{{ error }}</va-alert>
+    <div v-if="loadFailed" class="load-error">
+      <span v-if="loadedJobs">Đang hiển thị dữ liệu đã tải trước đó.</span>
       <button class="transport-button" type="button" :disabled="loading || Boolean(busyId)" @click="load">Thử lại</button>
     </div>
 
@@ -378,7 +439,7 @@ onMounted(() => {
         </div>
 
         <div class="board-tabs" role="group" aria-label="Lọc chuyến vận chuyển">
-          <button v-for="tab in tabs" :key="tab.id" type="button" :aria-pressed="selectedView === tab.id" :class="{ selected: selectedView === tab.id }" @click="selectedView = tab.id">
+          <button v-for="tab in tabs" :key="tab.id" type="button" :aria-pressed="selectedView === tab.id" :class="{ selected: selectedView === tab.id }" @click="selectTab(tab.id)">
             {{ tab.label }} <span v-if="loadedJobs">{{ groups[tab.id].length }}</span>
           </button>
         </div>
@@ -391,7 +452,8 @@ onMounted(() => {
             <div class="job-topline">
               <div class="job-code">
                 <span class="truck-icon" :class="stage(job)"><va-icon :name="stage(job) === 'delivered' ? 'task_alt' : stage(job) === 'available' ? 'assignment' : 'local_shipping'" aria-hidden="true" /></span>
-                <div><strong :title="job.transport_code">{{ job.transport_code }}</strong>
+                <TransportCode v-if="mobile && !overview" :code="job.transport_code" label="Mã chuyến" />
+                <div v-else><strong class="job-identifier" :title="job.transport_code">{{ job.transport_code }}</strong>
                   <template v-if="overview">
                     <span>{{ job.from_location }} → {{ job.to_location }}</span>
                     <small>Lô {{ job.lot?.lot_code ?? '—' }} · {{ Number(job.quantity).toLocaleString('vi-VN') }} kg</small>
@@ -402,13 +464,19 @@ onMounted(() => {
             </div>
             <template v-if="!overview">
               <div class="route-line">
-                <div class="route-point"><span class="route-dot"></span><div><small>Điểm lấy hàng</small><strong>{{ job.from_location }}</strong></div></div>
+                <div class="route-point"><span class="route-dot" aria-hidden="true"><va-icon v-if="mobile" name="trip_origin" /></span><div><small>Điểm lấy hàng</small><strong>{{ job.from_location }}</strong></div></div>
                 <div class="route-connector" aria-hidden="true"><span>→</span></div>
-                <div class="route-point"><span class="route-dot destination-dot"></span><div><small>Điểm giao hàng</small><strong>{{ job.to_location }}</strong></div></div>
+                <div class="route-point"><span class="route-dot destination-dot" aria-hidden="true"><va-icon v-if="mobile" name="place" /></span><div><small>Điểm giao hàng</small><strong>{{ job.to_location }}</strong></div></div>
               </div>
-              <div class="cargo-strip">Lô {{ job.lot?.lot_code ?? '—' }} · {{ Number(job.quantity).toLocaleString('vi-VN') }} kg</div>
+              <div class="cargo-strip">
+                <template v-if="mobile && job.lot">
+                  <TransportCode :code="job.lot.lot_code" label="Mã lô" />
+                  <strong class="cargo-weight">{{ Number(job.quantity).toLocaleString('vi-VN') }} kg</strong>
+                </template>
+                <template v-else>Lô {{ job.lot?.lot_code ?? '—' }} · {{ Number(job.quantity).toLocaleString('vi-VN') }} kg</template>
+              </div>
             </template>
-            <TransportProgress v-if="overview || selectedView === 'active'" :job="job" />
+            <TransportProgress v-if="overview || selectedView === 'active'" :job="job" :mobile="mobile" />
             <div class="row-meta">
               <span v-if="overview" class="status-pill" :class="stage(job)">{{ statusLabels[stage(job)] }}</span>
               <small v-if="rowTime(job)">{{ rowTimeLabel(job) }} · <time>{{ formatDate(rowTime(job)!) }}</time></small>
@@ -429,7 +497,7 @@ onMounted(() => {
         />
         <footer v-if="overview || loadedJobs" class="board-footer">
           <router-link v-if="overview" :to="{ name: 'transports' }">Xem tất cả chuyến vận chuyển <va-icon name="arrow_forward" aria-hidden="true" /></router-link>
-          <template v-else>Hiển thị {{ visibleJobs.length }} / {{ groups[selectedView as Group].length }} chuyến</template>
+          <template v-else>Hiển thị {{ visibleJobs.length }} / {{ groups[selectedView].length }} chuyến</template>
         </footer>
       </section>
 
@@ -449,7 +517,7 @@ onMounted(() => {
                 <li v-for="item in ['delivered', 'moving', 'reported', 'planning', 'available'] as const" :key="item"><span class="legend-dot" :class="item"></span>{{ statusLabels[item] }} <strong>{{ groups[item].length }}</strong></li>
               </ul>
             </div>
-            <p class="panel-scope">Phạm vi danh sách đang tải, trừ chuyến đã hủy.</p>
+            <p class="panel-scope">{{ mobile ? 'Gồm chuyến chờ nhận, đang thực hiện và đã bàn giao.' : 'Phạm vi danh sách đang tải, trừ chuyến đã hủy.' }}</p>
           </template>
           <span v-else-if="loading" class="transport-skeleton side-skeleton" aria-hidden="true"></span>
           <p v-else class="panel-empty">Chưa tải được tiến độ.</p>
@@ -488,11 +556,16 @@ onMounted(() => {
       <div v-if="selectedJob" class="detail-content">
         <template v-for="job in [selectedJob]" :key="job.id">
           <header class="detail-heading">
-            <div><small>Chi tiết chuyến vận chuyển</small><h2 id="transport-detail-title">{{ job.transport_code }}</h2></div>
+            <div>
+              <small>Chi tiết chuyến vận chuyển</small>
+              <h2 id="transport-detail-title">{{ job.transport_code }}</h2>
+              <span v-if="mobile" class="status-pill" :class="stage(job)">{{ statusLabels[stage(job)] }}</span>
+            </div>
             <button type="button" class="transport-button icon-action" aria-label="Đóng chi tiết" autofocus @click="requestCloseDetail"><va-icon name="close" aria-hidden="true" /></button>
           </header>
-          <va-alert v-if="actionError" color="danger" class="message" role="alert">{{ actionError }}</va-alert>
-          <span class="status-pill" :class="stage(job)">{{ statusLabels[stage(job)] }}</span>
+          <div class="detail-body" @input="clearInvalidField">
+          <span v-if="!mobile" class="status-pill" :class="stage(job)">{{ statusLabels[stage(job)] }}</span>
+          <TransportProgress v-if="mobile" :job="job" mobile />
           <dl class="detail-facts">
             <div><dt>Điểm lấy hàng</dt><dd>{{ job.from_location }}</dd></div>
             <div><dt>Điểm giao hàng</dt><dd>{{ job.to_location }}</dd></div>
@@ -500,12 +573,13 @@ onMounted(() => {
             <div><dt>Khối lượng</dt><dd>{{ Number(job.quantity).toLocaleString('vi-VN') }} kg</dd></div>
             <div v-if="job.lot"><dt>Nguồn gốc</dt><dd>{{ job.lot.provenance.farm.name }} · {{ job.lot.provenance.pond.name }}</dd></div>
             <div v-if="job.claimed_at"><dt>Nhận chuyến</dt><dd>{{ formatDate(job.claimed_at) }}</dd></div>
+            <div v-if="mobile && job.delivery_reported_at"><dt>Báo giao</dt><dd>{{ formatDate(job.delivery_reported_at) }}</dd></div>
             <div v-if="eventTime(job, 'DELIVERED')"><dt>Bàn giao</dt><dd>{{ formatDate(eventTime(job, 'DELIVERED')!) }}</dd></div>
             <div v-if="job.vehicle"><dt>Phương tiện</dt><dd>{{ job.vehicle }}</dd></div>
             <div v-if="job.driver"><dt>Tài xế</dt><dd>{{ job.driver }}</dd></div>
-            <div v-if="job.temperature !== null"><dt>Nhiệt độ</dt><dd>{{ job.temperature }} °C</dd></div>
+            <div v-if="mobile ? job.temperature != null : job.temperature !== null"><dt>Nhiệt độ</dt><dd>{{ job.temperature }} °C</dd></div>
           </dl>
-          <TransportProgress :job="job" />
+          <TransportProgress v-if="!mobile" :job="job" />
                       <p v-if="job.note" class="job-note">{{ job.note }}</p>
 
             <template v-if="stage(job) === 'available'">
@@ -515,24 +589,27 @@ onMounted(() => {
 
             <template v-else-if="job.status === 'PLANNING' || (job.status === 'IN_TRANSIT' && !job.delivery_reported_at)">
               <h3 class="job-section-title">Thao tác vận chuyển</h3>
+              <component :is="mobile && job.status === 'IN_TRANSIT' ? 'details' : 'div'" class="driver-details">
+              <summary v-if="mobile && job.status === 'IN_TRANSIT'">Thông tin phương tiện khi hủy chuyến</summary>
               <div class="driver-form">
-                <label>Phương tiện<input v-model="formFor(job).vehicle" maxlength="255" placeholder="VD: Xe tải lạnh · 51A-12345" /></label>
-                <label>Tài xế<input v-model="formFor(job).driver" maxlength="255" placeholder="Tên người lái xe" /></label>
-                <label>Nhiệt độ (°C)<input v-model="formFor(job).temperature" type="number" min="-100" max="100" step="0.01" placeholder="VD: 4" /></label>
+                <label>Phương tiện<input v-model="formFor(job).vehicle" :aria-invalid="invalidField === 'vehicle' || undefined" :aria-required="job.status === 'PLANNING'" maxlength="255" placeholder="VD: Xe tải lạnh · 51A-12345" /></label>
+                <label>Tài xế<input v-model="formFor(job).driver" :aria-invalid="invalidField === 'driver' || undefined" :aria-required="job.status === 'PLANNING'" maxlength="255" placeholder="Tên người lái xe" /></label>
+                <label>Nhiệt độ (°C)<input v-model="formFor(job).temperature" :aria-invalid="invalidField === 'temperature' || undefined" type="number" min="-100" max="100" step="0.01" placeholder="VD: 4" /></label>
               </div>
+              </component>
               <div v-if="job.status === 'IN_TRANSIT' && !job.delivery_reported_at" class="tracking-panel">
                 <div class="tracking-panel-heading"><strong>Cập nhật hành trình</strong><small>Cập nhật trạng thái, địa điểm và điều kiện hàng hóa trong cùng một mốc.</small></div>
-                <label>Trạng thái<select v-model="formFor(job).trackingStatus"><option v-for="item in trackingStatuses" :key="item.value" :value="item.value">{{ item.label }}</option></select></label>
-                <label>Địa điểm hiện tại<input v-model="formFor(job).trackingLocation" maxlength="500" placeholder="VD: Bưu cục Quận 7, TP. Hồ Chí Minh" /></label>
-                <label>Nhiệt độ (°C)<input v-model="formFor(job).trackingTemperature" type="number" min="-100" max="100" step="0.01" placeholder="Không bắt buộc" /></label>
-                <label>Ghi chú<input v-model="formFor(job).trackingNote" maxlength="1000" placeholder="Thông tin thêm (không bắt buộc)" /></label>
+                <label>Trạng thái<select v-model="formFor(job).trackingStatus" @change="invalidField = undefined"><option v-for="item in trackingStatuses" :key="item.value" :value="item.value">{{ mobile && item.value === 'DELIVERED_REPORTED' ? 'Báo giao thành công' : item.label }}</option></select></label>
+                <label>Địa điểm hiện tại<input v-model="formFor(job).trackingLocation" :aria-invalid="invalidField === 'trackingLocation' || undefined" aria-required="true" maxlength="500" placeholder="VD: Bưu cục Quận 7, TP. Hồ Chí Minh" /></label>
+                <label>Nhiệt độ (°C)<input v-model="formFor(job).trackingTemperature" :aria-invalid="invalidField === 'trackingTemperature' || undefined" type="number" min="-100" max="100" step="0.01" placeholder="Không bắt buộc" /></label>
+                <label>Ghi chú<input v-model="formFor(job).trackingNote" :aria-invalid="invalidField === 'trackingNote' || undefined" :aria-required="formFor(job).trackingStatus === 'OTHER'" maxlength="1000" :placeholder="mobile && formFor(job).trackingStatus === 'OTHER' ? 'Bắt buộc khi chọn Cập nhật khác' : 'Thông tin thêm (không bắt buộc)'" /></label>
                 <div v-if="formFor(job).trackingStatus === 'DELIVERED_REPORTED'" class="delivery-proof-field">
-                  <label>Ảnh bằng chứng giao hàng *<input type="file" accept="image/jpeg,image/png,image/webp" :disabled="Boolean(busyId)" @change="uploadDeliveryProof($event, job)" /></label>
+                  <label>Ảnh bằng chứng giao hàng *<input type="file" :aria-invalid="invalidField === 'deliveryProofUrl' || undefined" accept="image/jpeg,image/png,image/webp" :disabled="Boolean(busyId)" @change="uploadDeliveryProof($event, job)" /></label>
                   <small>JPG, PNG hoặc WebP · tối đa 10 MB. Cần tải ảnh trước khi báo giao thành công.</small>
                   <img v-if="formFor(job).deliveryProofUrl" class="delivery-proof-preview" :src="formFor(job).deliveryProofUrl" alt="Ảnh bằng chứng giao hàng đã tải lên" />
                   <a v-if="formFor(job).deliveryProofUrl" :href="formFor(job).deliveryProofUrl" target="_blank" rel="noopener noreferrer">Xem ảnh đã tải lên</a>
                 </div>
-                <va-button preset="secondary" :loading="busyId === job.id" :disabled="Boolean(busyId)" @click="recordTrackingUpdate(job)">Lưu cập nhật hành trình</va-button>
+                <va-button :preset="mobile ? 'primary' : 'secondary'" :loading="busyId === job.id" :disabled="Boolean(busyId)" @click="recordTrackingUpdate(job)">Lưu cập nhật hành trình</va-button>
               </div>
               <div class="job-actions">
                 <va-button v-if="job.status === 'PLANNING'" class="primary-action" :loading="busyId === job.id" :disabled="Boolean(busyId)" @click="update(job, 'IN_TRANSIT')">Bắt đầu vận chuyển <span aria-hidden="true">→</span></va-button>
@@ -541,27 +618,31 @@ onMounted(() => {
               <details v-if="!job.delivery_reported_at" class="cancellation-panel">
                 <summary>Hủy chuyến vận chuyển</summary>
                 <p>Chỉ hủy khi chuyến không thể tiếp tục. Vui lòng nêu rõ lý do.</p>
-              <label class="cancel-field">Lý do hủy chuyến<input v-model="formFor(job).cancellationReason" minlength="3" maxlength="1000" placeholder="Bắt buộc khi chọn hủy chuyến" /></label>
+              <label class="cancel-field">Lý do hủy chuyến<input v-model="formFor(job).cancellationReason" :aria-invalid="invalidField === 'cancellationReason' || undefined" aria-required="true" minlength="3" maxlength="1000" placeholder="Bắt buộc khi chọn hủy chuyến" /></label>
                 <button v-if="!job.delivery_reported_at" class="cancel-action" :disabled="Boolean(busyId)" @click="update(job, 'CANCELLED')">Hủy chuyến</button>
               </details>
             </template>
             <div v-else-if="job.delivery_reported_at && job.status === 'IN_TRANSIT'" class="completed-note awaiting-confirmation"><span>…</span>Người vận chuyển đã báo giao thành công. Đang chờ nhà phân phối xác nhận đã nhận hàng.</div>
-            <ReceiptSummary v-else-if="job.status === 'DELIVERED' || job.status === 'REJECTED'" :trip="job" />
+            <ReceiptSummary v-else-if="job.status === 'DELIVERED' || job.status === 'REJECTED'" :trip="job" :mobile="mobile" />
             <div v-else class="completed-note">Chuyến vận chuyển đã được hủy.</div>
             <details v-if="job.events?.length" open class="event-disclosure">
               <summary>Lịch sử sự kiện <span>{{ job.events.length }} mốc</span></summary>
               <ol class="event-list">
                 <li v-for="event in job.events" :key="event.id" class="event-row">
-                  <div class="event-heading"><strong>{{ eventLabels[event.event_type] || event.event_type }}</strong><time>{{ formatDate(event.occurred_at) }}</time></div>
+                  <span v-if="mobile" class="event-icon"><va-icon :name="eventIcons[mobileEventType(event)] ?? 'history'" aria-hidden="true" /></span>
+                  <div class="event-heading">
+                    <strong>{{ eventLabels[mobile ? mobileEventType(event) : event.event_type] || event.event_type }}</strong>
+                    <time :datetime="event.occurred_at">{{ formatDate(event.occurred_at) }}</time>
+                  </div>
                   <small v-if="eventSummary(event)" class="event-summary">{{ eventSummary(event) }}</small>
-                  <div class="proof-line"><span class="proof-dot" :class="event.blockchain_status.toLowerCase()"></span>{{ proofLabel(event.blockchain_status) }} · {{ event.event_id }}</div>
-                  <small v-if="event.last_error && event.blockchain_status === 'FAILED'" class="event-error">{{ event.last_error }}</small>
+                  <div class="proof-line"><span class="proof-dot" :class="event.blockchain_status.toLowerCase()"></span>{{ proofLabel(event.blockchain_status) }}<template v-if="!mobile"> · {{ event.event_id }}</template></div>
+                  <small v-if="!mobile && event.last_error && event.blockchain_status === 'FAILED'" class="event-error">{{ event.last_error }}</small>
                   <a v-if="deliveryProofForEvent(event)" class="delivery-proof-link" :href="deliveryProofForEvent(event)" target="_blank" rel="noopener noreferrer">Xem ảnh bằng chứng giao hàng</a>
                   <img v-if="deliveryProofForEvent(event)" class="delivery-proof-preview" :src="deliveryProofForEvent(event)" alt="Ảnh bằng chứng giao hàng" loading="lazy" />
                 </li>
               </ol>
             </details>
-
+          </div>
         </template>
       </div>
     </dialog>
@@ -699,7 +780,7 @@ a.transport-button { text-decoration: none; }
 .activity-list time { max-width: 11ch; text-align: right; }
 .panel-scope, .panel-empty, .page-scope { margin: 8px 0 0; color: var(--app-muted); font-size: 12px; }
 .load-error { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 12px 0; }
-.message { margin: 12px 0; }
+.transport-dialog input[aria-invalid='true'] { border-color: var(--app-danger); box-shadow: 0 0 0 1px var(--app-danger); }
 .transport-skeleton { display: block; width: 100%; height: 16px; border-radius: 8px; background: #e7eff4; }
 .stat-skeleton { width: min(46px, 100%); height: 32px; }
 .side-skeleton { height: 68px; }
@@ -709,6 +790,7 @@ a.transport-button { text-decoration: none; }
 .transport-dialog { width: min(calc(100vw - 20px), 680px); max-height: calc(100dvh - 24px); margin: auto; padding: 0; border: 1px solid var(--app-line); border-radius: var(--app-radius); color: var(--app-ink); background: white; overflow: auto; overscroll-behavior: contain; }
 .transport-dialog::backdrop { background: #062f397d; }
 .detail-content { padding: clamp(14px, 4vw, 25px); overflow-wrap: anywhere; }
+.detail-body, div.driver-details { display: contents; }
 .detail-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
 .detail-heading h2 { margin: 3px 0 0; font-size: var(--app-text-section); }
 .detail-heading small, .detail-facts dt { color: var(--app-muted); }

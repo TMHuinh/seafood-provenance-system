@@ -1,7 +1,8 @@
 const assert = require('node:assert/strict')
 const { randomUUID } = require('node:crypto')
-const { spawn } = require('node:child_process')
-const { mkdirSync, readFileSync } = require('node:fs')
+const { execFileSync, spawn } = require('node:child_process')
+const { mkdirSync, mkdtempSync, readFileSync, rmSync } = require('node:fs')
+const { tmpdir } = require('node:os')
 const path = require('node:path')
 const { root, docker, sql, ready, gateway, rpcGateway, migrate, jwt } = require('./local-stack')
 
@@ -12,7 +13,7 @@ const rpcUrl = 'http://127.0.0.1:6546'
 const apiUrl = 'http://127.0.0.1:6544/api'
 const webUrl = 'http://127.0.0.1:6545'
 const staffActivationPath = '/staff-activation'
-let proxy, rpcProxy, apiServer, frontend, browser, provider, worker, transportWorker
+let proxy, rpcProxy, apiServer, frontend, frontendBuild, browser, provider, worker, transportWorker
 const checks = []
 const pass = (label) => {
   checks.push(label)
@@ -35,6 +36,48 @@ async function waitDistributorView(page, name) {
     : name === 'qr-detail' ? '.qr-figure img'
       : name === 'label-editor' ? '#label-live-preview svg' : '.dist-kpi'
   await page.locator(selector).first().waitFor({ timeout: 12000 })
+}
+async function checkDistributorDateFilters(page, android = false) {
+  await page.goto(`${webUrl}/receipts?from=2026-02-10&to=2026-02-20`)
+  await page.getByRole('button', { name: 'Bộ lọc', exact: true }).click()
+  const sheet = page.getByRole('dialog', { name: 'Bộ lọc' })
+  const from = sheet.getByRole('textbox', { name: 'Ngày chuyển từ', exact: true })
+  const to = sheet.getByRole('textbox', { name: 'Đến ngày', exact: true })
+  assert.equal(await from.inputValue(), '10/02/2026')
+  assert.equal(await to.inputValue(), '20/02/2026')
+  async function dismiss() {
+    if (!android) return page.keyboard.press('Escape')
+    assert.equal(await page.evaluate(() => window.dispatchEvent(new Event('farmer-android-back', { cancelable: true }))), false)
+  }
+  for (const [field, key, selected, unavailable] of [[from, 'from', 12, 21], [to, 'to', 18, 11]]) {
+    await field.click()
+    const calendar = sheet.locator('.va-date-picker')
+    await calendar.waitFor()
+    assert.ok(await calendar.evaluate(element => {
+      const dialog = element.closest('dialog:modal')
+      const bounds = element.getBoundingClientRect()
+      const sheet = dialog?.getBoundingClientRect()
+      return sheet && bounds.left >= sheet.left && bounds.right <= sheet.right && dialog.scrollWidth <= dialog.clientWidth
+    }), 'date picker must fit inside the modal sheet')
+    const days = calendar.locator('.va-date-picker-cell:not(.va-date-picker-cell_other-month)')
+    assert.match(await days.filter({ hasText: new RegExp(`^${unavailable}$`) }).getAttribute('class'), /va-date-picker-cell_disabled/)
+    await days.getByText(String(selected), { exact: true }).click()
+    await page.waitForURL(url => url.searchParams.get(key) === `2026-02-${selected}`)
+    assert.equal(await field.inputValue(), `${selected}/02/2026`)
+    await calendar.waitFor({ state: 'hidden' })
+    await field.click()
+    await calendar.waitFor()
+    await dismiss()
+    await calendar.waitFor({ state: 'hidden' })
+    assert.equal(await sheet.isVisible(), true)
+  }
+  if (android) await dismiss()
+  else await sheet.getByRole('button', { name: 'Xong', exact: true }).click()
+  await sheet.waitFor({ state: 'hidden' })
+  assert.match(page.url(), /from=2026-02-12/)
+  assert.match(page.url(), /to=2026-02-18/)
+  await page.getByRole('button', { name: 'Xóa bộ lọc', exact: true }).click()
+  await page.waitForURL(`${webUrl}/receipts`)
 }
 async function api(method, endpoint, token, body, expected = 200, headers = {}) {
   const response = await fetch(`${apiUrl}${endpoint}`, {
@@ -111,6 +154,12 @@ async function main() {
     CLOUDINARY_API_KEY: '',
     CLOUDINARY_API_SECRET: '',
   })
+  // Build once so Vite dependency discovery and reloads cannot interrupt browser navigation.
+  const frontendDir = path.join(root, 'frontend')
+  const vite = path.join(frontendDir, 'node_modules/vite/bin/vite.js')
+  frontendBuild = mkdtempSync(path.join(tmpdir(), 'seafood-system-web-'))
+  const frontendEnv = { ...process.env, NODE_ENV: 'production', VITE_API_URL: new URL(apiUrl).origin, VITE_PUBLIC_WEB_ORIGIN: webUrl }
+  execFileSync(process.execPath, [vite, 'build', '--outDir', frontendBuild], { cwd: frontendDir, env: frontendEnv })
   console.log('Starting isolated services on localhost ports 6540–6549')
   docker(['up', '-d', '--wait'])
   await ready('http://127.0.0.1:6543/health')
@@ -153,7 +202,7 @@ async function main() {
     let pending
     do {
       sql(
-        'UPDATE public.blockchain_outbox SET retry_after = NOW(); UPDATE public.transport_events SET retry_after = NOW();',
+        "UPDATE public.blockchain_outbox SET retry_after = '-infinity'; UPDATE public.transport_events SET retry_after = '-infinity';",
       )
       await worker.processBatch()
       await transportWorker.processBatch()
@@ -392,13 +441,15 @@ async function main() {
     .update({ payload: { tampered: true } })
     .eq('event_id', queuedEvent)
   assert.equal(tampered.error?.code, '42501')
-  sql('UPDATE public.blockchain_outbox SET retry_after = NOW();')
+  // Make the fixture due and expired regardless of clock adjustments in the Docker VM.
+  sql("UPDATE public.blockchain_outbox SET retry_after = '-infinity';")
   const claim = () => blockchainRepository.claimBlockchainJob(queuedEvent)
   const [claimedOne, claimedTwo] = await Promise.all([claim(), claim()])
   assert.equal([claimedOne, claimedTwo].filter(Boolean).length, 1)
   const oldLease = (claimedOne ?? claimedTwo).lease_token
-  sql("UPDATE public.blockchain_outbox SET lease_until = NOW() - INTERVAL '1 second' WHERE lease_until IS NOT NULL;")
+  sql("UPDATE public.blockchain_outbox SET lease_until = '-infinity' WHERE lease_until IS NOT NULL;")
   const replacement = await claim()
+  assert.ok(replacement, 'the expired outbox lease can be claimed again')
   assert.notEqual(replacement.lease_token, oldLease)
   const staleFinish = await blockchainRepository.finishBlockchainJob({
     eventId: queuedEvent,
@@ -408,7 +459,7 @@ async function main() {
     retrySeconds: 15,
   })
   assert.equal(staleFinish, false)
-  sql("UPDATE public.blockchain_outbox SET lease_until = NOW() - INTERVAL '1 second' WHERE lease_until IS NOT NULL;")
+  sql("UPDATE public.blockchain_outbox SET lease_until = '-infinity' WHERE lease_until IS NOT NULL;")
   assert.equal(
     sql(
       "SELECT to_regprocedure('public.claim_blockchain_outbox(text)') IS NULL, has_table_privilege('authenticated','public.blockchain_outbox','update');",
@@ -705,7 +756,7 @@ async function main() {
   frontend = spawn(
     process.execPath,
     [
-      path.join(root, 'frontend/node_modules/vite/bin/vite.js'),
+      vite, 'preview', '--outDir', frontendBuild,
       '--host',
       '127.0.0.1',
       '--port',
@@ -713,8 +764,8 @@ async function main() {
       '--strictPort',
     ],
     {
-      cwd: path.join(root, 'frontend'),
-      env: { ...process.env, VITE_API_URL: 'http://127.0.0.1:6544' },
+      cwd: frontendDir,
+      env: frontendEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     },
@@ -1048,13 +1099,52 @@ async function main() {
       if (['tablet', 'mobile'].includes(viewportName)) await distributorScreenshot(distributorPage, `${viewportName}-${name}`)
     }
   }
-  const navigationButton = distributorPage.getByRole('button', { name: 'Mở điều hướng' })
-  await navigationButton.click()
-  await distributorPage.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('link', { name: 'Hàng nhận' }).waitFor()
+  const mobileNavigation = distributorPage.getByRole('navigation', { name: 'Điều hướng nhanh' })
+  assert.equal(await mobileNavigation.getByRole('link').count(), 4)
+  assert.equal(await mobileNavigation.getByRole('button').count(), 1)
+  assert.equal(await mobileNavigation.getByRole('link', { name: 'QR', exact: true }).getAttribute('aria-current'), 'location')
+  for (const [name, pathname, heading] of [
+    ['Tổng quan', '/distributor', 'Tổng quan vận hành'], ['Hàng nhận', '/receipts', 'Hàng nhận'],
+    ['Đóng gói', '/distributor/packaging', 'Đóng gói & kiểm định'], ['QR', '/distributor/qr', 'Danh sách mã QR'],
+  ]) {
+    const tab = mobileNavigation.getByRole('link', { name, exact: true })
+    await tab.click()
+    await distributorPage.waitForURL(`${webUrl}${pathname}`)
+    await distributorPage.getByRole('heading', { name: heading, exact: true }).waitFor()
+    assert.equal(await tab.getAttribute('aria-current'), 'location')
+    assert.match(await tab.getAttribute('class'), /\bactive\b/)
+    assert.equal(await mobileNavigation.locator('.active').count(), 1)
+  }
+  const more = mobileNavigation.getByRole('button', { name: 'Thêm', exact: true })
+  const moreSheet = distributorPage.getByRole('dialog', { name: 'Thêm', exact: true })
+  await more.click()
+  await moreSheet.getByRole('link', { name: 'In nhãn sản phẩm', exact: true }).waitFor()
+  assert.equal(await more.getAttribute('aria-expanded'), 'true')
   await distributorPage.keyboard.press('Escape')
-  assert.equal(await navigationButton.getAttribute('aria-expanded'), 'false')
+  await moreSheet.waitFor({ state: 'hidden' })
+  assert.equal(await more.getAttribute('aria-expanded'), 'false')
+  await more.click()
+  await moreSheet.getByRole('link', { name: 'In nhãn sản phẩm', exact: true }).click()
+  await distributorPage.waitForURL(`${webUrl}/distributor/labels`)
+  await distributorPage.getByRole('heading', { name: 'In nhãn sản phẩm' }).waitFor()
+  await moreSheet.waitFor({ state: 'hidden' })
+  assert.equal(await more.getAttribute('aria-current'), 'location')
+  assert.match(await more.getAttribute('class'), /\bactive\b/)
+  await checkDistributorDateFilters(distributorPage)
+  const androidPage = await browser.newPage({ viewport: { width: 390, height: 844 }, storageState: await distributorPage.context().storageState() })
+  await androidPage.addInitScript(() => { window.androidBridge = {} })
+  watchBrowser(androidPage)
+  try { await checkDistributorDateFilters(androidPage, true) } finally { await androidPage.close() }
+
   await distributorPage.setViewportSize({ width: 1440, height: 900 })
-  pass('distributor overview, receipt, packaging and QR workspaces render on desktop, tablet and mobile without horizontal overflow')
+  await mobileNavigation.waitFor({ state: 'hidden' })
+  const desktopReceipts = qrNavigation.getByRole('link', { name: 'Hàng nhận', exact: true })
+  assert.equal(await desktopReceipts.getAttribute('aria-current'), 'page')
+  await qrNavigation.getByRole('link', { name: 'Đóng gói & kiểm định', exact: true }).click()
+  await distributorPage.waitForURL(`${webUrl}/distributor/packaging`)
+  await desktopReceipts.click()
+  await distributorPage.waitForURL(`${webUrl}/receipts`)
+  pass('distributor renders 42 route and viewport combinations, navigates on desktop and mobile, and applies date filters inside the mobile sheet')
 
   await distributorPage.goto(`${webUrl}/distributor/labels?qr=${code}`)
   await distributorPage.getByRole('heading', { name: 'In nhãn sản phẩm' }).waitFor()
@@ -1291,7 +1381,7 @@ main()
     if (frontend) {
       frontend.kill()
       await new Promise((resolve) => {
-        if (frontend.exitCode !== null) resolve()
+        if (frontend.exitCode !== null || frontend.signalCode !== null) resolve()
         else frontend.once('exit', resolve)
       })
     }
@@ -1307,5 +1397,6 @@ main()
       console.error('Test stack cleanup:', error.message)
       process.exitCode = 1
     }
+    if (frontendBuild) rmSync(frontendBuild, { recursive: true, force: true })
   })
   .finally(() => { runFinished = true })

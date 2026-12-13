@@ -1,17 +1,22 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
 import { VaToast } from 'vuestic-ui'
 import { activeDialog, toastLimit, visibleToasts, type Toast, type ToastKind } from './feedback'
 
-const announcements = computed(() => activeDialog.value ? [] : visibleToasts.value)
+const props = defineProps<{ transporter?: boolean; distributor?: boolean }>()
+const modalFeedback = computed(() => props.transporter || props.distributor)
+const announcements = computed(() => activeDialog.value && !modalFeedback.value ? [] : visibleToasts.value)
 const errors = computed(() => announcements.value.filter((toast) => toast.kind === 'error'))
 const updates = computed(() => announcements.value.filter((toast) => toast.kind !== 'error'))
 let mobile: MediaQueryList | undefined
 let observer: MutationObserver | undefined
 const modalTarget = shallowRef<HTMLElement>()
+const layer = useTemplateRef<HTMLDivElement>('layer')
+const transportModal = computed(() => modalFeedback.value && modalTarget.value?.matches('dialog:modal'))
 function syncModalTarget() {
   if (!visibleToasts.value.length && !modalTarget.value) return
-  const native = [...document.querySelectorAll<HTMLDialogElement>('dialog:modal:not(.feedback-dialog)')].at(-1)
+  const feedback = modalFeedback.value ? document.querySelector<HTMLDialogElement>('dialog.feedback-dialog:modal') : null
+  const native = feedback ?? [...document.querySelectorAll<HTMLDialogElement>('dialog:modal:not(.feedback-dialog)')].at(-1)
   const vuestic = [...document.querySelectorAll<HTMLElement>('.va-modal__dialog')]
     .filter((dialog) => dialog.getClientRects().length > 0).at(-1)
   modalTarget.value = visibleToasts.value.length ? native ?? vuestic : undefined
@@ -25,7 +30,14 @@ onMounted(() => {
   observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open'] })
   syncModalTarget()
 })
-watch(visibleToasts, syncModalTarget, { flush: 'post' })
+watch([visibleToasts, modalFeedback], syncModalTarget, { flush: 'post' })
+watch([transportModal, modalTarget], ([open]) => {
+  const element = layer.value
+  if (!open || !element?.isConnected || !element.showPopover) return
+  // Keep the existing toast stack in the active modal and above its scroll clipping.
+  if (element.matches(':popover-open')) element.hidePopover()
+  element.showPopover()
+}, { flush: 'post' })
 onBeforeUnmount(() => {
   mobile?.removeEventListener('change', syncLimit)
   observer?.disconnect()
@@ -57,6 +69,7 @@ function disableLeaving(element: Element) {
 
 <template>
   <Teleport :to="modalTarget ?? 'body'" :disabled="!modalTarget">
+  <div ref="layer" class="toast-layer" :popover="transportModal ? 'manual' : undefined">
   <div class="toast-announcement" role="status" aria-atomic="false">
     <span v-for="toast in updates" :key="toast.id">
       {{ toast.title ?? labels[toast.kind] }}. {{ toast.message }}
@@ -88,10 +101,27 @@ function disableLeaving(element: Element) {
       </div>
     </div>
   </TransitionGroup>
+  </div>
   </Teleport>
 </template>
 
 <style scoped>
+.toast-layer:not([popover]) { display: contents; }
+.toast-layer:popover-open {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: visible;
+  background: transparent;
+  pointer-events: none;
+}
+.toast-layer::backdrop { pointer-events: none; }
+.toast-layer[popover] .toast-stack {
+  --toast-top: calc(var(--transporter-viewport-offset, 0px) + max(8px, env(safe-area-inset-top)));
+  max-height: calc(var(--transporter-viewport-height, 100dvh) - max(8px, env(safe-area-inset-top)) - max(8px, env(safe-area-inset-bottom)));
+}
 .toast-announcement {
   position: absolute;
   width: 1px;

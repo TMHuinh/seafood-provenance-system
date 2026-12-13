@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { VaButton } from 'vuestic-ui'
+import { notify } from '../../components/feedback'
 import { RECEIPT_LABELS, type LotTransport, type ReceiptInput, type ReceiptOutcome } from '../../types'
 
 const props = defineProps<{ trip: LotTransport; busy: boolean }>()
@@ -24,15 +25,20 @@ const received = computed(() => {
 
 function save() {
   localError.value = ''
-  if (props.busy || !outcome.value) return
+  if (props.busy) return
+  const fail = (message: string) => { localError.value = message; notify('error', message) }
+  if (!outcome.value) {
+    fail('Chọn kết quả kiểm nhận.')
+    return
+  }
   if (received.value === null) {
-    localError.value = 'Nhập khối lượng lớn hơn 0, nhỏ hơn khối lượng gửi và có tối đa 2 chữ số thập phân.'
-    weightInput.value?.focus()
+    fail('Nhập khối lượng lớn hơn 0, nhỏ hơn khối lượng gửi và có tối đa 2 chữ số thập phân.')
+    weightInput.value?.focus({ preventScroll: true })
     return
   }
   if (outcome.value !== 'FULL' && !note.value.trim()) {
-    localError.value = 'Vui lòng ghi lý do để nông hộ và tài xế cùng đối chiếu.'
-    reasonInput.value?.focus()
+    fail('Vui lòng ghi lý do để nông hộ và tài xế cùng đối chiếu.')
+    reasonInput.value?.focus({ preventScroll: true })
     return
   }
   emit('confirm', { receiptOutcome: outcome.value, receivedQuantity: received.value, note: note.value.trim() })
@@ -40,9 +46,9 @@ function save() {
 </script>
 
 <template>
-  <form class="receipt-form" @submit.prevent="save" @input="localError = ''">
+  <form class="receipt-form" novalidate @submit.prevent="save" @input="localError = ''">
     <header><h3>Phiếu thực nhận</h3><p>Đối chiếu hàng tại kho trước khi chốt phiếu.</p></header>
-    <fieldset :disabled="busy">
+    <fieldset :disabled="busy" :aria-invalid="!!localError && !outcome">
       <legend>Kết quả kiểm nhận</legend>
       <div class="choices">
         <label v-for="(label, key) in RECEIPT_LABELS" :key="key" :class="{ chosen: outcome === key }">
@@ -67,7 +73,6 @@ function save() {
           :aria-invalid="!!localError && received !== null && !note.trim()" />
       </label>
     </fieldset>
-    <p v-if="localError" role="alert" class="form-error">{{ localError }}</p>
     <div class="actions"><va-button type="submit" :loading="busy" :disabled="busy"
       :color="outcome === 'REJECTED' ? 'danger' : 'primary'">
       {{ outcome === 'REJECTED' ? 'Xác nhận từ chối nhận' : 'Lưu phiếu thực nhận' }}
@@ -95,6 +100,6 @@ small { font-weight: 400; }
 .weights dt { font-size: .8rem; }
 .weights dd { margin: 4px 0 0; font-weight: 700; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .actions { display: flex; justify-content: flex-end; margin-top: 16px; }
-.form-error { color: var(--app-danger); margin-top: 10px; }
+.receipt-form [aria-invalid=true]:is(input, textarea), fieldset[aria-invalid=true] .choices label { border-color: var(--app-danger); }
 @media (max-width: 500px) { .actions :deep(.va-button) { width: 100%; } .weights { padding: 10px; } }
 </style>

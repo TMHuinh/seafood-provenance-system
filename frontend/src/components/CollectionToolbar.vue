@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, useId, watch } from 'vue'
-import { VaIcon, VaInput, VaSelect } from 'vuestic-ui'
+import { VaButton, VaIcon, VaInput, VaSelect } from 'vuestic-ui'
+import FarmingDialog from './farming/FarmingDialog.vue'
 defineOptions({ inheritAttrs: false })
 const props = withDefaults(
   defineProps<{
@@ -21,6 +22,7 @@ const props = withDefaults(
     statusCounts?: Record<string, number>
     searchIcon?: boolean
     farmer?: boolean
+    filterSheet?: boolean
   }>(),
   {
     status: '',
@@ -57,10 +59,10 @@ watch(statusTabs, (tabs, _, onCleanup) => {
   measureTabs()
 })
 
-watch(() => props.status, () => {
+watch(() => [props.status, props.filterSheet ? statusTabs.value : undefined], () => {
   const tabs = statusTabs.value
   const active = tabs?.querySelector<HTMLElement>('[aria-pressed="true"]')
-  if (!props.farmer || !tabs || !active) return
+  if ((!props.farmer && !props.filterSheet) || !tabs || !active) return
   const start = active.offsetLeft
   const end = start + active.offsetWidth
   if (start < tabs.scrollLeft) tabs.scrollLeft = start
@@ -69,6 +71,7 @@ watch(() => props.status, () => {
 const quickStatusOptions = computed(() => props.quickStatusValues.length
   ? props.statuses.filter(option => props.quickStatusValues.includes(option.value))
   : props.statuses)
+watch(() => props.filterSheet, (enabled) => { if (!enabled) filtersOpen.value = false })
 const statusOptions = computed(() => [{ value: '', label: 'Tất cả trạng thái' }, ...props.statuses])
 function clearFilters() {
   emit('update:query', '')
@@ -83,7 +86,7 @@ function clearFilters() {
         <button type="button" :aria-pressed="!status" @click="emit('update:status', '')">Tất cả<span v-if="statusCounts"> ({{ (statusCounts[''] ?? 0).toLocaleString('vi-VN') }})</span></button>
         <button v-for="option in quickStatusOptions" :key="option.value" type="button"
           :aria-pressed="status === option.value" @click="emit('update:status', option.value)">
-          {{ option.label }}<span v-if="statusCounts"> ({{ (statusCounts[option.value] ?? 0).toLocaleString('vi-VN') }})</span>
+          {{ option.label }}<span v-if="statusCounts && (!filterSheet || statusCounts[option.value] !== undefined)"> ({{ (statusCounts[option.value] ?? 0).toLocaleString('vi-VN') }})</span>
         </button>
       </div>
       <span v-if="farmer && moreTabs" class="farmer-tabs-more" aria-hidden="true"><VaIcon name="chevron_right" /></span>
@@ -104,7 +107,14 @@ function clearFilters() {
         :aria-expanded="filtersOpen" :aria-controls="filtersId" @click="filtersOpen = !filtersOpen">
         <VaIcon name="tune" aria-hidden="true" /> Bộ lọc
       </button>
-      <div :class="farmer ? ['farmer-filter-controls', { 'is-open': filtersOpen }] : 'collection-filter-contents'" :id="farmer ? filtersId : undefined">
+      <button v-if="filterSheet" type="button" class="dist-button dist-filter-toggle" aria-haspopup="dialog"
+        :aria-expanded="filtersOpen" :aria-controls="filtersId" @click="filtersOpen = true">
+        <VaIcon name="tune" aria-hidden="true" /><span class="dist-sr-only">Bộ lọc</span>
+      </button>
+      <component :is="filterSheet ? FarmingDialog : 'div'"
+        v-bind="filterSheet ? { modelValue: filtersOpen, title: 'Bộ lọc', id: filtersId, class: 'dist-sheet dist-filter-sheet' }
+          : { id: farmer ? filtersId : undefined, class: farmer ? ['farmer-filter-controls', { 'is-open': filtersOpen }] : 'collection-filter-contents' }"
+        @update:model-value="filtersOpen = $event">
         <slot name="status-filter">
         <label v-if="(!board || compactStatuses) && statuses.length && !vuestic">
           Trạng thái
@@ -118,7 +128,10 @@ function clearFilters() {
           @update:model-value="emit('update:status', String($event ?? ''))" />
         </slot>
         <slot name="filters" />
-      </div>
+        <template v-if="filterSheet" #actions>
+          <VaButton @click="filtersOpen = false">Xong</VaButton>
+        </template>
+      </component>
       <button v-if="board && (query || status || extraFiltersActive)" type="button" class="clear-filters" @click="clearFilters">
         Xóa bộ lọc
       </button>

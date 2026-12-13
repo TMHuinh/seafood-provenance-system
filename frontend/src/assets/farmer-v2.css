@@ -457,7 +457,7 @@
 .farmer-v2-page .batch-drawer .drawer-body { padding-bottom: max(20px, env(safe-area-inset-bottom)); }
 .farmer-v2-page .batch-drawer .drawer-summary strong { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .farmer-v2-page .batch-drawer .context { overflow-wrap: anywhere; }
-.farming-workspace .farmer-nav-sheet {
+:is(.farming-workspace, .transporter-mobile) .farmer-nav-sheet {
   inset: auto 0 0;
   width: min(100%, 520px);
   max-width: none;
@@ -537,7 +537,7 @@
   }
   .farmer-native .farmer-topbar .account-menu > summary { min-height: 48px; }
 }
-.farming-workspace .farmer-bottom-nav :is(a, button) {
+:is(.farming-workspace, .transporter-mobile) .farmer-bottom-nav :is(a, button) {
   flex: 1 1 0;
   display: grid;
   place-content: center;
@@ -558,7 +558,7 @@
   text-decoration: none;
   cursor: pointer;
 }
-.farming-workspace .farmer-bottom-nav .active { color: #075647; background: #d5f5e8; font-weight: 700; }
+:is(.farming-workspace, .transporter-mobile) .farmer-bottom-nav .active { color: #075647; background: #d5f5e8; font-weight: 700; }
 .farmer-native:has(input:not([type="checkbox"], [type="radio"], [type="button"]):focus, textarea:focus) .farmer-bottom-nav { display: none; }
 
 @media (max-width: 700px) {

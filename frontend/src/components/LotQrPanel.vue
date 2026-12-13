@@ -47,7 +47,10 @@ async function generateImage() {
     if (version === imageVersion)
       imageUrl.value = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }))
   } catch {
-    if (version === imageVersion) imageError.value = 'Không tạo được ảnh QR. Vui lòng thử lại.'
+    if (version === imageVersion) {
+      imageError.value = 'Không tạo được ảnh QR. Vui lòng thử lại.'
+      if (props.publication) notify('error', imageError.value)
+    }
   }
 }
 watch([publicUrl, () => qr.value?.status], generateImage)
@@ -68,8 +71,10 @@ async function load() {
       loaded.value = true
     }
   } catch (e) {
-    if (version === requestVersion)
+    if (version === requestVersion) {
       error.value = e instanceof Error ? e.message : 'Không tải được QR.'
+      if (props.publication) notify('error', error.value)
+    }
   } finally {
     if (version === requestVersion) loading.value = false
   }
@@ -135,7 +140,7 @@ onBeforeUnmount(() => {
       chứng nhận chất lượng hoặc mã chống sao chép.
     </p>
     <p v-if="loading" role="status">Đang tải trạng thái QR…</p>
-    <va-alert v-if="error" color="danger" role="alert">{{ error }}</va-alert>
+    <va-alert v-if="error && !publication" color="danger" role="alert">{{ error }}</va-alert>
     <va-button v-if="!loading && !loaded" size="small" @click="load">Thử lại</va-button>
     <va-button v-else-if="error && !saving && !loading" size="small" preset="secondary" @click="load">
       Tải lại trạng thái QR
@@ -146,7 +151,8 @@ onBeforeUnmount(() => {
           Lô chưa được công khai. Phát hành QR sẽ cho phép bất kỳ ai có đường dẫn xem hồ sơ truy
           xuất của lô.
         </p>
-        <form v-if="canIssue" class="issue-form" @submit.prevent="update()">
+        <form v-if="canIssue" class="issue-form" @submit.prevent="update()"
+          @invalid.capture="if (publication) { $event.preventDefault(); notify('error', 'Kiểm tra thời hạn công khai.') }">
           <PublicationFields v-if="publication" v-model="policy" />
           <va-button :type="publication ? 'submit' : 'button'" size="small" :loading="saving" :disabled="saving"
             @click="!publication && update()">Phát hành QR công khai</va-button>
@@ -186,7 +192,7 @@ onBeforeUnmount(() => {
             height="240"
           />
           <div class="qr-actions">
-            <va-alert v-if="imageError" color="danger" role="alert">{{ imageError }}</va-alert>
+            <va-alert v-if="imageError && !publication" color="danger" role="alert">{{ imageError }}</va-alert>
             <va-button v-if="imageError" size="small" @click="generateImage"
               >Tạo lại ảnh QR</va-button
             >

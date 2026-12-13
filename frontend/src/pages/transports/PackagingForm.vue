@@ -17,6 +17,7 @@ const packaging = ref<LotPackaging | null>(null)
 const loaded = ref(false)
 const busy = ref(false)
 const error = ref('')
+const tried = ref(false)
 
 async function load() {
   error.value = ''
@@ -25,6 +26,7 @@ async function load() {
     loaded.value = true
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : 'Không thể tải hồ sơ đóng gói'
+    notify('error', error.value)
   }
 }
 
@@ -49,11 +51,11 @@ onMounted(load)
 <template>
   <section class="packaging">
     <h3>Đóng gói và kiểm định</h3>
-    <p v-if="error" role="alert">{{ error }}</p>
     <va-button v-if="!loaded && error" preset="secondary" @click="load">Tải lại hồ sơ</va-button>
     <p v-else-if="!loaded" role="status">Đang tải hồ sơ đóng gói…</p>
     <LotPackagingDetails v-else-if="packaging" :items="[packaging]" />
-    <form v-else @submit.prevent="submit">
+    <form v-else :data-tried="tried" @submit.prevent="submit"
+      @invalid.capture.prevent="tried = true; notify('error', 'Kiểm tra các trường bắt buộc và khối lượng đóng gói.')">
       <VietnamDateField v-model="form.packagedDate" label="Ngày đóng gói" :max="today" required />
       <label>Khối lượng đóng gói (kg) <input v-model.number="form.quantity" type="number" min="0.01" :max="receivedQuantity" step="0.01" required /></label>
       <label>Quy cách đóng gói <input v-model.trim="form.specification" maxlength="200" required /></label>
@@ -71,4 +73,5 @@ onMounted(load)
 form, label { display: grid; gap: .5rem; }
 form { gap: .9rem; }
 input, textarea { padding: .5rem; border: 1px solid var(--app-border, #bec8c3); border-radius: .35rem; }
+form[data-tried=true] :is(input, textarea):invalid { border-color: var(--app-danger); }
 </style>

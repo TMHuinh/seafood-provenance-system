@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { Capacitor } from '@capacitor/core'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 
@@ -15,6 +15,8 @@ import { useAuthStore } from './stores/auth.store'
 import { STAFF_ACTIVATION_ROUTE } from './pages/organizations/staff-activation'
 import './assets/farming-workspace.css'
 import './assets/farmer-v2.css'
+import './assets/transporter-mobile.css'
+import './assets/distributor-mobile.css'
 
 const router = useRouter()
 const route = useRoute()
@@ -74,8 +76,47 @@ const workspace = computed(() => authStore.isAuthenticated && !publicTrace.value
 const distributorWorkspace = computed(() => workspace.value && authStore.user?.role === 'DISTRIBUTOR')
 const nativeAndroid = Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android'
 const farmingWorkspace = computed(() => workspace.value && isFarmer.value)
-watch(farmingWorkspace, (farmer) => {
-  if ('scrollRestoration' in window.history) window.history.scrollRestoration = farmer ? 'manual' : 'auto'
+const mobileWidth = window.matchMedia('(width < 1024px)')
+const narrowScreen = ref(mobileWidth.matches)
+const viewportHeight = ref<string>()
+const viewportOffset = ref<string>()
+const keyboardOpen = ref(false)
+let fullViewportHeight = 0
+let viewportWidth = 0
+const transporterMobile = computed(() => workspace.value && authStore.user?.role === 'TRANSPORTER'
+  && (nativeAndroid || narrowScreen.value))
+provide('transporterMobile', transporterMobile)
+const distributorMobile = computed(() => distributorWorkspace.value && (nativeAndroid || narrowScreen.value))
+const mobileWorkspace = computed(() => transporterMobile.value || distributorMobile.value)
+provide('distributorMobile', distributorMobile)
+function updateMobileViewport() {
+  narrowScreen.value = mobileWidth.matches
+  const viewport = window.visualViewport
+  viewportHeight.value = viewport?.scale === 1 ? `${viewport.height}px` : undefined
+  viewportOffset.value = viewport?.scale === 1 ? `${viewport.offsetTop}px` : undefined
+  const focused = document.activeElement?.matches('input:not([type="checkbox"], [type="radio"], [type="file"]), textarea')
+  if (viewportWidth !== window.innerWidth || !focused) {
+    viewportWidth = window.innerWidth
+    fullViewportHeight = window.innerHeight
+  }
+  // Android can resize the layout viewport as well as the visual viewport.
+  keyboardOpen.value = Boolean(focused && viewport?.scale === 1 && fullViewportHeight - viewport.height > 120)
+}
+watch([farmingWorkspace, mobileWorkspace], ([farmer, transporter]) => {
+  if ('scrollRestoration' in window.history) window.history.scrollRestoration = farmer || transporter ? 'manual' : 'auto'
+}, { immediate: true })
+watch(mobileWorkspace, (enabled, _, onCleanup) => {
+  if (!enabled) return
+  fullViewportHeight = window.innerHeight
+  updateMobileViewport()
+  window.addEventListener('resize', updateMobileViewport)
+  window.visualViewport?.addEventListener('resize', updateMobileViewport)
+  window.visualViewport?.addEventListener('scroll', updateMobileViewport)
+  onCleanup(() => {
+    window.removeEventListener('resize', updateMobileViewport)
+    window.visualViewport?.removeEventListener('resize', updateMobileViewport)
+    window.visualViewport?.removeEventListener('scroll', updateMobileViewport)
+  })
 }, { immediate: true })
 const activeSidebar = computed(() => distributorWorkspace.value ? distributorSidebarCollapsed
   : farmingWorkspace.value ? farmingSidebarCollapsed : sidebarCollapsed)
@@ -86,11 +127,12 @@ function toggleSidebar() {
 }
 
 function handleAndroidBack(event: Event) {
-  if (!farmingWorkspace.value) return
+  if (!farmingWorkspace.value && !mobileWorkspace.value) return
   const dialog = document.querySelector('dialog.feedback-dialog:modal') ?? [...document.querySelectorAll('dialog:modal')].at(-1)
   if (dialog) {
     event.preventDefault()
-    dialog.dispatchEvent(new Event('cancel', { cancelable: true }))
+    const canceled = dialog.dispatchEvent(new Event('cancel', { cancelable: true }))
+    if (distributorMobile.value && canceled && dialog instanceof HTMLDialogElement) dialog.close()
     return
   }
   if (document.body.classList.contains('va-modal-open')) {
@@ -98,7 +140,7 @@ function handleAndroidBack(event: Event) {
     window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Escape', code: 'Escape' }))
     return
   }
-  const menu = document.querySelector<HTMLDetailsElement>('.farming-workspace :is(.account-menu, .farmer-record-menu)[open]')
+  const menu = document.querySelector<HTMLDetailsElement>('.farming-workspace :is(.account-menu, .farmer-record-menu)[open], :is(.transporter-mobile, .distributor-mobile) :is(.account-menu, .pdf-menu)[open]')
   if (menu) {
     event.preventDefault()
     menu.open = false
@@ -136,6 +178,7 @@ async function refreshDeniedScope() {
 }
 
 onMounted(() => {
+  mobileWidth.addEventListener('change', updateMobileViewport)
   window.addEventListener(AUTH_UNAUTHORIZED_EVENT, handleUnauthorized)
   window.addEventListener(PRODUCTION_SCOPE_DENIED_EVENT, refreshDeniedScope)
   window.addEventListener('storage', handleStorage)
@@ -143,6 +186,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  mobileWidth.removeEventListener('change', updateMobileViewport)
   window.removeEventListener(AUTH_UNAUTHORIZED_EVENT, handleUnauthorized)
   window.removeEventListener(PRODUCTION_SCOPE_DENIED_EVENT, refreshDeniedScope)
   window.removeEventListener('storage', handleStorage)
@@ -154,12 +198,20 @@ onBeforeUnmount(() => {
   <div class="app-shell" :class="{
     'is-workspace': workspace,
     'transport-workspace': transportWorkspace,
+    'transporter-mobile': transporterMobile,
+    'transporter-keyboard-open': transporterMobile && keyboardOpen,
     'farming-workspace': farmingWorkspace,
     'farmer-native': farmingWorkspace && nativeAndroid,
     'distributor-workspace': distributorWorkspace,
-  }" :style="{ '--sidebar-width': collapsed ? 'var(--app-sidebar-collapsed-width)' : 'var(--app-sidebar-width)' }">
+    'distributor-mobile': distributorMobile,
+    'distributor-keyboard-open': distributorMobile && keyboardOpen,
+  }" :style="{
+    '--sidebar-width': collapsed ? 'var(--app-sidebar-collapsed-width)' : 'var(--app-sidebar-width)',
+    '--transporter-viewport-height': mobileWorkspace ? viewportHeight : undefined,
+    '--transporter-viewport-offset': mobileWorkspace ? viewportOffset : undefined,
+  }">
     <a class="skip-link" href="#main-content">Đến nội dung chính</a>
-    <AppNavbar v-if="!publicTrace && !activating" :collapsed="collapsed" @toggle-sidebar="toggleSidebar" />
+    <AppNavbar v-if="!publicTrace && !activating" :collapsed="collapsed" :transporter-mobile="transporterMobile" :distributor-mobile="distributorMobile" @toggle-sidebar="toggleSidebar" />
     <div id="main-content" class="workspace-content" tabindex="-1">
       <LoadingState v-if="waiting" />
       <div v-else-if="!publicTrace && !activating && ((authStore.isAuthenticated && !authStore.user && profileError) || (!personalProfile && isFarmer && organizations.error && !organizations.data))" class="page-container">
@@ -169,8 +221,8 @@ onBeforeUnmount(() => {
       <OrganizationDashboard v-else-if="isFarmer && route.name === 'home'" :key="routeSession" />
       <RouterView v-else :key="routeSession" />
     </div>
-    <AppToasts />
-    <FeedbackDialog />
+    <AppToasts :transporter="transportWorkspace" :distributor="distributorWorkspace" />
+    <FeedbackDialog :transporter="transportWorkspace" :distributor="distributorWorkspace" />
   </div>
 </template>
 

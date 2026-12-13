@@ -98,17 +98,21 @@ test('Vietnam date field preserves ISO and blocks calendar selections outside it
   const changes = []
   const app = renderer.createApp(component, {
     modelValue: '2026-12-06T05:04', datetime: true, min: '2026-12-05', max: '2026-12-06',
+    calendarTeleport: '.publication-dialog',
     'onUpdate:modelValue': value => changes.push(value),
   })
   try {
     app.mount(root)
     const picker = nodes(root).find(el => el.type === 'date-picker')
     const clock = nodes(root).find(el => el.type === 'time-picker')
+    assert.equal(picker.props.teleport, '.publication-dialog')
+    assert.equal(clock.props.teleport, '.publication-dialog')
     assert.equal(picker.props['format-date'](picker.props['model-value']), '06/12/2026')
     assert.equal(clock.props.format(clock.props['model-value']), '05:04')
     picker.props['onUpdate:modelValue'](new Date(2026, 11, 7, 12))
     picker.props['onUpdate:modelValue'](new Date(2026, 11, 5, 12))
-    assert.deepEqual(changes, ['2026-12-05T05:04'])
+    clock.props['onUpdate:modelValue'](new Date(2000, 0, 1, 9, 30))
+    assert.deepEqual(changes, ['2026-12-05T05:04', '2026-12-06T09:30'])
   } finally { app.unmount() }
 })
 

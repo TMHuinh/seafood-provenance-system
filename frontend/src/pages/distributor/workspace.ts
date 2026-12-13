@@ -2,6 +2,7 @@ import { formatVietnamDate } from '../../utils/vietnam-date'
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../../api/client'
+import { notify } from '../../components/feedback'
 import type { LotTransport, Species } from '../../types'
 import type { LotPackaging, LotQr } from '../../types/trace'
 import './workspace.css'
@@ -36,7 +37,19 @@ export const date = formatVietnamDate
 export function shortCode(code: string) { return code.length > 18 ? code.slice(0, 9) + '…' + code.slice(-6) : code }
 export function errorMessage(cause: unknown) { return cause instanceof Error ? cause.message : 'Không tải được dữ liệu. Vui lòng thử lại.' }
 
+export function loadError(cause: unknown) {
+  const message = errorMessage(cause)
+  notify('error', message)
+  return message
+}
+
 export const publicQrStates = ['ACTIVE', 'EXPIRING']
+export function liveQrStatus(qr: DistributorQr, now: number) {
+  if (!publicQrStates.includes(qr.display_status) || !qr.public_expires_at) return qr.display_status
+  const remaining = Date.parse(qr.public_expires_at) - now
+  if (remaining <= 0) return 'EXPIRED'
+  return remaining <= 72 * 3_600_000 ? 'EXPIRING' : qr.display_status
+}
 export function isQrPublic(qr: DistributorQr, now: number) {
   return publicQrStates.includes(qr.display_status) && (!qr.public_expires_at || Date.parse(qr.public_expires_at) > now)
 }
@@ -70,7 +83,7 @@ export function useDistributorData<T>(path: () => string | undefined) {
       const response = await api.get<T>('/distributor/' + endpoint)
       if (current === version) data.value = response
     } catch (cause) {
-      if (current === version) { data.value = undefined; error.value = errorMessage(cause) }
+      if (current === version) { data.value = undefined; error.value = loadError(cause) }
     } finally {
       if (current === version) loading.value = false
     }
@@ -105,7 +118,7 @@ export function useCollection<T>(kind: string | (() => string)) {
       if (response.page > last) { await update('page', String(last)); return }
       result.value = response
     } catch (cause) {
-      if (current === version) { result.value = undefined; error.value = errorMessage(cause) }
+      if (current === version) { result.value = undefined; error.value = loadError(cause) }
     } finally { if (current === version) loading.value = false }
   }
   function update(key: string, value: string) {

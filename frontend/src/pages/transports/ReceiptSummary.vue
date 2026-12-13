@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { RECEIPT_LABELS, type LotTransport } from '../../types'
 
-const props = defineProps<{ trip: LotTransport }>()
+const props = defineProps<{ trip: LotTransport; mobile?: boolean }>()
 const confirmation = computed(() => props.trip.events?.find(event =>
   event.event_type === 'DELIVERED' || event.event_type === 'REJECTED')?.payload.receiverConfirmation)
 const note = computed(() => {
@@ -14,13 +14,13 @@ const kg = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 })
 
 <template>
   <section v-if="trip.status === 'DELIVERED' || trip.status === 'REJECTED'" class="receipt" :data-outcome="trip.receipt_outcome">
-    <h3>{{ trip.receipt_outcome ? RECEIPT_LABELS[trip.receipt_outcome] : 'Đã xác nhận nhận hàng' }}</h3>
-    <dl v-if="trip.received_quantity != null">
+    <h3>{{ trip.receipt_outcome ? RECEIPT_LABELS[trip.receipt_outcome] : mobile && trip.status === 'REJECTED' ? RECEIPT_LABELS.REJECTED : 'Đã xác nhận nhận hàng' }}</h3>
+    <dl v-if="mobile || trip.received_quantity != null">
       <div><dt>Đã gửi</dt><dd>{{ kg.format(trip.quantity) }} kg</dd></div>
-      <div><dt>Thực nhận</dt><dd>{{ kg.format(trip.received_quantity) }} kg</dd></div>
-      <div><dt>Chênh lệch</dt><dd>{{ kg.format(trip.quantity - trip.received_quantity) }} kg</dd></div>
+      <div><dt>Thực nhận</dt><dd>{{ trip.received_quantity != null ? kg.format(trip.received_quantity) + ' kg' : '—' }}</dd></div>
+      <div><dt>Chênh lệch</dt><dd>{{ trip.received_quantity != null ? kg.format(trip.quantity - trip.received_quantity) + ' kg' : '—' }}</dd></div>
     </dl>
-    <p v-else>Chưa ghi nhận khối lượng thực nhận.</p>
+    <p v-if="trip.received_quantity == null">Chưa ghi nhận khối lượng thực nhận.</p>
     <p v-if="note"><strong>{{ trip.receipt_outcome === 'PARTIAL' || trip.receipt_outcome === 'REJECTED' ? 'Lý do' : 'Ghi chú' }}</strong> · {{ note }}</p>
   </section>
 </template>

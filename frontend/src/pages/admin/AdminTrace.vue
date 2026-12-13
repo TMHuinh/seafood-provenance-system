@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { LotReportResponse } from '../../types/lots'
 import LotPackagingDetails from '../../components/LotPackagingDetails.vue'
+import BlockchainIntegrity from '../../components/BlockchainIntegrity.vue'
 import EmptyState from '../../components/EmptyState.vue'
 import CopyCode from '../distributor/CopyCode.vue'
 import AdminPage from './AdminPage.vue'
@@ -67,6 +68,8 @@ function search() {
             <div class="stage-body">
               <header><h3>Vụ nuôi</h3><time>{{ date(lot.batch.stockingDate) }}</time></header>
               <p class="admin-muted">{{ lot.batch.code }} · Nguồn giống: {{ lot.batch.seedSource || '—' }}</p>
+              <BlockchainIntegrity v-if="lot.originIntegrity" :check="lot.originIntegrity" show-scope />
+              <BlockchainIntegrity v-if="lot.batchIntegrity" :check="lot.batchIntegrity" label="Phiên bản vụ nuôi lúc thu hoạch" show-recording />
               <details class="trace-expand" :open="lot.logs.length > 0">
                 <summary>Nhật ký nuôi đã xác nhận <span>{{ number(lot.logs.length) }}</span></summary>
                 <ul v-if="lot.logs.length" class="admin-console-list">
@@ -75,10 +78,15 @@ function search() {
                       <p v-for="(entry, key) in log.details" :key="key" class="admin-muted">{{ logFields[key] || key }}: {{ entry }}</p>
                       <details v-if="log.history && log.history.versions.length > 1" class="trace-expand">
                         <summary>Lịch sử nhật ký</summary>
-                        <p v-for="version in log.history.versions" :key="version.number" class="admin-muted">Bản {{ version.number }} · {{ date(version.logDate, true) }}<template v-if="version.summary"> · {{ version.summary }}</template></p>
+                        <div v-for="version in log.history.versions" :key="version.number" class="admin-muted">
+                          Bản {{ version.number }} · {{ date(version.logDate, true) }}<template v-if="version.summary"> · {{ version.summary }}</template>
+                          <BlockchainIntegrity :check="version.integrity" show-recording />
+                        </div>
                       </details>
                     </div>
                     <div class="trace-event-time"><time>{{ date(log.date, true) }}</time><AdminBadge v-if="log.blockchainStatus" :status="log.blockchainStatus" /></div>
+                    <BlockchainIntegrity v-if="log.integrity" :check="log.integrity" show-scope />
+                    <BlockchainIntegrity v-if="log.currentIntegrity" :check="log.currentIntegrity" show-scope />
                   </li>
                 </ul>
                 <p v-else class="admin-muted">Chưa có nhật ký đã xác nhận trước ngày thu hoạch.</p>
@@ -86,6 +94,7 @@ function search() {
               <details v-if="data.history.length" class="trace-expand"><summary>Lịch sử vụ nuôi</summary>
                 <ul class="admin-console-list"><li v-for="version in data.history" :key="version.version_number">
                   <span>Bản {{ version.version_number }} · {{ version.correction_reason || 'Khởi tạo vụ nuôi' }}</span><time>{{ date(version.created_at, true) }}</time>
+                  <BlockchainIntegrity v-if="version.integrity" :check="version.integrity" show-scope show-recording />
                 </li></ul>
               </details>
             </div>
@@ -98,6 +107,8 @@ function search() {
               <div class="trace-proof">
                 <div class="admin-actions"><strong>Bằng chứng thu hoạch</strong><AdminBadge v-if="lot.proof.recordedStatus" :status="lot.proof.recordedStatus" /><AdminBadge :status="lot.proof.status" /></div>
                 <small v-if="lot.proof.checkedAt" class="admin-muted">Đối soát {{ date(lot.proof.checkedAt, true) }}</small>
+                <BlockchainIntegrity v-if="lot.harvestIntegrity" :check="lot.harvestIntegrity" show-scope />
+                <BlockchainIntegrity v-if="lot.harvestCurrentIntegrity" :check="lot.harvestCurrentIntegrity" show-scope />
                 <div v-if="lot.proof.transactionHash" class="trace-proof-code"><span class="admin-muted">Giao dịch</span><CopyCode :code="lot.proof.transactionHash" /></div>
               </div>
             </div>
@@ -112,9 +123,15 @@ function search() {
                 <p class="admin-muted">{{ trip.recipientName || 'Chưa gán nhà phân phối' }} · Gửi {{ number(trip.quantity) }} kg
                   <template v-if="trip.receivedQuantity != null"> · Thực nhận {{ number(trip.receivedQuantity) }} kg · {{ label(trip.receiptOutcome) }}</template>
                 </p>
+                <BlockchainIntegrity v-if="trip.chainIntegrity" :check="trip.chainIntegrity" show-scope />
+                <BlockchainIntegrity v-if="trip.currentIntegrity" :check="trip.currentIntegrity" show-scope />
+                <BlockchainIntegrity v-if="trip.receiptIntegrity" :check="trip.receiptIntegrity" show-scope />
+                <BlockchainIntegrity v-if="trip.receiptConfirmationIntegrity?.scope.kind === 'RECEIPT_CONFIRMATION'"
+                  :check="trip.receiptConfirmationIntegrity" show-scope />
                 <ul class="admin-console-list"><li v-for="(event, index) in trip.events" :key="index">
                   <div>{{ label(event.type) }}<small v-if="event.temperature != null" class="admin-muted"> · {{ number(event.temperature) }} °C</small></div>
                   <div class="trace-event-time"><time>{{ date(event.date, true) }}</time><AdminBadge v-if="event.blockchainStatus" :status="event.blockchainStatus" /></div>
+                  <BlockchainIntegrity v-if="event.integrity" :check="event.integrity" />
                 </li></ul>
               </details>
             </div>

@@ -1,3 +1,5 @@
+import type { IntegrityResult } from './integrity'
+
 export interface LotQr {
   trace_code: string
   publicUrl: string
@@ -28,6 +30,8 @@ export interface PublicLogVersion {
   logDate: string
   verificationStatus: VerificationStatus | 'MISSING'
   blockchainStatus: string | null
+  integrity?: IntegrityResult | null
+  changeVerificationStatus?: VerificationStatus
   measurements: PublicLogMeasurements
   changes: { field: keyof PublicLogMeasurements; before: number | null; after: number | null }[]
   summary: string | null
@@ -45,10 +49,16 @@ export interface LotPackaging {
   inspectionResult: string
   blockchainStatus?: string
   verificationStatus?: VerificationStatus
+  integrity?: IntegrityResult | null
+  receiptIntegrity?: IntegrityResult | null
   transactionHash?: string | null
 }
 
 export interface PublicTrace {
+  harvestIntegrity?: IntegrityResult
+  harvestCurrentIntegrity?: IntegrityResult
+  originIntegrity?: IntegrityResult
+  batchIntegrity?: IntegrityResult
   summaryKeys?: Record<string, Record<string, string>>
   lotCode: string
   species: string
@@ -59,6 +69,7 @@ export interface PublicTrace {
   batch: { code: string; seedSource: string | null; stockingDate: string }
   packaging?: LotPackaging[]
   logs: { sourceKey?: string; imageUrl: string | null; type: string; date: string; blockchainStatus: string | null; verificationStatus?: VerificationStatus; details: Record<string, string | number | null>
+    integrity?: IntegrityResult | null; currentIntegrity?: IntegrityResult | null
     history?: { complete: boolean; versions: PublicLogVersion[] } }[]
   transports: {
     sourceKey?: string
@@ -66,7 +77,11 @@ export interface PublicTrace {
     receivedQuantity?: number | string | null
     receiptOutcome?: 'FULL' | 'PARTIAL' | 'REJECTED' | null
     receiptConfirmed?: boolean
-    events: { sourceKey?: string; imageUrl: string | null; type: string; date: string; temperature: number | null; trackingStatus: string | null; blockchainStatus: string | null }[]
+    chainIntegrity?: IntegrityResult | null
+    currentIntegrity?: IntegrityResult | null
+    receiptIntegrity?: IntegrityResult | null
+    receiptConfirmationIntegrity?: IntegrityResult | null
+    events: { sourceKey?: string; imageUrl: string | null; type: string; date: string; temperature: number | null; trackingStatus: string | null; blockchainStatus: string | null; integrity?: IntegrityResult | null }[]
   }[]
   proof: {
     status: VerificationStatus

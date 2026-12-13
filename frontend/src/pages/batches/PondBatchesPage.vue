@@ -49,6 +49,7 @@ const correctionReason = ref(''); const expectedVersion = ref(1)
 const cancellation = reactive({ pondEmptyConfirmed: false, cancelledEndDate: '' })
 const editingBatch = computed(() => items.value.find((item) => item.id === editingId.value) ?? null)
 const historyItems = ref<BatchVersion[]>([]); const historyTitle = ref(''); const historyLoading = ref(false)
+const historyBatchId = ref('')
 const detailId = ref('')
 const detailSection = ref<'general' | 'history'>('general')
 
@@ -310,6 +311,7 @@ async function submit() {
 async function openHistory(item: BatchItem) {
   const version = ++historyVersion
   historyTitle.value = item.batch_code
+  historyBatchId.value = item.id
   historyItems.value = []
   historyLoading.value = true
   try {
@@ -634,7 +636,8 @@ onUnmounted(() => { ++contextVersion; ++historyVersion })
         <h2 id="batch-history-title" class="modal-title">Lịch sử vụ {{ historyTitle }}</h2>
       </template>
       <va-inner-loading :loading="historyLoading">
-        <BatchVersionList :versions="historyItems" :loading="historyLoading" />
+        <BatchVersionList v-if="historyTitle" :key="historyBatchId" :versions="historyItems" :loading="historyLoading"
+          :verify="() => store.history(farmId, pondId, historyBatchId, true)" />
       </va-inner-loading>
       <div class="form-actions">
         <va-button preset="secondary" @click="historyTitle = ''">Đóng</va-button>

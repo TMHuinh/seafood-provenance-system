@@ -101,6 +101,7 @@ const instance = () =>
   (singleton ||= createBlockchainOutbox(require('./blockchain.repository'), require('./blockchain.service')))
 module.exports = {
   createBlockchainOutbox,
+  proofPayload,
   retryDelaySeconds,
   start: (...args) => instance().start(...args),
   stop: (...args) => instance().stop(...args),

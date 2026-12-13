@@ -1,4 +1,4 @@
-const { addQuestionTotals } = require('./trace-question-totals')
+const { addQuestionTotals, integrityKey, state, logState, packageState } = require('./trace-question-totals')
 
 const localDate = new Intl.DateTimeFormat('vi-VN', {
   dateStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh',
@@ -27,6 +27,8 @@ const receiptLabels = { FULL: 'Nhận đủ', PARTIAL: 'Nhận một phần', RE
 const localTime = new Intl.DateTimeFormat('vi-VN', {
   dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh',
 })
+const publicationFacts = new Set(['Phiên bản', 'Trạng thái phiên bản',
+  'Phạm vi lịch sử', 'Số lần đính chính ghi nhận', 'Thời điểm xác nhận', 'Thời điểm xác nhận đính chính', 'Ghi Blockchain'])
 
 function date(value) {
   if (!value) return null
@@ -63,6 +65,14 @@ function questionEvidence(trace, question, evidenceVersions, { history = false }
   const found = new Set()
   let nextId = 1
   function add(section, label, fields, source = trace, meta = {}) {
+    const checks = [source.integrity, ...(meta.checks ?? [])].filter(Boolean)
+    const verification = meta.verification ?? state(...checks.map(item => item.verificationStatus))
+    const mismatch = verification === 'MISMATCH' && !meta.summary
+    if (mismatch) fields = Object.fromEntries(Object.entries(fields).filter(([key]) =>
+      publicationFacts.has(key) || key.startsWith('Đối soát') || key === 'Kết quả đối soát'))
+    if (checks.length && verification !== 'MATCH' && !mismatch && !meta.summary && section !== 'verification') {
+      fields = { ...fields, 'Tình trạng dữ liệu': 'Dữ liệu ghi nhận chưa được xác thực.' }
+    }
     const entries = Object.entries(fields)
       .filter(([, value]) => Number.isFinite(value) || (typeof value === 'string' && value.trim()))
       .map(([key, value]) => [key, String(value).trim().slice(0, 250)])
@@ -71,23 +81,31 @@ function questionEvidence(trace, question, evidenceVersions, { history = false }
     const group = meta.version ? 'history' : meta.summary ? `totals.${section}` : section
     if (!sections.has(group)) sections.set(group, [])
     const id = `E${nextId++}`
-    fingerprints.set(id, JSON.stringify([evidenceVersions.get(source), section, label, fields]))
+    const scopes = checks.map(item => ({ scope: item.scope.kind, fields: item.scope.fields, status: item.verificationStatus }))
+    fingerprints.set(id, JSON.stringify([evidenceVersions.get(source), section, label, fields, integrityKey(source), scopes]))
     metadata.set(id, { ...meta, entries, source })
-    sections.get(group).push({ id, section, label, facts })
+    sections.get(group).push({ id, section, label, facts, ...(scopes.length && { integrity: scopes }),
+      ...(meta.summaryIntegrity && { integrity: meta.summaryIntegrity }) })
   }
 
   add('origin', 'Nguồn gốc nuôi', {
     'Cơ sở': trace.farm.name, 'Địa chỉ': trace.farm.address, 'Ao nuôi': trace.pond.name,
-    'Mã ao': trace.pond.code, 'Mã vụ': trace.batch.code, 'Nguồn giống': trace.batch.seedSource,
-    'Ngày thả giống': date(trace.batch.stockingDate),
-  })
+    'Mã ao': trace.pond.code,
+    ...(trace.batchIntegrity?.verificationStatus !== 'MISMATCH' && {
+      'Mã vụ': trace.batch.code, 'Nguồn giống': trace.batch.seedSource, 'Ngày thả giống': date(trace.batch.stockingDate),
+    }),
+    'Đối soát nguồn gốc': proofLabels[trace.originIntegrity?.verificationStatus],
+    'Đối soát vụ nuôi': proofLabels[trace.batchIntegrity?.verificationStatus],
+  }, trace, { checks: [trace.originIntegrity, trace.batchIntegrity], verification: trace.originIntegrity?.verificationStatus })
   add('lot-title', 'Lô thu hoạch', {
     'Mã lô': trace.lotCode, 'Loài': { SHRIMP: 'Tôm', CRAB: 'Cua' }[trace.species] ?? trace.species,
     'Khối lượng thu hoạch': kg(trace.quantity), 'Ngày thu hoạch': date(trace.harvestDate),
-  })
+    'Đối soát dữ liệu thu hoạch hiện tại': proofLabels[trace.harvestCurrentIntegrity?.verificationStatus],
+  }, trace, { checks: [trace.harvestIntegrity, trace.harvestCurrentIntegrity] })
   add('verification', 'Đối soát hồ sơ thu hoạch', {
-    'Kết quả đối soát': proofLabels[trace.proof.status], 'Ngày kiểm tra': date(trace.proof.checkedAt),
-  }, trace.proof)
+    'Kết quả đối soát': proofLabels[trace.proof.status],
+    'Đối soát dữ liệu thu hoạch hiện tại': proofLabels[trace.harvestCurrentIntegrity?.verificationStatus],
+  }, trace.proof, { checks: [trace.harvestIntegrity, trace.harvestCurrentIntegrity], verification: trace.proof.status })
   const journalLabels = new Map()
   for (const log of [...trace.logs].reverse()) {
     const label = logLabels[log.type] ?? 'Nhật ký nuôi'
@@ -99,7 +117,9 @@ function questionEvidence(trace, question, evidenceVersions, { history = false }
     add('journal', journal, {
       ...Object.fromEntries(Object.entries(logFields).map(([key, field]) => [field, log.details[key]])),
       'Đối soát nhật ký hiện hành': proofLabels[log.verificationStatus],
-    }, log, { journal: log, mismatch: log.verificationStatus === 'MISMATCH' })
+      'Đối soát dòng nhật ký hiện tại': log.currentIntegrity?.verificationStatus !== log.verificationStatus
+        ? proofLabels[log.currentIntegrity?.verificationStatus] : null,
+    }, log, { journal: log, checks: [log.currentIntegrity], verification: logState(log) })
     for (const version of history ? log.history?.versions ?? [] : []) {
       if (requested.length && !requested.includes(version.number)) continue
       found.add(version.number)
@@ -115,43 +135,54 @@ function questionEvidence(trace, question, evidenceVersions, { history = false }
         'Phạm vi lịch sử': log.history.complete ? null : 'Hồ sơ công khai chỉ có một phần lịch sử',
         'Số lần đính chính ghi nhận': version.status === 'ACTIVE' && log.history.complete
           ? version.number - 1 : null,
-        'Tóm tắt thay đổi': version.summary,
+        'Tóm tắt thay đổi': version.changeVerificationStatus === 'MISMATCH' ? null : version.summary,
+        'Đối soát thay đổi': version.changes.length && version.changeVerificationStatus !== 'MATCH'
+          ? proofLabels[version.changeVerificationStatus] : null,
         ...Object.fromEntries(Object.entries(version.measurements).map(([key, value]) => [logFields[key], value])),
-        ...Object.fromEntries(version.changes.map(change => [
+        ...Object.fromEntries((version.changeVerificationStatus === 'MISMATCH' ? [] : version.changes).map(change => [
           `Trước và sau · ${logFields[change.field]}`, `${numeric(change.before)} → ${numeric(change.after)}`,
         ])),
-      }, version, { journal: log, version: version.number, journalLabel: journal, mismatch: version.verificationStatus === 'MISMATCH' })
+      }, version, { journal: log, version: version.number, journalLabel: journal,
+        verification: version.integrity?.verificationStatus ?? version.verificationStatus })
     }
   }
   for (const trip of trace.transports) {
     const label = trip.code ? `Chuyến ${trip.code}` : 'Vận chuyển'
+    const terminal = ['DELIVERED', 'REJECTED'].includes(trip.status)
+    const confirmationMatches = trip.receiptConfirmationIntegrity?.verificationStatus === 'MATCH'
+    const receiptMatches = trip.receiptIntegrity?.verificationStatus === 'MATCH'
     add('journey', label, {
-      'Ngày vận chuyển': date(trip.date), 'Trạng thái': trip.status === 'DELIVERED' && !trip.receiptConfirmed
-        ? 'Đã ghi nhận giao hàng, chưa có bằng chứng bên nhận xác nhận' : transportLabels[trip.status],
+      'Ngày vận chuyển': date(trip.date), 'Trạng thái': terminal && !confirmationMatches ? null : transportLabels[trip.status],
       'Khối lượng gửi': kg(trip.quantity), 'Đơn vị nhận': trip.recipientName,
-      'Kết quả nhận hàng': receiptLabels[trip.receiptOutcome], 'Khối lượng nhận': kg(trip.receivedQuantity),
-    }, trip, { trip, tripLabel: label })
+      'Kết quả nhận hàng': receiptMatches ? receiptLabels[trip.receiptOutcome] : null,
+      'Khối lượng nhận': receiptMatches ? kg(trip.receivedQuantity) : null,
+      'Đối soát chuỗi vận chuyển': proofLabels[trip.chainIntegrity?.verificationStatus],
+      'Đối soát dữ liệu chuyến hiện tại': proofLabels[trip.currentIntegrity?.verificationStatus],
+      'Đối soát thực nhận': terminal ? proofLabels[trip.receiptConfirmationIntegrity?.verificationStatus ?? 'UNAVAILABLE'] : null,
+    }, trip, { trip, tripLabel: label, checks: [trip.currentIntegrity, trip.chainIntegrity, trip.receiptConfirmationIntegrity],
+      verification: trip.currentIntegrity?.verificationStatus })
     for (const event of [...trip.events].reverse()) {
-      if (event.receiptConfirmedAt) {
+      if (event.receiptConfirmedAt && confirmationMatches && event.integrity?.verificationStatus === 'MATCH') {
         const confirmedAt = localTime.format(new Date(event.receiptConfirmedAt))
         add('journey', `${label} · Xác nhận nhận hàng`, {
           'Thời điểm xác nhận nhận hàng': confirmedAt,
-        }, event, { trip, tripLabel: label })
+        }, event, { trip, tripLabel: label, checks: [trip.receiptConfirmationIntegrity] })
       }
       if (Number.isFinite(event.temperature)) {
         const when = event.date && Number.isFinite(Date.parse(event.date)) ? localTime.format(new Date(event.date)) : null
         add('journey', when ? `${label} · ${when}` : label, {
           'Nhiệt độ ghi nhận khi vận chuyển (°C)': event.temperature,
+          'Đối soát mốc vận chuyển': proofLabels[event.integrity?.verificationStatus],
         }, event, { trip, tripLabel: label, when })
       }
     }
   }
 
-  addQuestionTotals(trace, (section, label, fields) => {
+  addQuestionTotals(trace, (section, label, fields, summaryIntegrity) => {
     const summaryKeys = trace.summaryKeys?.[label]
     add(section, label, Object.fromEntries(Object.entries(fields)
       .filter(([field]) => summaryKeys?.[field]).map(([field, [value]]) => [field, value])),
-    {}, { summary: true, summaryKeys })
+    {}, { summary: true, summaryKeys, summaryIntegrity })
   })
   for (const item of trace.packaging) {
     add('packaging-title', item.transportCode ? `Đóng gói · ${item.transportCode}` : 'Đóng gói', {
@@ -160,7 +191,8 @@ function questionEvidence(trace, question, evidenceVersions, { history = false }
       'Ngày kiểm định': date(item.inspectionDate), 'Đơn vị kiểm định': item.inspectionUnit,
       'Kết quả kiểm định ghi trong hồ sơ': item.inspectionResult,
       'Đối soát đóng gói': proofLabels[item.verificationStatus],
-    }, item, { mismatch: item.verificationStatus === 'MISMATCH' })
+      'Đối soát với phiếu thực nhận': proofLabels[item.receiptIntegrity?.verificationStatus],
+    }, item, { verification: packageState(item), checks: [item.receiptIntegrity] })
   }
 
   // Reserve space per section so a long journal cannot crowd out other evidence.

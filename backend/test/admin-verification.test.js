@@ -1,29 +1,86 @@
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
-const { verifyEvidence } = require('../src/modules/admin/admin.routes')
+const { createAdminRouter } = require('../src/modules/admin/admin.routes')
+const postgres = require('../src/config/postgres')
+const supabase = require('../src/config/supabase')
+const profiles = require('../src/modules/auth/auth.repository')
+const { blockchainPayload } = require('../src/modules/farming-logs/farming-log-proof')
+const { hashData } = require('../src/modules/blockchain/blockchain.service')
 
-const event = {
-  event_id: 'HARVEST_RECORDED:test', contract_address: '0x0000000000000000000000000000000000000001',
-  chain_id: '31337', data_hash: 'a'.repeat(64), status: 'SUCCESS',
+const batchId = 'aeeeeeee-eeee-4eee-aeee-eeeeeeeeeeee'
+const logId = 'afffffff-ffff-4fff-afff-ffffffffffff'
+const logEvent = 'FARMING_LOG_RECORDED:' + logId
+const unsupportedEvent = 'OTHER:' + logId
+const contract = '0x0000000000000000000000000000000000000001'
+const log = { id: logId, batch_id: batchId, log_type: 'FEEDING', log_date: '2026-01-01T02:00:00Z',
+  details: { feedType: 'saved' }, current_version: 1, current_version_id: 'version', lifecycle_status: 'CONFIRMED' }
+const hash = hashData(blockchainPayload(log))
+log.data_hash = hash
+const version = { id: 'version', farming_log_id: logId, version_number: 1, log_type: log.log_type,
+  log_date: log.log_date, details: log.details, data_hash: hash, status: 'ACTIVE', blockchain_event_id: logEvent }
+
+function request(router, eventId, role) {
+  const headers = role ? { authorization: 'Bearer ' + role } : {}
+  return new Promise((resolve, reject) => {
+    router.handle({ method: 'GET', url: `/blockchain/${encodeURIComponent(eventId)}/verification`, headers },
+      { set() {}, json: resolve }, error => reject(error ?? new Error('Route not found')))
+  })
 }
 
-test('admin only reports mismatch for a comparable hash on the recorded contract and network', async () => {
-  const read = async (...args) => {
-    assert.deepEqual(args, [event.event_id, event.contract_address, event.chain_id])
-    return 'b'.repeat(64)
+test('Admin route authorizes before reading and distinguishes the journal row from its proof', async t => {
+  t.mock.method(supabase.auth, 'getUser', async token => ({ data: { user: { id: token } } }))
+  t.mock.method(profiles, 'findProfileById', async role => ({ id: role, role, status: role !== 'disabled' }))
+  const pg = t.mock.method(postgres, 'query', async (sql, [eventId]) => {
+    if (sql.includes('FROM public.farming_logs l')) {
+      return { rows: [{ log: { ...log, details: { feedType: 'changed' } }, version, predecessorId: null }] }
+    }
+    const event = Array.isArray(eventId) ? eventId[0] : eventId
+    const record = { event_id: event, batch_id: batchId, entity_id: logId, status: 'SUCCESS',
+      entity_type: event === logEvent ? 'FARMING_LOG' : 'OTHER', event_type: event.split(':')[0],
+      contract_address: contract, chain_id: '31337', data_hash: hash }
+    return { rows: [{ lookup_id: event, ...record }] }
+  })
+  const router = createAdminRouter({ readIntegrityHash: async (event, address, chain) => {
+    assert.ok([logEvent, unsupportedEvent].includes(event))
+    assert.equal(address, contract)
+    assert.equal(chain, '31337')
+    return hash
+  } })
+  for (const role of ['FARMER', 'TRANSPORTER', 'DISTRIBUTOR', 'disabled']) {
+    await assert.rejects(request(router, logEvent, role), { status: 403 })
   }
-  const result = await verifyEvidence(event, read)
-  assert.equal(result.status, 'MISMATCH')
-  assert.equal(result.onChainHash, 'b'.repeat(64))
-  assert.equal((await verifyEvidence(event, async () => event.data_hash)).status, 'MATCH')
+  await assert.rejects(request(router, logEvent), { status: 401 })
+  assert.equal(pg.mock.callCount(), 0)
+
+  const { verification: checked } = await request(router, logEvent, 'ADMIN')
+  assert.equal(checked.verificationStatus, 'MATCH')
+  assert.equal(checked.currentIntegrity.verificationStatus, 'MISMATCH')
+  assert.equal(checked.currentIntegrity.recordComparison.status, 'MATCH')
+  assert.equal(checked.currentIntegrity.hashes.onChain, hash)
+  assert.notEqual(checked.currentIntegrity.hashes.recomputed, hash)
+  const { verification: unsupported } = await request(router, unsupportedEvent, 'ADMIN')
+  assert.equal(unsupported.verificationStatus, 'UNAVAILABLE')
+  assert.equal(unsupported.recordComparison.status, 'MATCH')
+  assert.equal(unsupported.scope.kind, 'RECORD_ONLY')
 })
 
-test('pending, failed recording and unavailable verification are kept separate', async () => {
-  const disallowRead = () => assert.fail('should not call RPC without a chain ID')
-  const pending = { ...event, chain_id: null, status: 'PENDING' }
-  const failed = { ...pending, status: 'FAILED' }
-  assert.equal((await verifyEvidence(pending, disallowRead)).status, 'PENDING')
-  assert.equal((await verifyEvidence(failed, disallowRead)).status, 'UNAVAILABLE')
-  assert.equal((await verifyEvidence(event, async () => '')).status, 'UNAVAILABLE')
-  assert.equal((await verifyEvidence(event, async () => { throw new Error('RPC timed out') })).status, 'UNAVAILABLE')
+test('batch and journal verification preserve scoped reads before accessing proof data', async t => {
+  const actor = 'abbbbbbb-bbbb-4bbb-abbb-bbbbbbbbbbbb'
+  const pond = 'addddddd-dddd-4ddd-addd-dddddddddddd'
+  const farm = 'accccccc-cccc-4ccc-accc-cccccccccccc'
+  let statements = 0
+  t.mock.method(postgres, 'query', async (sql, values) => {
+    assert.match(sql, /pond_scope/)
+    assert.doesNotMatch(sql, /blockchain_records/)
+    assert.equal(values[0], actor)
+    statements++
+    return { rows: [] }
+  })
+  const caller = { id: actor, role: 'FARMER' }
+  const journals = require('../src/modules/farming-logs/farming-logs.service')
+  const batches = require('../src/modules/batches/batches.service')
+  await assert.rejects(journals.verify(caller, batchId), { status: 404 })
+  await assert.rejects(journals.history(caller, logId, { verify: true }), { status: 404 })
+  await assert.rejects(batches.historyForPond(caller, farm, pond, batchId, { verify: true }), { status: 404 })
+  assert.equal(statements, 3)
 })

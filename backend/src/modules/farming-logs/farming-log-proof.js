@@ -1,3 +1,5 @@
+const { isDeepStrictEqual } = require('node:util')
+
 function blockchainPayload(log) {
   return {
     batchId: log.batch_id,
@@ -17,17 +19,22 @@ function legacyInputOrderDetails(logType, details = {}) {
   }
 }
 
-function payloadHashes(log, hash, hashLegacy, { strictDetails = false } = {}) {
+function payloadHashes(log, hash, hashLegacy) {
   const payload = blockchainPayload(log)
   const legacyPayload = { batchId: log.batch_id, logType: log.log_type, logDate: log.log_date, details: log.details }
   const recomputedHash = hash(payload)
   const legacyHash = hashLegacy(legacyPayload)
   const hashes = new Set([recomputedHash, legacyHash])
-  const orderedDetails = legacyInputOrderDetails(log.log_type, log.details ?? {})
-  if (!strictDetails || hash(orderedDetails) === hash(payload.details)) {
+  const orderedDetails = Object.fromEntries(Object.entries(legacyInputOrderDetails(log.log_type, log.details ?? {}))
+    .filter(([, value]) => value !== undefined))
+  if (isDeepStrictEqual(orderedDetails, payload.details)) {
     hashes.add(hashLegacy({ ...payload, details: orderedDetails }))
   }
   return hashes
 }
 
-module.exports = { blockchainPayload, payloadHashes }
+function revocationPayload(versionId, reason) {
+  return { targetEventId: versionId, reason }
+}
+
+module.exports = { blockchainPayload, payloadHashes, revocationPayload }

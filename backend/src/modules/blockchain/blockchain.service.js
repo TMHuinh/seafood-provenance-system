@@ -54,16 +54,16 @@ function createBlockchainService({
     return Boolean(env.blockchainRpcUrl && env.blockchainContractAddress && env.blockchainPrivateKey)
   }
 
-  function createProvider() {
+  function createProvider(timeoutMs = 10000) {
     if (providerFactory) return providerFactory()
     const request = new ethers.FetchRequest(env.blockchainRpcUrl)
-    request.timeout = 10000
+    request.timeout = timeoutMs
     const provider = new ethers.JsonRpcProvider(request)
     provider.pollingInterval = 1000
     return provider
   }
 
-  async function getDataHashFromContract(eventId, contractAddress = env.blockchainContractAddress, chainId) {
+  async function getDataHashFromContract(eventId, contractAddress = env.blockchainContractAddress, chainId, { signal, timeoutMs } = {}) {
     if (!env.blockchainRpcUrl || !contractAddress) {
       const error = new Error('Thiếu cấu hình Blockchain RPC hoặc Contract Address')
       error.status = 503
@@ -71,12 +71,18 @@ function createBlockchainService({
     }
 
     let provider
+    const cancel = () => provider?.destroy()
     try {
-      provider = createProvider()
+      signal?.throwIfAborted()
+      provider = createProvider(timeoutMs)
+      signal?.addEventListener('abort', cancel, { once: true })
       if (chainId && String((await provider.getNetwork()).chainId) !== String(chainId))
-        throw new Error('Wrong blockchain network')
+        throw Object.assign(new Error('Wrong blockchain network'), { integrityReason: 'WRONG_CHAIN' })
       const code = await provider.getCode(contractAddress)
-      if (code === '0x') return null
+      if (code === '0x') {
+        if (!signal) return null
+        throw Object.assign(new Error('Missing blockchain contract'), { integrityReason: 'CONTRACT_NOT_FOUND' })
+      }
       const contract = new ethers.Contract(
         contractAddress,
         ['function getDataHash(string eventId) external view returns (string)'],
@@ -88,8 +94,10 @@ function createBlockchainService({
       console.error('Không thể đọc dữ liệu Blockchain', { code: cause.code ?? null })
       const error = new Error('Không thể đọc dữ liệu từ Blockchain')
       error.status = 503
+      error.integrityReason = cause.integrityReason
       throw error
     } finally {
+      signal?.removeEventListener('abort', cancel)
       provider?.destroy()
     }
   }

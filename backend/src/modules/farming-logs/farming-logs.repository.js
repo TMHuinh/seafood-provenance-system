@@ -139,11 +139,14 @@ async function commitLifecycle(tx, actor, prior, { action, reason, candidate, ev
   return findById(prior.id, tx)
 }
 
-async function readBatch(actor, batchId, { action = 'READ', includeLogs = true } = {}) {
+async function readBatch(actor, batchId, { action = 'READ', includeLogs = true, verify = false } = {}) {
   const row = await one(postgres, `${productionScope}
     SELECT to_jsonb(b) AS batch${includeLogs ? `,
       COALESCE((SELECT jsonb_agg(${logProjection} || jsonb_build_object('current_event_id',v.blockchain_event_id)
-        ORDER BY l.log_date DESC,l.id) FROM public.farming_logs l ${people} WHERE l.batch_id=b.id),'[]') AS logs
+        ${verify ? "|| jsonb_build_object('proof_version',to_jsonb(v),'predecessor_id',prior.id)" : ''}
+        ORDER BY l.log_date DESC,l.id) FROM public.farming_logs l ${people}
+        ${verify ? 'LEFT JOIN public.farming_log_versions prior ON prior.farming_log_id=l.id AND prior.version_number=v.version_number-1' : ''}
+        WHERE l.batch_id=b.id),'[]') AS logs
       ` : ''}
     FROM public.batches b JOIN pond_scope p ON p.id=b.pond_id WHERE b.id=$2 AND $3=ANY(p.permissions)
   `, [actor, batchId, action])
@@ -151,9 +154,9 @@ async function readBatch(actor, batchId, { action = 'READ', includeLogs = true }
   return row
 }
 
-async function history(actor, id) {
+async function history(actor, id, { verify = false } = {}) {
   const row = await one(postgres, `${productionScope}
-    SELECT l.current_version AS "currentVersion",
+    SELECT l.current_version AS "currentVersion", ${verify ? 'to_jsonb(l) AS log,' : ''}
       CASE WHEN l.lifecycle_status='DRAFT' THEN '[]'::jsonb ELSE COALESCE((
         SELECT jsonb_agg(to_jsonb(v) ORDER BY v.version_number DESC)
         FROM public.farming_log_versions v WHERE v.farming_log_id=l.id AND v.version_number<=l.current_version

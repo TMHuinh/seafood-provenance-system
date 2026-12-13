@@ -29,6 +29,7 @@ When requestedTopics is supplied, check every listed topic against the cited fac
 
 For revisions, use the exact journal and version requested. Cite the count of confirmed corrections, publication state, or before/after fact when asked for it. If numeric changes or private reasons are unavailable, still select the evidence for any asked-about count or publication state.
 Blockchain verification applies only to the checked version. Publication state and Blockchain integrity are separate facts. MATCH cannot establish that a journal was never edited.
+For MISMATCH use integrity or publication facts only. Keep the unverified-data and coverage notes for PENDING or UNAVAILABLE and for partial totals. A receipt verification does not establish integrity of the whole journey. Blockchain integrity cannot establish food safety or quality.
 Use backend summaries for whole-dossier totals or ranges. The selected records are a sample and cannot establish a total. Treat inspection results as reported in the record. Do not speculate or give safety or fraud judgments.`
 
 function questionFrom(body) {
@@ -98,9 +99,13 @@ function createTraceQuestionsService(traceService, ai) {
       if (status !== 'ACTIVE') return { status }
       throw error
     }
+    if (selection.outcome === 'INSUFFICIENT_EVIDENCE') {
+      const status = await measure('status_db', () => traceService.publicTraceStatus(traceCode))
+      return status === 'ACTIVE' ? insufficient() : { status }
+    }
     const current = await measure('refresh', () => traceService.publicTrace(traceCode, versions, traceOptions('refresh')))
     if (current.status !== 'ACTIVE') return { status: current.status }
-    if (selection.outcome === 'INSUFFICIENT_EVIDENCE' || versions.get(initial) !== versions.get(current)) return insufficient()
+    if (versions.get(initial) !== versions.get(current)) return insufficient()
 
     const fresh = await measure('revalidate_evidence', () => questionEvidence(current.trace, question, versions, options))
     const currentFingerprints = new Set(fresh.fingerprints.values())
@@ -108,7 +113,9 @@ function createTraceQuestionsService(traceService, ai) {
       const { summary, summaryKeys, entries } = metadata.get(id)
       if (!summary) return !currentFingerprints.has(fingerprints.get(id))
       const field = entries[fact][0]
-      return summaryKeys[field] !== current.trace.summaryKeys?.[byId.get(id).label]?.[field]
+      const latest = current.trace.summaryKeys?.[byId.get(id).label]
+      return summaryKeys[field] !== latest?.[field] ||
+        summaryKeys['Phạm vi đối soát'] !== latest?.['Phạm vi đối soát']
     })) return insufficient()
     const selectedHistory = selection.references.some(({ id }) => metadata.get(id).version)
     if (needsHistory && !selectedHistory && selection.outcome === 'ANSWERED') return insufficient()

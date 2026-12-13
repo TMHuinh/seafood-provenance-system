@@ -192,7 +192,8 @@ watch([section, retry], async ([current], _, onCleanup) => {
             </li>
           </ul>
         </section>
-        <BatchVersionList v-else :versions="versions" />
+        <BatchVersionList v-else :key="batch.id" :versions="versions"
+          :verify="() => store.history(farmId, pondId, batch.id, true)" />
       </template>
     </div>
   </dialog>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { PublicTrace } from '../../types/trace'
+import BlockchainIntegrity from '../../components/BlockchainIntegrity.vue'
 import { traceSourceId } from './trace-sources'
 import { formatVietnamDate } from '../../utils/vietnam-date'
 
@@ -46,13 +47,15 @@ function format(value: string | null, time = false) {
         {{ version.number === 1 ? 'Xác nhận' : 'Xác nhận đính chính' }} ·
         {{ format(version.confirmedAt, true) }}
       </p>
-      <p v-if="version.blockchainStatus === 'FAILED'" class="history-warning">
+      <BlockchainIntegrity v-if="version.integrity" :check="version.integrity" show-recording compact />
+      <p v-else-if="version.blockchainStatus === 'FAILED'" class="history-warning">
         Giao dịch ghi Blockchain thất bại.
       </p>
       <p v-else :class="{ 'history-warning': version.verificationStatus === 'MISMATCH' }">
         {{ proofLabels[version.verificationStatus] }}
       </p>
       <p v-if="version.summary">{{ version.summary }}</p>
+      <p v-if="version.changes.length && version.changeVerificationStatus === 'MISMATCH'" class="history-warning">Một trong hai phiên bản dùng để so sánh có sai lệch.</p>
       <dl v-if="version.changes.length || Object.keys(version.measurements).length">
         <div v-for="change in version.changes" :key="`change-${change.field}`">
           <dt>{{ fieldLabels[change.field] }} · Trước → Sau</dt>

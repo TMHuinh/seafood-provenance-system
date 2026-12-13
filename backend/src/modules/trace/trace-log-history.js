@@ -7,7 +7,8 @@ const numericFields = {
 
 function timeline(log, cutoff) {
   const current = log.version
-  if (current.farming_log_id !== log.id || !Number.isInteger(current.version_number) || current.version_number < 1) return []
+  if (current.farming_log_id !== log.id || !Number.isInteger(current.version_number) || current.version_number < 1 ||
+    !Number.isFinite(Date.parse(current.confirmed_at))) return []
   const rows = [{ batch_id: log.batch_id, version: current, record: log.record }]
   const previous = new Map((log.previousVersions ?? []).map(row => [row.version.id, row]))
   let next = current
@@ -29,12 +30,15 @@ function measurements(version) {
     .map(key => [key, version.details[key]]))
 }
 
-function publicHistory(rows, statuses, identify) {
+function publicHistory(rows, checks, proofs, identify) {
   const complete = rows.length > 0 && rows.at(-1).version.version_number === 1
   return {
     complete,
-    versions: rows.map(({ version, record }, i) => {
+    versions: rows.map(({ version }, i) => {
       const predecessor = rows[i + 1]?.version
+      const integrity = checks.get(version.id)
+      const priorIntegrity = predecessor && checks.get(predecessor.id)
+      const available = proofs.get(version.blockchain_event_id)
       const values = measurements(version)
       const before = predecessor ? measurements(predecessor) : null
       const changes = before ? [...new Set([...Object.keys(before), ...Object.keys(values)])]
@@ -46,8 +50,14 @@ function publicHistory(rows, statuses, identify) {
       return identify({
         number: version.version_number, status: i === 0 ? 'ACTIVE' : 'SUPERSEDED',
         confirmedAt: Number.isFinite(Date.parse(version.confirmed_at)) ? version.confirmed_at : null,
-        logDate: version.log_date, verificationStatus: record ? statuses.get(version.id) : 'MISSING',
-        blockchainStatus: record?.status ?? null, measurements: values, changes, summary,
+        logDate: version.log_date, verificationStatus: integrity.reason === 'RECORD_MISSING' && !available?.record && !available?.queuedStatus
+          ? 'MISSING' : integrity.verificationStatus,
+        blockchainStatus: integrity.recordingStatus, integrity,
+        changeVerificationStatus: predecessor
+          ? ['MISMATCH', 'UNAVAILABLE', 'PENDING'].find(status =>
+            [integrity.verificationStatus, priorIntegrity?.verificationStatus].includes(status)) ?? 'MATCH'
+          : 'UNAVAILABLE',
+        measurements: values, changes, summary,
       }, [rows[0].version.id, version.id, predecessor?.id, complete], 'version')
     }),
   }

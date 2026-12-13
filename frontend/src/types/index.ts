@@ -1,4 +1,6 @@
 // Shared domain and API types used by stores, pages and reusable components.
+import type { IntegrityResult } from './integrity'
+
 export type Role = 'ADMIN' | 'FARMER' | 'TRANSPORTER' | 'DISTRIBUTOR'
 export type OrgType = 'FARMING_UNIT' | 'COMPANY' | 'PROCESSOR' | 'DISTRIBUTOR' | 'RETAILER' | 'EXPORTER'
 export type Species = 'SHRIMP' | 'CRAB'
@@ -111,6 +113,7 @@ export interface BatchCorrectionInput extends Partial<BatchInput> {
   cancelledEndDate?: string
 }
 export interface BatchVersion {
+  integrity?: IntegrityResult
   id: string
   version_number: number
   snapshot: BatchItem
@@ -378,10 +381,13 @@ export interface FarmingLogInput {
 
 export interface FarmingLogListResponse { success: boolean; count: number; items: FarmingLog[] }
 export interface FarmingLogResponse { success: boolean; log: FarmingLog }
-export interface FarmingLogVersion { id: string; farming_log_id: string; version_number: number; status: 'ACTIVE' | 'SUPERSEDED' | 'REVOKED' | 'FAILED'; log_date: string; log_type: FarmingLogType; details: Record<string, unknown>; correction_reason: string | null; blockchain_event_id: string; tx_hash: string | null; created_at: string }
-export interface FarmingLogHistoryResponse { success: boolean; currentVersion: number; items: FarmingLogVersion[] }
+export interface FarmingLogVersion { id: string; farming_log_id: string; version_number: number; status: 'ACTIVE' | 'SUPERSEDED' | 'REVOKED' | 'FAILED'; log_date: string; log_type: FarmingLogType; details: Record<string, unknown>; correction_reason: string | null; blockchain_event_id: string; tx_hash: string | null; created_at: string; integrity?: IntegrityResult }
+export interface FarmingLogHistoryResponse { success: boolean; currentVersion: number; items: FarmingLogVersion[]; currentIntegrity?: IntegrityResult; revocationIntegrity?: IntegrityResult | null }
 
 export interface FarmingLogVerifyRecord {
+  currentIntegrity?: IntegrityResult
+  versionIntegrity?: IntegrityResult | null
+  revocationIntegrity?: IntegrityResult | null
   id: string
   eventId: string
   logType: FarmingLogType

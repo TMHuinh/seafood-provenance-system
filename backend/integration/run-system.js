@@ -3,6 +3,7 @@ const { randomUUID } = require('node:crypto')
 const { execFileSync, spawn } = require('node:child_process')
 const { mkdirSync, mkdtempSync, readFileSync, rmSync } = require('node:fs')
 const { tmpdir } = require('node:os')
+const { setTimeout: delay } = require('node:timers/promises')
 const path = require('node:path')
 const { root, docker, sql, ready, gateway, rpcGateway, migrate, jwt } = require('./local-stack')
 
@@ -510,10 +511,10 @@ async function main() {
     }),
   )
   assert.ok(correctedLog.tx_hash)
-  assert.equal((await api('GET', `/farming-logs/batch/${batch.id}/verify`, farmer.token)).summary.verified, 1)
   rpcProxy.setOffline(true)
   assert.equal((await api('GET', `/farming-logs/batch/${batch.id}/verify`, farmer.token)).summary.unavailable, 1)
   rpcProxy.setOffline(false)
+  assert.equal((await api('GET', `/farming-logs/batch/${batch.id}/verify`, farmer.token)).summary.verified, 1)
   pass('RPC outage → harvest remains saved → request replay/conflict → retry recovers proof')
 
   // Simulate a crash after the SQL harvest transaction, before API proof submission.
@@ -654,6 +655,13 @@ async function main() {
   publicationVersion = updatedPublication.qr.publication_version
   assert.equal(updatedPublication.qr.display_status, 'CLOSED')
   assert.equal((await api('GET', `/public/trace/${code}`, null)).status, 'CLOSED')
+  const evidencePath = `/admin/blockchain/${encodeURIComponent(packagingJob.event_id)}/verification`
+  rpcProxy.setOffline(true)
+  try {
+    assert.equal((await api('GET', evidencePath, admin.token)).verification.verificationStatus, 'UNAVAILABLE')
+    const uncachedPath = `/admin/blockchain/${encodeURIComponent('BATCH_CREATED:' + batch.id)}/verification`
+    assert.equal((await api('GET', uncachedPath, admin.token)).verification.verificationStatus, 'UNAVAILABLE')
+  } finally { rpcProxy.setOffline(false) }
   const adminClosed = await api('GET', `/admin/trace?code=${code}`, admin.token)
   assert.equal(adminClosed.selectedQr.status, 'CLOSED')
   assert.equal(adminClosed.lotId, finalLot.id)
@@ -669,11 +677,14 @@ async function main() {
   assert.deepEqual(adminReport.summary, ownerReport.summary)
   assert.ok(adminReport.unitActivity.some(item => item.organization_id === org.id && item.harvests > 0))
   assert.ok((await api('GET', '/admin/overview?from=2026-02-01&to=2026-02-28', admin.token)).metrics.lots > 0)
-  const evidencePath = `/admin/blockchain/${encodeURIComponent(packagingJob.event_id)}/verification`
-  assert.equal((await api('GET', evidencePath, admin.token)).verification.status, 'MATCH')
-  rpcProxy.setOffline(true)
-  assert.equal((await api('GET', evidencePath, admin.token)).verification.status, 'UNAVAILABLE')
-  rpcProxy.setOffline(false)
+  const packagingCheck = (await api('GET', evidencePath, admin.token)).verification
+  assert.equal(packagingCheck.verificationStatus, 'MATCH')
+  assert.equal(packagingCheck.recordComparison.status, 'MATCH')
+  assert.equal(packagingCheck.hashes.recomputed, packagingCheck.hashes.onChain)
+  assert.equal(packagingCheck.currentIntegrity.verificationStatus, 'MATCH')
+  const harvestCheck = (await api('GET', `${batchPath}/${batch.id}/lots/${finalLot.id}/verification`, farmer.token)).integrity
+  assert.equal(harvestCheck.snapshot.verificationStatus, 'MATCH')
+  assert.equal(harvestCheck.current.verificationStatus, 'MATCH')
   pass('admin lot, report and private QR reads preserve public closure; blockchain match and RPC outage')
   updatedPublication = await publication('EXTEND')
   publicationVersion = updatedPublication.qr.publication_version
@@ -1013,14 +1024,72 @@ async function main() {
   await page.getByRole('button', { name: /Kiểm tra Blockchain/ }).click()
   await page.getByRole('heading', { name: 'Kết quả đồng bộ Blockchain' }).waitFor()
   await page.getByText('Khớp dữ liệu', { exact: true }).first().waitFor()
-  await page.reload()
+  const recheck = page.waitForResponse(response => response.url().endsWith(`/farming-logs/batch/${batch.id}/verify`) && response.ok())
+  await page.getByRole('button', { name: 'Kiểm tra lại Blockchain', exact: true }).click()
+  await recheck
+  await page.getByText('Khớp dữ liệu', { exact: true }).first().waitFor()
+
+  const { RPC_CACHE_TTL_MS } = require('../src/modules/blockchain/integrity-reader')
+  // The local proof must be cold before taking the RPC offline.
+  await delay(RPC_CACHE_TTL_MS)
+  const batchCheck = page.getByRole('dialog').filter({
+    has: page.getByRole('heading', { name: 'Kết quả đồng bộ Blockchain' }),
+  })
+  const batchVerifyUrl = `${apiUrl}/farming-logs/batch/${batch.id}/verify`
+  const retryBatchCheck = batchCheck.getByRole('button', { name: 'Kiểm tra lại Blockchain', exact: true })
+  const requestGate = Promise.withResolvers()
+  await page.route(batchVerifyUrl, async route => {
+    await requestGate.promise
+    await route.continue()
+  }, { times: 1 })
   rpcProxy.setOffline(true)
-  await page.getByRole('button', { name: /Kiểm tra Blockchain/ }).click()
-  await page.getByRole('heading', { name: 'Kết quả đồng bộ Blockchain' }).waitFor()
-  await page.getByText('Chưa thể đối soát', { exact: true }).first().waitFor()
-  rpcProxy.setOffline(false)
+  try {
+    const offline = page.waitForResponse(response => response.url() === batchVerifyUrl && response.ok())
+    try {
+      await retryBatchCheck.click()
+      const loading = batchCheck.locator('button.va-button--loading')
+      await loading.waitFor()
+      assert.equal(await loading.isDisabled(), true)
+    } finally { requestGate.resolve() }
+    const result = await (await offline).json()
+    assert.equal(result.summary.unavailable, 1)
+    assert.equal(result.details.find(item => item.id === correctedLog.id).currentIntegrity.verificationStatus, 'UNAVAILABLE')
+    await batchCheck.getByText('Không thể xác thực', { exact: true }).first().waitFor()
+    await batchCheck.locator('.stat-box').filter({ hasText: 'Chưa thể đối soát' }).getByText('1', { exact: true }).waitFor()
+    assert.equal(await retryBatchCheck.isEnabled(), true)
+  } finally { rpcProxy.setOffline(false) }
   await ready(process.env.BLOCKCHAIN_RPC_URL, { jsonrpc: '2.0', id: 1, method: 'eth_chainId', params: [] })
-  pass('browser log verification distinguishes matching evidence from an unavailable RPC')
+  const recovery = page.waitForResponse(response => response.url() === batchVerifyUrl && response.ok())
+  await retryBatchCheck.click()
+  const recovered = await (await recovery).json()
+  assert.equal(recovered.summary.verified, 1)
+  assert.equal(recovered.details.find(item => item.id === correctedLog.id).currentIntegrity.verificationStatus, 'MATCH')
+  await batchCheck.locator('.stat-box.ok').getByText('1', { exact: true }).waitFor()
+  await batchCheck.locator('.border-success').getByText('Khớp dữ liệu', { exact: true }).first().waitFor()
+
+  await page.goto(`${webUrl}/farms/${farm.id}/ponds/${pond.id}/batches/${batch.id}/logs?logId=${correctedLog.id}`)
+  await page.locator('dialog.log-drawer[open]').getByRole('button', { name: 'Lịch sử', exact: true }).click()
+  const logHistory = page.getByRole('dialog').filter({ hasText: 'Lịch sử phiên bản' })
+  rpcProxy.setOffline(true)
+  try {
+    async function checkHistory(name) {
+      const response = page.waitForResponse(result =>
+        result.url().endsWith(`/farming-logs/${correctedLog.id}/history?verify=true`) && result.ok())
+      await logHistory.getByRole('button', { name, exact: true }).click()
+      return (await (await response).json()).items.find(version => version.version_number === 1).integrity.verificationStatus
+    }
+    let verified = await checkHistory('Kiểm tra Blockchain')
+    if (verified === 'MATCH') {
+      // A report can share this proof until the 30-second cache expires.
+      await delay(RPC_CACHE_TTL_MS)
+      verified = await checkHistory('Kiểm tra lại Blockchain')
+    }
+    assert.equal(verified, 'UNAVAILABLE')
+    await logHistory.getByText('Không thể xác thực', { exact: true }).first().waitFor()
+  } finally { rpcProxy.setOffline(false) }
+  await ready(process.env.BLOCKCHAIN_RPC_URL, { jsonrpc: '2.0', id: 1, method: 'eth_chainId', params: [] })
+  pass('browser log verification distinguishes a matching version, recheck and an unavailable RPC')
+  pass('browser batch verification shows loading and RPC outage, then recovers on recheck')
   await page.setViewportSize({ width: 390, height: 844 })
   const pondBatchesUrl = `${webUrl}/farms/${farm.id}/ponds/${pond.id}/batches`
   await page.goto(`${pondBatchesUrl}/${batch.id}/logs?logId=${correctedLog.id}`)
@@ -1058,6 +1127,19 @@ async function main() {
   await page.getByRole('navigation', { name: 'Các mục báo cáo' }).waitFor()
   assert.match(await page.getByRole('link', { name: /Danh sách lô hàng/ }).getAttribute('href'), /search=/)
   await page.getByText('Hash hồ sơ thu hoạch khớp Blockchain', { exact: true }).waitFor()
+  await page.locator('.report-document').getByText('Khớp dữ liệu', { exact: true }).first().waitFor()
+  await page.locator('.report-document').getByText(/^Kiểm tra lúc/).first().waitFor()
+  await page.setViewportSize({ width: 390, height: 844 })
+  const reportBottomNav = page.locator('.farming-workspace .farmer-bottom-nav')
+  await reportBottomNav.waitFor()
+  await page.emulateMedia({ media: 'print' })
+  try {
+    await reportBottomNav.waitFor({ state: 'hidden' })
+  } finally {
+    await page.emulateMedia({ media: null })
+  }
+  await reportBottomNav.waitFor()
+  await page.setViewportSize({ width: 1280, height: 900 })
   const pdf = await page.pdf({ format: 'A4', printBackground: true })
   assert.ok(pdf.length > 1000)
   assert.equal(pdf.subarray(0, 5).toString(), '%PDF-')
@@ -1381,7 +1463,7 @@ async function main() {
   await publicPage.getByRole('heading', { name: 'Hành trình của sản phẩm' }).waitFor()
   assert.equal(await publicPage.locator('.report-document').count(), 0)
   await publicPage.locator('#verification > summary').click()
-  await publicPage.getByText('Đã kiểm tra. Thông tin thu hoạch khớp với hồ sơ đã lưu.', { exact: true }).waitFor()
+  await publicPage.getByText('Hồ sơ tại thời điểm thu hoạch khớp bằng chứng Blockchain.', { exact: true }).waitFor()
   await publicPage.goto(`${webUrl}/trace/${code}/report`)
   await publicPage.waitForURL(`${webUrl}/trace/${code}`)
   await publicPage.getByRole('heading', { name: 'QR đã được thu hồi' }).waitFor()

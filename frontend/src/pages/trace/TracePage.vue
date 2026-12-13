@@ -6,6 +6,7 @@ import { useRoute } from 'vue-router'
 import { VaAlert, VaButton } from 'vuestic-ui'
 import { notify } from '../../components/feedback'
 import LotPackagingDetails from '../../components/LotPackagingDetails.vue'
+import BlockchainIntegrity from '../../components/BlockchainIntegrity.vue'
 import { api, ApiError } from '../../api/client'
 import { FARMING_LOG_TYPE_LABELS, SPECIES_LABELS } from '../../types'
 import { unavailableQrLabels, type PublicTraceResponse } from '../../types/trace'
@@ -35,8 +36,20 @@ const trace = computed(() => (result.value?.status === 'ACTIVE' ? result.value.t
 const logs = computed(() => (result.value?.status === 'ACTIVE' ? result.value.trace.logs : []))
 const summary = computed(() => summarizeLogs(logs.value))
 const mismatchedLogs = computed(
-  () => logs.value.filter((log) => log.verificationStatus === 'MISMATCH').length,
+  () => logs.value.filter(log => log.verificationStatus === 'MISMATCH' ||
+    log.currentIntegrity?.verificationStatus === 'MISMATCH' ||
+    log.history?.versions.some(version => version.verificationStatus === 'MISMATCH')).length,
 )
+const hasIntegrityMismatch = computed(() => {
+  const value = trace.value
+  if (!value) return false
+  return Boolean(mismatchedLogs.value) || value.proof.status === 'MISMATCH' || [
+    value.harvestCurrentIntegrity, value.originIntegrity, value.batchIntegrity,
+    ...value.transports.flatMap(trip => [trip.chainIntegrity, trip.currentIntegrity, trip.receiptIntegrity,
+      ...trip.events.map(event => event.integrity)]),
+    ...(value.packaging ?? []).flatMap(item => [item.integrity, item.receiptIntegrity]),
+  ].some(check => check?.verificationStatus === 'MISMATCH')
+})
 const productSections = computed(() => [
   {
     id: 'feeding',
@@ -104,7 +117,7 @@ const recordedLabels: Record<string, string> = {
   UNKNOWN: 'Chưa xác định',
 }
 const proofLabels = {
-  MATCH: 'Đã kiểm tra. Thông tin thu hoạch khớp với hồ sơ đã lưu.',
+  MATCH: 'Hồ sơ tại thời điểm thu hoạch khớp bằng chứng Blockchain.',
   MISMATCH: 'Thông tin thu hoạch có sai lệch so với hồ sơ đã lưu. Vui lòng hỏi nhà phân phối.',
   PENDING: 'Thông tin thu hoạch đang chờ được kiểm tra.',
   UNAVAILABLE: 'Tạm thời chưa thể kiểm tra thông tin thu hoạch. Vui lòng thử lại sau.',
@@ -407,9 +420,9 @@ onBeforeUnmount(() => {
             <TraceIcon name="copy" /><span>{{ copyLabel }}</span>
           </button>
         </div>
-        <div class="proof-summary" :data-status="trace.proof.status">
+        <div class="proof-summary" :data-status="hasIntegrityMismatch ? 'MISMATCH' : 'UNAVAILABLE'">
           <span class="stamp"><TraceIcon name="shield" /></span>
-          <strong>{{ proofSummaries[trace.proof.status] }}</strong>
+          <strong>{{ hasIntegrityMismatch ? 'Một phần hồ sơ có sai lệch' : 'Kết quả kiểm tra theo từng mục' }}</strong>
           <a
             href="#verification"
             aria-label="Chi tiết đối soát"
@@ -455,6 +468,8 @@ onBeforeUnmount(() => {
                 <TraceIcon class="chevron" name="chevron" />
               </summary>
               <div class="trace-body origin">
+                <BlockchainIntegrity v-if="trace.originIntegrity" :check="trace.originIntegrity" show-scope compact />
+                <BlockchainIntegrity v-if="trace.batchIntegrity" :check="trace.batchIntegrity" label="Phiên bản vụ nuôi lúc thu hoạch" compact />
                 <div class="place">
                   <TraceIcon name="pin" />
                   <div>
@@ -585,15 +600,16 @@ onBeforeUnmount(() => {
                         <va-alert v-if="log.verificationStatus === 'MISMATCH'" color="danger">
                           {{ logCheckLabels.MISMATCH }}
                         </va-alert>
-                        <p v-else class="muted">
-                          {{ logCheckLabels[log.verificationStatus ?? 'UNAVAILABLE'] }}
-                        </p>
+                        <BlockchainIntegrity v-else-if="log.integrity" :check="log.integrity" compact />
+                        <p v-else class="muted">{{ logCheckLabels[log.verificationStatus ?? 'UNAVAILABLE'] }}</p>
                         <dl class="facts">
                           <div v-for="detail in technicalDetails(log.details)" :key="detail.key">
                             <dt>{{ detail.label }}</dt>
                             <dd>{{ detail.value }}</dd>
-                          </div>
+                        </div>
                         </dl>
+                        <BlockchainIntegrity v-if="log.currentIntegrity && log.currentIntegrity.verificationStatus !== log.verificationStatus"
+                          :check="log.currentIntegrity" show-scope compact />
                         <TraceImage
                           v-if="log.imageUrl"
                           :src="log.imageUrl"
@@ -671,6 +687,11 @@ onBeforeUnmount(() => {
                         : 'Đơn vị nhận dự kiến'
                     }}: {{ trip.recipientName }}
                   </p>
+                  <BlockchainIntegrity v-if="trip.currentIntegrity" :check="trip.currentIntegrity" show-scope compact />
+                  <BlockchainIntegrity v-if="trip.chainIntegrity" :check="trip.chainIntegrity" show-scope compact />
+                  <BlockchainIntegrity v-if="trip.receiptIntegrity" :check="trip.receiptIntegrity" show-scope compact />
+                  <BlockchainIntegrity v-if="trip.receiptConfirmationIntegrity?.scope.kind === 'RECEIPT_CONFIRMATION'"
+                    :check="trip.receiptConfirmationIntegrity" show-scope compact />
                   <ol v-if="trip.events?.length" class="timeline">
                     <li
                       v-for="(event, eventIndex) in trip.events"
@@ -691,13 +712,14 @@ onBeforeUnmount(() => {
                         v-if="event.imageUrl"
                         :src="event.imageUrl"
                         :alt="`Ảnh bằng chứng giao hàng của chuyến ${trip.code}`"
-                        caption="Ảnh bằng chứng giao hàng"
+                        caption="Ảnh giao hàng · bằng chứng chỉ chứa đường dẫn"
                       />
                       <p v-if="event.temperature != null">Nhiệt độ: {{ event.temperature }} °C</p>
                       <p class="muted">
                         Ghi nhận hồ sơ:
                         {{ recordedLabels[event.blockchainStatus || 'UNKNOWN'] || 'Chưa xác định' }}
                       </p>
+                      <BlockchainIntegrity v-if="event.integrity" :check="event.integrity" compact />
                     </li>
                   </ol>
                   <p v-else class="muted">Chưa có mốc hành trình công khai.</p>
@@ -745,8 +767,9 @@ onBeforeUnmount(() => {
               <summary>
                 <span class="item-icon"><TraceIcon name="shield" /></span>
                 <span class="item-title"
-                  ><b>Đối soát hồ sơ</b
-                  ><small>{{ proofSummaries[trace.proof.status] }}</small></span
+                  ><b>Đối soát thu hoạch</b
+                  ><small>{{ trace.harvestCurrentIntegrity?.verificationStatus === 'MISMATCH'
+                    ? 'Dữ liệu hiện tại có sai lệch' : proofSummaries[trace.proof.status] }}</small></span
                 >
                 <TraceIcon class="chevron" name="chevron" />
               </summary>
@@ -754,20 +777,20 @@ onBeforeUnmount(() => {
                 <va-alert
                   :color="
                     trace.proof.status === 'MATCH'
-                      ? 'success'
+                      ? 'info'
                       : trace.proof.status === 'MISMATCH'
                         ? 'danger'
                         : 'warning'
                   "
                   >{{ proofLabels[trace.proof.status] }}</va-alert
                 >
-                <p v-if="trace.proof.checkedAt">
+                <BlockchainIntegrity v-if="trace.harvestIntegrity" :check="trace.harvestIntegrity" show-scope show-recording />
+                <BlockchainIntegrity v-if="trace.harvestCurrentIntegrity" :check="trace.harvestCurrentIntegrity" show-scope />
+                <p v-else-if="trace.proof.checkedAt">
                   Thời điểm kiểm tra: {{ time(trace.proof.checkedAt) }}
                 </p>
                 <p class="muted">
-                  Kết quả kiểm tra nhật ký hiển thị tại từng mục. Các mốc vận chuyển hiển thị trạng
-                  thái ghi nhận. Đối soát dữ liệu không chứng minh chất lượng hay độ an toàn của sản
-                  phẩm.
+                  Mỗi kết quả áp dụng cho mục được ghi rõ. Đối soát dữ liệu không chứng minh chất lượng hay độ an toàn sản phẩm.
                 </p>
               </div>
             </details>

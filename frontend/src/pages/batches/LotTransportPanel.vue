@@ -8,6 +8,9 @@ import { draftDismiss } from '../../components/overlay-dismiss'
 import DecimalField from '../../components/DecimalField.vue'
 import ReceiptSummary from '../transports/ReceiptSummary.vue'
 import CopyCode from '../distributor/CopyCode.vue'
+import BlockchainIntegrity from '../../components/BlockchainIntegrity.vue'
+import TransportIntegrityCheck from '../../components/TransportIntegrityCheck.vue'
+import type { TransportIntegrity } from '../../types/integrity'
 import { quantity } from '../lots/lot-utils'
 import { api } from '../../api/client'
 import { useAuthStore } from '../../stores/auth.store'
@@ -16,6 +19,10 @@ const props = defineProps<{ farmId: string; pondId: string; batchId: string; lot
 const emit = defineEmits<{ back: []; busy: [value: boolean] }>()
 const auth = useAuthStore()
 const farmer = computed(() => auth.user?.role === 'FARMER')
+const tripIntegrity = reactive<Record<string, TransportIntegrity | undefined>>({})
+function verificationPath(id: string) {
+  return `/farms/${props.farmId}/ponds/${props.pondId}/batches/${props.batchId}/lots/${props.lot.id}/transports/${id}/verification`
+}
 const canCreateTransport = computed(() => props.canCreateTransport)
 const base = `/farms/${props.farmId}/ponds/${props.pondId}/batches/${props.batchId}/harvests`
 const canAssignRecipient = (trip: LotTransport) => {
@@ -280,6 +287,7 @@ defineExpose({ requestBack })
             <span>{{ farmer ? 'Hành trình và xác thực' : 'Lịch sử xác thực' }} · {{ trip.events.length }} mốc</span>
             <VaIcon v-if="farmer" class="trip-timeline-chevron" name="expand_more" aria-hidden="true" />
           </summary>
+          <TransportIntegrityCheck :path="verificationPath(trip.id)" :subject="trip" @checked="tripIntegrity[trip.id] = $event" />
           <ol>
             <li v-for="event in trip.events" :key="event.id">
               <span v-if="farmer" class="timeline-marker">
@@ -288,9 +296,7 @@ defineExpose({ requestBack })
               <div :class="farmer ? 'timeline-content' : 'legacy-timeline-content'">
               <div :class="farmer ? 'timeline-heading' : 'legacy-timeline-content'">
                 <strong>{{ transportEventLabels[event.event_type] || event.event_type }}</strong>
-                <span v-if="farmer" class="trip-status trip-proof">
-                  <VaIcon name="help_outline" aria-hidden="true" /> Chưa xác thực
-                </span>
+                <BlockchainIntegrity :check="tripIntegrity[trip.id]?.events.find(check => check.eventId === event.event_id)?.integrity" />
               </div>
               <div v-if="farmer" class="timeline-meta">
                 <time :datetime="event.occurred_at">{{ eventTime(event.occurred_at) }}</time>
@@ -312,7 +318,10 @@ defineExpose({ requestBack })
             </li>
           </ol>
         </details>
-        <p v-else class="legacy-event-note">Chuyến này chưa có timeline sự kiện. Các chuyến được tạo sau khi bật lịch sử blockchain sẽ hiển thị từng mốc tại đây.</p>
+        <div v-else>
+          <p class="legacy-event-note">Chuyến này chưa có mốc hành trình.</p>
+          <TransportIntegrityCheck :path="verificationPath(trip.id)" :subject="trip" />
+        </div>
       </va-card-content></va-card>
       <p v-if="transportDataLoaded && !visibleTransports.length" :class="{ 'transport-empty': farmer }">{{ transports.length ? 'Không có chuyến phù hợp.' : 'Chưa có chuyến vận chuyển cho lô này.' }}</p>
       </section>

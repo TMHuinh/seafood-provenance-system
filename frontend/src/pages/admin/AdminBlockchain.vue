@@ -2,6 +2,8 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { api } from '../../api/client'
 import CopyCode from '../distributor/CopyCode.vue'
+import BlockchainIntegrity from '../../components/BlockchainIntegrity.vue'
+import type { IntegrityDiagnostic } from '../../types/integrity'
 import AdminPage from './AdminPage.vue'
 import AdminResults from './AdminResults.vue'
 import AdminBadge from './AdminBadge.vue'
@@ -12,7 +14,6 @@ interface Evidence {
   transaction_hash: string | null; data_hash: string | null; contract_address: string | null; chain_id: string | null
   block_number: number | null; attempt_count: number | null; recorded_at: string | null
 }
-interface Verification { status: string; checkedAt: string; onChainHash: string | null }
 const { value, update, url } = useAdminQuery()
 const { data, busy, error, load } = useAdminData<Page<Evidence>>(() => url('/blockchain', ['search', 'status', 'page']))
 const summary = useAdminData<{ metrics: { blockchain: Record<string, number> } }>('/overview')
@@ -30,13 +31,23 @@ const cards = computed(() => {
 const search = ref('')
 const status = ref('')
 watch(() => [value('search'), value('status')], ([s, t]) => { search.value = s ?? ''; status.value = t ?? '' }, { immediate: true })
-const checks = reactive(new Map<string, { result?: Verification; busy?: boolean; error?: string }>())
+const checks = reactive(new Map<string, { result?: IntegrityDiagnostic; busy?: boolean; error?: string }>())
 async function verify(event: Evidence) {
   checks.set(event.event_id, { busy: true })
+  const request = checks.get(event.event_id)
   try {
-    const result = await api.get<{ verification: Verification }>(`/admin/blockchain/${encodeURIComponent(event.event_id)}/verification`)
-    checks.set(event.event_id, { result: result.verification })
-  } catch (cause) { checks.set(event.event_id, { error: errorText(cause) }) }
+    const result = await api.get<{ verification: IntegrityDiagnostic }>(`/admin/blockchain/${encodeURIComponent(event.event_id)}/verification`)
+    if (checks.get(event.event_id) === request) checks.set(event.event_id, { result: result.verification })
+  } catch (cause) {
+    if (checks.get(event.event_id) === request) checks.set(event.event_id, { error: errorText(cause) })
+  }
+}
+const hashLabels = { recomputed: 'Hash tính lại', source: 'Hash nghiệp vụ đã lưu', record: 'Hash bản ghi', onChain: 'Hash trên contract' }
+function diagnostics(id: string) {
+  const result = checks.get(id)?.result
+  return result ? [result, result.originalIntegrity, result.currentIntegrity].filter(
+    (check): check is IntegrityDiagnostic => Boolean(check && 'hashes' in check),
+  ) : []
 }
 function refresh() {
   checks.clear()
@@ -61,7 +72,7 @@ function refresh() {
     <AdminResults :busy="busy" :error="error" :count="data?.count" :page="Number(value('page') || 1)" @retry="load" @page="update({ page: String($event) })">
       <div v-if="data" class="admin-table-wrap" role="region" aria-label="Bảng bằng chứng Blockchain" tabindex="0">
         <table class="admin-table admin-card-table admin-evidence" role="table" aria-label="Danh sách bằng chứng Blockchain">
-        <thead><tr><th>Bằng chứng</th><th>Giao dịch và hash</th><th>Ghi nhận</th><th>Đối soát hash</th></tr></thead>
+        <thead><tr><th>Bằng chứng</th><th>Giao dịch và hash</th><th>Ghi nhận</th><th>Xác thực</th></tr></thead>
         <tbody><tr v-for="event in data.items" :key="event.event_id">
           <td class="admin-cell-main"><strong>{{ label(event.event_type) }}</strong><small class="admin-code">{{ event.event_id }}</small>
             <small><RouterLink :to="{ name: 'admin-farming', params: { level: 'batches', id: event.batch_id } }">{{ event.batch_code }}</RouterLink></small></td>
@@ -76,20 +87,33 @@ function refresh() {
           </details><span v-else>Chưa có mã giao dịch</span></td>
           <td data-label="Ghi nhận"><AdminBadge :status="event.status" />
             <small>{{ date(event.recorded_at || event.created_at, true) }}<template v-if="event.attempt_count != null"> · {{ event.attempt_count }} lần xử lý</template></small></td>
-          <td data-label="Đối soát hash">
+          <td data-label="Xác thực">
             <div aria-live="polite">
               <template v-if="checks.get(event.event_id)?.result">
-                <AdminBadge :status="checks.get(event.event_id)?.result?.status ?? ''" />
-                <small>{{ date(checks.get(event.event_id)?.result?.checkedAt, true) }}</small>
-                <template v-if="checks.get(event.event_id)?.result?.onChainHash">
-                  <small>Hash trên chain</small><CopyCode :code="checks.get(event.event_id)?.result?.onChainHash || ''" />
-                </template>
+                <div v-for="result in diagnostics(event.event_id)" :key="result.scope.kind" class="verification-result">
+                  <BlockchainIntegrity :check="result" :show-scope="true" />
+                  <BlockchainIntegrity v-if="result.scope.kind === 'RECORD_ONLY'"
+                    :comparison="result.recordComparison" label="Bản ghi và contract" />
+                  <details v-if="Object.values(result.hashes).some(Boolean)">
+                    <summary>Chi tiết hash</summary>
+                    <div v-for="(title, key) in hashLabels" :key="key">
+                      <small v-if="result.hashes[key]">{{ title }}</small>
+                      <CopyCode v-if="result.hashes[key]" :code="result.hashes[key]" />
+                    </div>
+                  </details>
+                </div>
+                <BlockchainIntegrity v-if="checks.get(event.event_id)?.result?.chainIntegrity"
+                  :check="checks.get(event.event_id)?.result?.chainIntegrity" show-scope />
+                <BlockchainIntegrity v-if="checks.get(event.event_id)?.result?.currentIntegrity && diagnostics(event.event_id).length === 1"
+                  :check="checks.get(event.event_id)?.result?.currentIntegrity" show-scope />
+                <BlockchainIntegrity v-if="checks.get(event.event_id)?.result?.receiptIntegrity"
+                  :check="checks.get(event.event_id)?.result?.receiptIntegrity" show-scope />
               </template>
               <p v-else-if="checks.get(event.event_id)?.error" class="admin-error">{{ checks.get(event.event_id)?.error }}</p>
-              <p v-else class="admin-muted">{{ event.data_hash && event.contract_address && event.chain_id ? 'Chưa đối soát' : 'Chưa đủ dữ liệu đối soát' }}</p>
+              <BlockchainIntegrity v-else />
             </div>
-            <button v-if="event.data_hash && event.contract_address && event.chain_id" class="verify-button" type="button" :disabled="checks.get(event.event_id)?.busy" @click="verify(event)">
-              {{ checks.get(event.event_id)?.busy ? 'Đang đối soát…' : 'Đối soát hash' }}
+            <button class="verify-button" type="button" :disabled="checks.get(event.event_id)?.busy" @click="verify(event)">
+              {{ checks.get(event.event_id)?.busy ? 'Đang kiểm tra…' : checks.get(event.event_id)?.result ? 'Kiểm tra lại' : 'Kiểm tra Blockchain' }}
             </button>
           </td>
         </tr></tbody>
@@ -102,7 +126,8 @@ function refresh() {
 .admin-hashes > details + details { margin-top: 6px; }
 .admin-hashes > details > summary { cursor: pointer; }
 .admin-hashes .admin-details { padding-block: 8px; gap: 8px; grid-template-columns: 1fr; }
-.admin-hashes :deep(.code div) { max-width: min(100%, 260px); overflow-wrap: anywhere; }
+.admin-evidence :deep(.code div) { max-width: min(100%, 260px); overflow-wrap: anywhere; }
+.verification-result + .verification-result { margin-top: 8px; }
 .verify-button { margin-top: 6px; }
 @media (max-width:600px) {
   .admin-evidence .admin-hashes { width: auto; grid-column: 1 / -1; }

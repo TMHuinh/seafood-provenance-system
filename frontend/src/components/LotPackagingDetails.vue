@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { LotPackaging } from '../types/trace'
+import BlockchainIntegrity from './BlockchainIntegrity.vue'
 
 defineProps<{ items: LotPackaging[]; publicView?: boolean }>()
 const chainLabels: Record<string, string> = { SUCCESS: 'Đã ghi', PENDING: 'Đang chờ ghi', FAILED: 'Đang chờ thử lại' }
@@ -26,7 +27,7 @@ const formatDate = (date: string) => /^\d{4}-\d{2}-\d{2}$/.test(date) ? date.spl
           <h3>Đóng gói</h3>
           <dl>
             <div><dt>Ngày đóng gói</dt><dd><time :datetime="item.packagedDate">{{ formatDate(item.packagedDate) }}</time></dd></div>
-            <div><dt>Khối lượng đóng gói</dt><dd>{{ quantityFormat.format(Number(item.quantity)) }} kg</dd></div>
+            <div><dt>Khối lượng đóng gói</dt><dd>{{ item.quantity == null ? '—' : quantityFormat.format(Number(item.quantity)) + ' kg' }}</dd></div>
             <div><dt>Quy cách</dt><dd>{{ item.specification }}</dd></div>
           </dl>
         </section>
@@ -39,7 +40,11 @@ const formatDate = (date: string) => /^\d{4}-\d{2}-\d{2}$/.test(date) ? date.spl
           </dl>
         </section>
       </div>
-      <dl v-if="publicView || item.blockchainStatus || item.transactionHash" class="proof">
+      <div v-if="item.integrity" class="proof">
+        <BlockchainIntegrity :check="item.integrity" show-scope show-recording :compact="publicView" />
+        <BlockchainIntegrity v-if="item.receiptIntegrity" :check="item.receiptIntegrity" show-scope :compact="publicView" />
+      </div>
+      <dl v-else-if="publicView || item.blockchainStatus || item.transactionHash" class="proof">
         <div v-if="publicView" class="chain-row">
           <dt>Kết quả kiểm tra hồ sơ</dt>
           <dd><span class="chain-status" :data-status="item.verificationStatus ?? 'UNAVAILABLE'">
@@ -58,6 +63,7 @@ const formatDate = (date: string) => /^\d{4}-\d{2}-\d{2}$/.test(date) ? date.spl
         </div>
         </template>
       </dl>
+      <p v-if="item.integrity && !publicView && item.transactionHash">Mã giao dịch <code>{{ item.transactionHash }}</code></p>
     </article>
   </div>
 </template>

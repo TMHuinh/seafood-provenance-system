@@ -1,5 +1,16 @@
 const format = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 6 })
 
+function integrityKey(row) {
+  return ['integrity', 'currentIntegrity', 'receiptIntegrity', 'receiptConfirmationIntegrity', 'chainIntegrity']
+    .flatMap(key => row[key] ? [[key, row[key].verificationStatus, row[key].scope, row[key].reason]] : [])
+    .concat([row.verificationStatus ?? null, row.changeVerificationStatus ?? null])
+}
+
+const state = (...checks) => ['MISMATCH', 'UNAVAILABLE', 'PENDING'].find(status => checks.includes(status))
+  ?? (checks.includes('MATCH') ? 'MATCH' : 'UNAVAILABLE')
+const logState = row => state(row.verificationStatus, row.currentIntegrity?.verificationStatus)
+const packageState = row => state(row.verificationStatus, row.receiptIntegrity?.verificationStatus)
+
 function numeric(value) {
   if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null
   const number = Number(value)
@@ -23,15 +34,19 @@ function range(records, field, unit) {
 }
 
 function addQuestionTotals(trace, add) {
-  function summary(section, label, records, fields, eligible = records) {
+  function summary(section, label, records, fields, classification, { omitted = 0 } = {}) {
     if (!records.length) return
-    const excluded = records.length - eligible.length
-    const mismatches = excluded ? records.filter(row => row.verificationStatus === 'MISMATCH') : []
-    if (excluded) fields['Phạm vi đối soát'] = [
-      `Đã loại ${excluded} mục có dữ liệu không khớp Blockchain khỏi số liệu tổng hợp`,
-      mismatches,
-    ]
-    add(section, label, fields, mismatches)
+    const excluded = records.filter(row => classification(row) === 'MISMATCH').length
+    const unchecked = records.filter(row => !['MATCH', 'MISMATCH'].includes(classification(row))).length
+    const notes = [
+      excluded && `Đã loại ${excluded} mục có dữ liệu không khớp Blockchain khỏi số liệu tổng hợp`,
+      unchecked && `${unchecked} mục mới là dữ liệu ghi nhận, chưa xác thực`,
+      omitted && `Có ${omitted} chuyến thiếu bằng chứng thực nhận đủ điều kiện`,
+    ].filter(Boolean)
+    if (excluded || omitted) notes.push('Tổng chỉ dựa trên các nguồn đủ điều kiện và có thể chưa đầy đủ')
+    if (notes.length) fields['Phạm vi đối soát'] = [notes.join('. '), records]
+    const statuses = [...new Set(records.map(classification))]
+    add(section, label, fields, { scope: 'SUMMARY_INPUTS', statuses, excluded, unchecked, omitted })
   }
 
   const journalGroups = [
@@ -52,23 +67,26 @@ function addQuestionTotals(trace, add) {
   ]
   for (const [includes, label, fields] of journalGroups) {
     const records = trace.logs.filter(includes)
-    const eligible = records.filter(row => row.verificationStatus !== 'MISMATCH')
-    summary('journal', label, records, fields(eligible), eligible)
+    const eligible = records.filter(row => logState(row) !== 'MISMATCH')
+    summary('journal', label, records, fields(eligible), logState)
   }
 
-  const sent = trace.transports.filter(row => ['IN_TRANSIT', 'DELIVERED', 'REJECTED'].includes(row.status))
-  const received = sent.filter(row => row.receiptConfirmed)
+  const tripState = row => state(row.currentIntegrity?.verificationStatus, row.receiptIntegrity?.verificationStatus)
+  const sent = trace.transports.filter(row => ['IN_TRANSIT', 'DELIVERED', 'REJECTED'].includes(row.status) &&
+    tripState(row) !== 'MISMATCH')
+  const received = sent.filter(row => row.receiptConfirmed && row.receiptConfirmationIntegrity?.verificationStatus === 'MATCH')
+  const weighed = received.filter(row => row.receiptIntegrity?.verificationStatus === 'MATCH')
   summary('journey', 'Tổng hợp vận chuyển', trace.transports, {
     'Số chuyến đã xuất hàng': [sent.length, sent],
     'Tổng khối lượng gửi ghi nhận': [sum(sent, row => row.quantity, 'kg'), sent, row => numeric(row.quantity)],
     'Số chuyến xác nhận nhận hàng': [received.length, received],
-    'Tổng khối lượng nhận ghi nhận': [sum(received, row => row.receivedQuantity, 'kg'), received, row => numeric(row.receivedQuantity)],
-  })
-  const packaging = trace.packaging.filter(row => row.verificationStatus !== 'MISMATCH')
+    'Tổng khối lượng nhận ghi nhận': [sum(weighed, row => row.receivedQuantity, 'kg'), weighed, row => numeric(row.receivedQuantity)],
+  }, tripState, { omitted: sent.filter(row => row.status === 'DELIVERED' && !weighed.includes(row)).length })
+  const packaging = trace.packaging.filter(row => packageState(row) !== 'MISMATCH')
   summary('packaging-title', 'Tổng hợp đóng gói', trace.packaging, {
     'Số hồ sơ đóng gói': [packaging.length, packaging],
     'Tổng khối lượng đóng gói ghi nhận': [sum(packaging, row => row.quantity, 'kg'), packaging, row => numeric(row.quantity)],
-  }, packaging)
+  }, packageState)
 }
 
-module.exports = { addQuestionTotals }
+module.exports = { addQuestionTotals, integrityKey, state, logState, packageState }

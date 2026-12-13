@@ -7,6 +7,7 @@ import { draftDismiss } from '../../components/overlay-dismiss'
 import { useFeedbackDialog } from '../../components/feedback'
 import DecimalField from '../../components/DecimalField.vue'
 import EmptyState from '../../components/EmptyState.vue'
+import BlockchainIntegrity from '../../components/BlockchainIntegrity.vue'
 import FarmerHero from '../../components/farming/FarmerHero.vue'
 import FarmerMetrics from '../../components/farming/FarmerMetrics.vue'
 import { computed, onMounted, onUnmounted, reactive, ref, nextTick } from 'vue'
@@ -19,8 +20,7 @@ import LotTransportPanel from './LotTransportPanel.vue'
 import LotQrPanel from '../../components/LotQrPanel.vue'
 import { SPECIES_LABELS, STATUS_LABELS, type BatchItem, type HarvestDraft, type HarvestLot, type HarvestCreateResponse } from '../../types'
 import { lotStatusLabels, quantity } from '../lots/lot-utils'
-import type { LotReportResponse } from '../../types/lots'
-import type { VerificationStatus } from '../../types/trace'
+import type { HarvestIntegrity } from '../../types/integrity'
 
 const props = defineProps<{ batch: BatchItem; farmId: string; pondId: string; permissions: string[]; initialSection?: 'harvest' | 'lots' }>()
 const emit = defineEmits<{ close: []; updated: [batch: BatchItem] }>()
@@ -105,31 +105,19 @@ const blockchainStates = {
   FAILED: { label: 'Ghi Blockchain thất bại', icon: 'error_outline', tone: 'danger' },
   UNKNOWN: { label: 'Chưa có kết quả ghi', icon: 'help_outline', tone: 'neutral' },
 }
-const verificationStates = {
-  MATCH: { label: 'Khớp dữ liệu', icon: 'check_circle', tone: 'success', description: 'Hồ sơ thu hoạch khớp với bằng chứng trên Blockchain.' },
-  MISMATCH: { label: 'Sai lệch dữ liệu', icon: 'error_outline', tone: 'danger', description: 'Hồ sơ thu hoạch khác với bằng chứng trên Blockchain.' },
-  PENDING: { label: 'Chưa ghi Blockchain', icon: 'schedule', tone: 'warning', description: 'Chưa có bản ghi thu hoạch đã xác nhận trên Blockchain để đối chiếu.' },
-  UNAVAILABLE: { label: 'Không thể xác thực', icon: 'warning_amber', tone: 'warning', description: 'Chưa lấy được kết quả đối chiếu. Bạn có thể kiểm tra lại.' },
-  UNCHECKED: { label: 'Chưa xác thực', icon: 'help_outline', tone: 'neutral', description: 'Kiểm tra để đối chiếu hồ sơ thu hoạch với Blockchain.' },
-}
-const verificationByLot = reactive<Record<string, {
-  status: VerificationStatus; checkedAt: string | null
-}>>({})
+const verificationByLot = reactive<Record<string, HarvestIntegrity>>({})
 const verifyingLots = reactive(new Set<string>())
-
-function verificationState(lotId: string) {
-  return verificationStates[verificationByLot[lotId]?.status ?? 'UNCHECKED']
-}
 
 async function verifyLot(lotId: string) {
   if (!farmer.value || verifyingLots.has(lotId)) return
   verifyingLots.add(lotId)
-  delete verificationByLot[lotId]
   try {
-    const { trace: { proof } } = await api.get<LotReportResponse>(`/lots/${encodeURIComponent(lotId)}/report`)
-    if (active) verificationByLot[lotId] = { status: proof.status, checkedAt: proof.checkedAt }
+    const { integrity } = await api.get<{ integrity: HarvestIntegrity }>(
+      `/farms/${props.farmId}/ponds/${props.pondId}/batches/${props.batch.id}/lots/${encodeURIComponent(lotId)}/verification`,
+    )
+    if (active) verificationByLot[lotId] = integrity
   } catch {
-    if (active) verificationByLot[lotId] = { status: 'UNAVAILABLE', checkedAt: null }
+    if (active) notify('error', 'Không thể xác thực hồ sơ thu hoạch. Vui lòng thử lại.')
   } finally {
     verifyingLots.delete(lotId)
   }
@@ -455,12 +443,8 @@ onMounted(load)
                 <div role="status">
                   <span v-if="verifyingLots.has(lot.id)">Đang đối chiếu dữ liệu…</span>
                   <template v-else>
-                    <span class="farmer-status" :data-tone="verificationState(lot.id).tone">
-                      <VaIcon :name="verificationState(lot.id).icon" aria-hidden="true" />
-                      {{ verificationState(lot.id).label }}
-                    </span>
-                    <p>{{ verificationState(lot.id).description }}</p>
-                    <small v-if="verificationByLot[lot.id]?.checkedAt">Kiểm tra lúc {{ harvestDay(verificationByLot[lot.id]?.checkedAt, true) }}</small>
+                    <BlockchainIntegrity :check="verificationByLot[lot.id]?.snapshot" show-scope show-recording />
+                    <BlockchainIntegrity v-if="verificationByLot[lot.id]?.current" :check="verificationByLot[lot.id]?.current" show-scope />
                   </template>
                 </div>
                 <VaButton preset="secondary" icon="sync" :loading="verifyingLots.has(lot.id)" :disabled="verifyingLots.has(lot.id)" @click="verifyLot(lot.id)">

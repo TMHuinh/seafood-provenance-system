@@ -5,6 +5,9 @@ const { requirePondAction } = require('../ponds/pond-access')
 const pondsRepository = require('../ponds/ponds.repository')
 const { normalizeBatchInput, normalizeCancellation } = require('./batches.validation')
 const { generateBusinessCode } = require('../../shared/utils/business-code')
+const { batchVersionSource } = require('../blockchain/integrity-payloads')
+const { presentIntegrity, verifySources } = require('../blockchain/integrity.service')
+const { harvestVersionSources } = require('../blockchain/supply-integrity.service')
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 function httpError(message, status) { const error = new Error(message); error.status = status; return error }
@@ -167,7 +170,7 @@ async function updateForPond(profile, farmId, pondId, id, input) {
   }
 }
 
-async function historyForPond(profile, farmId, pondId, id) {
+async function historyForPond(profile, farmId, pondId, id, { verify = false } = {}) {
   await requireOwnedPond(profile, farmId, pondId, 'READ')
   validId(id, 'Mã vụ nuôi')
   const batch = await batchesRepository.findById(id)
@@ -175,8 +178,12 @@ async function historyForPond(profile, farmId, pondId, id) {
   const [items, records] = await Promise.all([
     batchesRepository.findVersions(id), blockchainService.getRecordsByBatch(id),
   ])
-  return { items: items.map((version) => ({
+  const harvestSources = verify ? await harvestVersionSources(id, items) : new Map()
+  const checks = verify ? await verifySources(items.map(version => harvestSources.get(version.blockchain_event_id)
+    ?? batchVersionSource(version, { batchId: id, farmId, pondId }))) : null
+  return { items: items.map((version, index) => ({
     ...version, blockchain: records.find((record) => record.event_id === version.blockchain_event_id) ?? null,
+    ...(checks ? { integrity: presentIntegrity(checks[index].result) } : {}),
   })) }
 }
 

@@ -1,7 +1,7 @@
 // Dependency injection keeps public projection/authorization testable without live services.
-const { payloadHashes } = require('../farming-logs/farming-log-proof')
+const { createTraceIntegrity, projected } = require('./trace-integrity')
 const { timeline, publicHistory } = require('./trace-log-history')
-const { addQuestionTotals } = require('./trace-question-totals')
+const { addQuestionTotals, integrityKey } = require('./trace-question-totals')
 const { createHash } = require('node:crypto')
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 function fail(message, status) { throw Object.assign(new Error(message), { status }) }
@@ -24,7 +24,8 @@ const DETAIL_KEYS = {
 }
 const { publicStatus } = require('./qr-publication')
 
-function createTraceService(repo, chain, { timeoutMs = 2500, now = Date.now } = {}) {
+function createTraceService(repo, { read } = {}, { timeoutMs = 2500, now = Date.now } = {}) {
+  const verifyTrace = createTraceIntegrity(repo, read, timeoutMs)
   async function visible(profile, scope) {
     if (!['farmId', 'pondId', 'id', 'lotId'].every(key => UUID.test(String(scope[key])))) fail('Không tìm thấy lô hàng', 404)
     const lot = await repo.visibleLot(profile, scope)
@@ -65,44 +66,6 @@ function createTraceService(repo, chain, { timeoutMs = 2500, now = Date.now } = 
     }
     return repo.receivingQr(...args)
   }
-  async function proof(eventId, snapshot, record, { matches = hash => hash === chain.hash(snapshot), waitMs = timeoutMs } = {}) {
-    const base = { recordedStatus: record?.status ?? null, transactionHash: record?.transaction_hash ?? null, checkedAt: null }
-    if (!record || record.status !== 'SUCCESS') return { ...base, status: 'PENDING' }
-    if (!record.contract_address) return { ...base, status: 'UNAVAILABLE' }
-    let timer
-    try {
-      const hash = await Promise.race([
-        chain.read(eventId, record.contract_address, record.chain_id),
-        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Chain timeout')), waitMs) }),
-      ])
-      return { ...base, checkedAt: new Date().toISOString(),
-        status: !hash ? 'UNAVAILABLE' : matches(hash) && hash === record.data_hash ? 'MATCH' : 'MISMATCH' }
-    } catch { return { ...base, status: 'UNAVAILABLE' } }
-    finally { clearTimeout(timer) }
-  }
-  async function verifyLogs(logs) {
-    const pending = []
-    const statuses = logs.map(({ batch_id, version, record }, index) => {
-      if (record?.status !== 'SUCCESS') return 'PENDING'
-      const matches = payloadHashes({ ...version, batch_id }, chain.hash, chain.hashLegacy, { strictDetails: true })
-      if (record.data_hash && !matches.has(record.data_hash)) return 'MISMATCH'
-      if (record.contract_address) pending.push({ index, version, record, matches })
-      return 'UNAVAILABLE'
-    })
-    const deadline = Date.now() + timeoutMs
-    let next = 0
-    await Promise.all(Array.from({ length: Math.min(6, pending.length) }, async () => {
-      while (next < pending.length) {
-        const waitMs = deadline - Date.now()
-        if (waitMs <= 0) break
-        const { index, version, record, matches } = pending[next++]
-        statuses[index] = (await proof(version.blockchain_event_id, null, record, {
-          matches: hash => matches.has(hash), waitMs,
-        })).status
-      }
-    }))
-    return statuses
-  }
   function validateTraceCode(code) {
     if (!UUID.test(String(code))) fail('Không tìm thấy mã truy xuất', 404)
   }
@@ -118,129 +81,175 @@ function createTraceService(repo, chain, { timeoutMs = 2500, now = Date.now } = 
     if (!qr) fail('Không tìm thấy mã truy xuất', 404)
     const initial = publicStatus(qr, now())
     if (initial !== 'ACTIVE') return { status: initial }
-    const lot = await measure('lot_db', () => repo.findLot(qr.lot_id))
-    if (!lot) fail('Không tìm thấy lô hàng', 404)
-    const publication = [code.toLowerCase(), qr.publication_version]
-    const trace = await dossier(lot, qr.issuance_transport_id ?? false, evidenceVersions, { measure, history, publication })
+    const { lot_id: lotId, issuance_transport_id: shipment, issuer_organization_id: issuer, publication_version: revision } = qr
+    if (issuer && !shipment) fail('Thiếu chuyến vận chuyển của mã truy xuất', 503)
+    const lot = await measure('lot_db', () => repo.findLot(lotId))
+    if (!lot || lot.id !== lotId) fail('Không tìm thấy lô hàng', 404)
+    const publication = [code.toLowerCase(), revision]
+    const trace = await dossier(lot, shipment ?? false, evidenceVersions, { measure, history, publication, issuer })
     const last = await measure('publication_db', () => repo.findQr(code))
     const status = last ? publicStatus(last, now()) : 'REVOKED'
     if (status !== 'ACTIVE') return { status }
-    if (qr.publication_version !== last.publication_version) {
+    if (revision !== last.publication_version || lotId !== last.lot_id ||
+        shipment !== last.issuance_transport_id || issuer !== last.issuer_organization_id) {
       fail('Trạng thái công khai đã thay đổi trong lúc tải hồ sơ', 503)
     }
     const result = { status, trace, ...(last.public_expires_at ? { expiresAt: last.public_expires_at } : {}) }
-    evidenceVersions?.set(result, last.publication_version)
+    evidenceVersions?.set(result, revision)
     return result
   }
-  async function dossier(lot, packagingTransportId, evidenceVersions, {
-    measure = direct, history = packagingTransportId !== undefined, publication,
+  async function dossier(lot, shipment, evidenceVersions, {
+    measure = direct, history = true, publication, issuer,
   } = {}) {
     const versions = evidenceVersions ?? (publication ? new WeakMap() : undefined)
-    // Keep source IDs and version IDs server-side, outside the public projection and the prompt.
     function identify(projection, version, kind) {
       versions?.set(projection, version)
       if (publication && version && kind) {
         const { history: _history, events: _events, ...data } = projection
         projection.sourceKey = createHash('sha256')
-          .update(JSON.stringify([publication, kind, version, data])).digest('hex')
+          .update(JSON.stringify([publication, kind, version, data], (key, value) => key === 'checkedAt' ? undefined : value))
+          .digest('hex')
       }
       return projection
     }
-    const isPublic = packagingTransportId !== undefined
-    const origin = lot.provenance
-    const harvestDate = origin.harvest.harvest_date
-    // Harvest input is a calendar day in Vietnam, not the actual time of harvest.
-    const harvestDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(harvestDate))
-    const logsBefore = new Date(new Date(`${harvestDay}T00:00:00+07:00`).getTime() + 86400000).toISOString()
-    const [logs, transports, packaging] = await Promise.all([
-      measure('journal_db', () => repo.logs(lot.batch_id, logsBefore, { history })),
-      measure('transport_db', () => repo.transports(lot.id, packagingTransportId)),
-      packagingTransportId === false ? [] : measure('packaging_db', () => repo.packaging(lot.id, packagingTransportId)),
+    const isPublic = shipment !== undefined
+    const snapshot = lot.provenance ?? {}
+    const origin = isPublic && [[snapshot.lotId, lot.id], [snapshot.batch?.id, lot.batch_id],
+      [snapshot.harvest?.batch_id, lot.batch_id], [snapshot.harvest?.id, lot.harvest_id]]
+      .some(([actual, expected]) => actual != null && expected != null && actual !== expected) ? {} : snapshot
+    const harvestDate = origin.harvest?.harvest_date
+    const harvestRead = measure('harvest_db', () => repo.harvest?.(lot.harvest_id, lot.batch_id))
+    const [journal, transports, packaging, harvest, batchVersions] = await Promise.all([
+      Promise.resolve(harvestRead).then(row => {
+        const savedDate = Date.parse(harvestDate)
+        if (!Number.isFinite(savedDate)) return { logs: [], before: null }
+        const rowDate = Date.parse(row?.harvest_date)
+        const latest = isPublic && Number.isFinite(rowDate) ? Math.min(savedDate, rowDate) : savedDate
+        const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' })
+          .format(new Date(latest))
+        const before = new Date(Date.parse(day + 'T00:00:00+07:00') + 86400000).toISOString()
+        return measure('journal_db', async () => ({ logs: await repo.logs(lot.batch_id, before, { history }), before }))
+      }),
+      measure('transport_db', () => repo.transports(lot.id, shipment, issuer)),
+      shipment === false ? [] : measure('packaging_db', () => repo.packaging(lot.id, shipment)),
+      harvestRead,
+      measure('batch_versions_db', () => repo.batchVersions?.(lot.batch_id, isPublic ? origin.batch?.current_version ?? null : undefined) ?? []),
     ])
+    const { logs, before: logsBefore } = journal
     const confirmedLogs = logs.filter(log => log.batch_id === lot.batch_id && log.lifecycle_status === 'CONFIRMED' &&
-      log.version?.id === log.current_version_id && log.version.status === 'ACTIVE' &&
-      (!log.id || log.version.farming_log_id === log.id) &&
+      log.version?.id === log.current_version_id && log.version.status === 'ACTIVE' && log.version.farming_log_id === log.id &&
       new Date(log.version.log_date) < new Date(logsBefore))
     const histories = history ? confirmedLogs.map(log => timeline(log, Date.parse(logsBefore))) : []
-    const proofs = [...confirmedLogs, ...histories.flatMap(rows => rows.slice(1))]
-    const verification = isPublic ? measure('journal_blockchain', () => verifyLogs(proofs)) : []
-    const publicLogs = Promise.resolve(verification).then(statuses => {
-      const statusesByVersion = new Map(statuses.map((status, index) => [proofs[index].version.id, status]))
-      return confirmedLogs.map((log, index) => {
-        const version = log.version
-        const verificationStatus = statuses[index]
-        const details = {}
-        for (const key of DETAIL_KEYS[version.log_type] ?? []) {
-          const value = scalar(version.details?.[key])
-          if (value !== null) details[key] = value
-        }
-        const history = histories[index]?.length
-          ? publicHistory(histories[index], statusesByVersion, identify) : undefined
-        return identify({ type: text(version.log_type), date: text(version.log_date),
-          imageUrl: imageUrl(version.image_url), details,
-          blockchainStatus: log.record?.status ?? null, ...(isPublic ? { verificationStatus } : {}),
-          ...(history ? { history } : {}) }, version.id, 'log')
-      })
+    const trips = transports.filter(trip => trip.harvest_lot_id === lot.id && trip.batch_id === lot.batch_id &&
+      (!shipment || (trip.id === shipment && (!issuer || trip.recipient_organization_id === issuer))))
+      .map(trip => ({ ...trip, events: (trip.events ?? []).filter(event =>
+        event.transport_id === trip.id && event.batch_id === lot.batch_id) }))
+    const tripIds = new Set(trips.map(trip => trip.id))
+    const packages = packaging.filter(row => tripIds.has(row.transport_id) && row.lot_id === lot.id)
+    const [registry, historicalLots] = await Promise.all([
+      measure('transport_registry_db', () => repo.transportRegistry?.([...tripIds]) ?? new Map()),
+      isPublic ? [] : measure('harvest_versions_db', () => repo.harvestsForVersions?.(lot.batch_id,
+        batchVersions.map(row => row.blockchain_event_id).filter(id => id?.startsWith('HARVEST_RECORDED:') && id !== lot.blockchain_event_id)) ?? []),
+    ])
+    const checks = await measure('integrity', () => verifyTrace({ lot, harvest, logs: confirmedLogs,
+      histories, trips, packaging: packages, versions: batchVersions, historicalLots, registry }))
+
+    const projectedLogs = confirmedLogs.map((log, index) => {
+      const version = log.version
+      const integrity = checks.logVersions.get(version.id)
+      const details = {}
+      for (const key of DETAIL_KEYS[version.log_type] ?? []) {
+        const value = scalar(version.details?.[key])
+        if (value !== null) details[key] = value
+      }
+      const versionHistory = histories[index]?.length
+        ? publicHistory(histories[index], checks.logVersions, checks.proofs, identify) : undefined
+      return identify({ type: text(version.log_type), date: text(version.log_date), imageUrl: imageUrl(version.image_url), details,
+        blockchainStatus: integrity.recordingStatus, verificationStatus: integrity.verificationStatus, integrity,
+        currentIntegrity: checks.currentLogs.get(log.id), ...(versionHistory ? { history: versionHistory } : {}),
+      }, version.id, 'log')
     })
     function receiverConfirmation(trip, event) {
-      const confirmation = event.payload?.receiverConfirmation
-      return trip.recipient_organization_id && event.event_type === 'DELIVERED' &&
+      const confirmation = scopedPayload(event)?.receiverConfirmation
+      return trip.recipient_organization_id && ['DELIVERED', 'REJECTED'].includes(event.event_type) &&
         confirmation?.organizationId === trip.recipient_organization_id ? confirmation : null
     }
-    const publicTransports = transports.filter(trip => trip.harvest_lot_id === lot.id &&
-      (!packagingTransportId || trip.id === packagingTransportId)).map(trip => identify({
-      code: text(trip.transport_code), date: text(trip.transport_date), status: text(trip.status), quantity: scalar(trip.quantity),
-      receivedQuantity: scalar(trip.received_quantity),
-      receiptOutcome: ['FULL', 'PARTIAL', 'REJECTED'].includes(trip.receipt_outcome) ? trip.receipt_outcome : null,
-      recipientName: text(trip.recipient?.name),
-      ...(isPublic && { receiptConfirmed: trip.status === 'DELIVERED' &&
-        (['FULL', 'PARTIAL'].includes(trip.receipt_outcome) ||
-          (trip.receipt_outcome == null && (trip.events ?? []).some(event => receiverConfirmation(trip, event)))) }),
-      events: (trip.events ?? []).map(event => {
-        const confirmedAt = isPublic && trip.status === 'DELIVERED' && receiverConfirmation(trip, event)?.confirmedAt
+    function scopedPayload(event) {
+      const payload = event.payload
+      return isPublic && [[payload?.harvestLotId, lot.id], [payload?.transportId, event.transport_id], [payload?.batchId, lot.batch_id]]
+        .some(([actual, expected]) => actual != null && actual !== expected) ? null : payload
+    }
+    const publicTransports = trips.map(trip => {
+      const check = checks.trips.get(trip.id)
+      const events = (trip.events ?? []).map((event, index) => {
+        const payload = scopedPayload(event)
+        const confirmedAt = receiverConfirmation(trip, event)?.confirmedAt
         const hasTimestamp = typeof confirmedAt === 'string' &&
           /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(confirmedAt) &&
           Number.isFinite(Date.parse(confirmedAt))
+        const integrity = projected(check.events[index]?.integrity)
         return identify({ type: text(event.event_type), date: text(event.occurred_at),
-          imageUrl: imageUrl(event.payload?.deliveryReport?.proofImageUrl),
-          temperature: scalar(event.payload?.temperature), trackingStatus: text(event.payload?.trackingStatus),
-          blockchainStatus: text(event.blockchain_status),
+          imageUrl: imageUrl(payload?.deliveryReport?.proofImageUrl),
+          temperature: scalar(payload?.temperature), trackingStatus: text(payload?.trackingStatus),
+          blockchainStatus: integrity?.recordingStatus ?? text(event.blockchain_status), integrity,
           ...(hasTimestamp && { receiptConfirmedAt: confirmedAt }),
         }, event.event_id, 'event')
-      }),
-    }, trip.id, 'trip'))
-    const [harvestProof, packagingDetails, projectedLogs] = await Promise.all([
-      measure('harvest_proof_db', () => repo.proof(lot.blockchain_event_id))
-        .then(record => measure('harvest_blockchain', () => proof(lot.blockchain_event_id, origin, record))),
-      Promise.all(packaging.map(async ({ snapshot: item, eventId, record }) => identify({
+      })
+      const receiptIndex = trip.events.findLastIndex(event => receiverConfirmation(trip, event))
+      const confirmationProof = receiptIndex < 0 ? null : check.events[receiptIndex].integrity
+      const receiptIntegrity = projected(check.receipt) ?? (['DELIVERED', 'REJECTED'].includes(trip.status) ? {
+        scope: { kind: 'TRANSPORT_RECEIPT', fields: [] }, verificationStatus: 'UNAVAILABLE',
+        reason: 'RECEIPT_PROOF_MISSING', recordingStatus: null, checkedAt: check.chain.checkedAt,
+      } : null)
+      const receiptConfirmationIntegrity = confirmationProof && check.receipt?.reason === 'RECEIPT_LEGACY_UNAVAILABLE'
+        ? { ...projected(confirmationProof), scope: { kind: 'RECEIPT_CONFIRMATION', fields: ['status', 'receiverConfirmation'] } }
+        : receiptIntegrity
+      return identify({
+        code: text(trip.transport_code), date: text(trip.transport_date), status: text(trip.status), quantity: scalar(trip.quantity),
+        receivedQuantity: scalar(trip.received_quantity),
+        receiptOutcome: ['FULL', 'PARTIAL', 'REJECTED'].includes(trip.receipt_outcome) ? trip.receipt_outcome : null,
+        recipientName: text(trip.recipient?.name),
+        ...(isPublic && { receiptConfirmed: trip.status === 'DELIVERED' &&
+          (['FULL', 'PARTIAL'].includes(trip.receipt_outcome) ||
+            (trip.receipt_outcome == null && (trip.events ?? []).some(event => receiverConfirmation(trip, event)))) }),
+        chainIntegrity: projected(check.chain), currentIntegrity: projected(check.current),
+        receiptIntegrity, receiptConfirmationIntegrity, events,
+      }, trip.id, 'trip')
+    })
+    const packagingDetails = packages.map(row => {
+      const snapshot = row.snapshot ?? {}
+      const item = isPublic && (snapshot.lotId !== lot.id || snapshot.transportId !== row.transport_id) ? {} : snapshot
+      const result = checks.trips.get(row.transport_id)?.packaging
+      const integrity = projected(result?.snapshot)
+      return identify({
         transportCode: text(item.transportCode), distributorName: text(item.distributorName),
         packagedDate: text(item.packagedDate), quantity: scalar(item.quantity), specification: text(item.specification),
         inspectionDate: text(item.inspectionDate), inspectionUnit: text(item.inspectionUnit),
         inspectionResult: typeof item.inspectionResult === 'string' ? item.inspectionResult.slice(0, 1000) : null,
-        blockchainStatus: record?.status ?? 'PENDING',
-        ...(isPublic
-          ? { verificationStatus: (await proof(eventId, item, record)).status }
-          : { transactionHash: record?.transaction_hash ?? null }),
-      }, eventId, 'packaging'))),
-      publicLogs,
-    ])
-    if (isPublic) delete harvestProof.transactionHash
-    identify(harvestProof, lot.blockchain_event_id)
+        blockchainStatus: integrity?.recordingStatus ?? null, verificationStatus: integrity?.verificationStatus,
+        integrity, receiptIntegrity: projected(result?.receipt),
+        ...(!isPublic && { transactionHash: checks.proofs.get(row.event_id)?.record?.transaction_hash ?? null }),
+      }, row.event_id, 'packaging')
+    })
+    const harvestProof = identify({ status: checks.snapshot.verificationStatus, recordedStatus: checks.snapshot.recordingStatus,
+      checkedAt: checks.snapshot.checkedAt, ...(!isPublic && { transactionHash: checks.transactionHash }) }, lot.blockchain_event_id)
     const trace = identify({
-      lotCode: text(lot.lot_code), species: text(origin.batch.species), quantity: scalar(lot.quantity), harvestDate: text(harvestDate),
-      farm: { name: text(origin.farm.name), address: text(origin.farm.address) }, pond: { code: text(origin.pond.code), name: text(origin.pond.name) },
-      batch: { code: text(origin.batch.batch_code), seedSource: text(origin.batch.seed_source), stockingDate: text(origin.batch.stocking_date) },
+      lotCode: text(lot.lot_code), species: text(origin.batch?.species), quantity: scalar(lot.quantity), harvestDate: text(harvestDate),
+      farm: { name: text(origin.farm?.name), address: text(origin.farm?.address) }, pond: { code: text(origin.pond?.code), name: text(origin.pond?.name) },
+      batch: { code: text(origin.batch?.batch_code), seedSource: text(origin.batch?.seed_source), stockingDate: text(origin.batch?.stocking_date) },
       logs: projectedLogs, transports: publicTransports, packaging: packagingDetails, proof: harvestProof,
+      harvestIntegrity: checks.snapshot, harvestCurrentIntegrity: checks.current,
+      originIntegrity: checks.origin, batchIntegrity: checks.historicalBatch,
+      ...(!isPublic && { batchVersions: checks.batchVersions }),
     }, lot.id)
     if (publication) {
       trace.summaryKeys = {}
-      addQuestionTotals(trace, (section, label, fields, mismatches) => {
-        const excluded = mismatches.map(row => versions.get(row)).sort()
+      addQuestionTotals(trace, (section, label, fields) => {
         trace.summaryKeys[label] = Object.fromEntries(Object.entries(fields).flatMap(([field, [value, rows, read]]) => {
-          if (value == null || [...rows, ...mismatches].some(row => !versions.get(row))) return []
-          const contributors = rows.map(row => JSON.stringify([versions.get(row), read?.(row)])).sort()
+          if (value == null || rows.some(row => !versions.get(row))) return []
+          const contributors = rows.map(row => JSON.stringify([versions.get(row), read?.(row), integrityKey(row)])).sort()
           const key = createHash('sha256')
-            .update(JSON.stringify([publication[0], section, label, field, value, contributors, excluded])).digest('hex')
+            .update(JSON.stringify([publication, section, label, field, value, contributors])).digest('hex')
           return [[field, key]]
         }))
       })

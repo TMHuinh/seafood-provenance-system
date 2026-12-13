@@ -29,6 +29,7 @@ const phrases = {
   'Tóm tắt thay đổi': value => value.replace(/\.$/, ''),
   'Phạm vi lịch sử': value => value,
   'Phạm vi đối soát': value => value,
+  'Tình trạng dữ liệu': value => value,
 }
 
 function sentence(text) {
@@ -72,25 +73,30 @@ function journalTitle(label) {
 }
 
 function formatSource({ section, label, entries, version, summary }) {
-  const facts = [...entries.values()]
+  const all = [...entries.values()]
+  const facts = all.filter(([field]) => field !== 'Tình trạng dữ liệu')
+  const note = all.find(([field]) => field === 'Tình trạng dữ liệu')?.[1]
+  const annotated = text => [text, note].filter(Boolean).join(' ')
   if (version) {
     const state = facts.find(([field]) => field === 'Trạng thái phiên bản')[1]
     const hasComparison = facts.some(([field]) => field.startsWith('Trước và sau · '))
     const rest = facts.filter(([field]) => !['Phiên bản', 'Trạng thái phiên bản'].includes(field) &&
       !(hasComparison && field === 'Tóm tắt thay đổi'))
-    return [`Phiên bản ${version} ${state.toLowerCase()}`, details(rest)].filter(Boolean).join(', ')
+    const text = [`Phiên bản ${version} ${state.toLowerCase()}`, details(rest)].filter(Boolean).join(', ')
+    return note ? annotated(sentence(text)) : text
   }
-  if (section === 'origin') return origin(facts)
+  if (!facts.length) return note ?? ''
+  if (section === 'origin') return annotated(origin(facts))
   if (summary) {
     const scope = facts.filter(([field]) => field === 'Phạm vi đối soát')
     const totals = facts.filter(([field]) => field !== 'Phạm vi đối soát')
     return [details(totals), details(scope)].filter(Boolean).map(sentence).join(' ')
   }
   const body = details(facts)
-  if (section === 'verification') return sentence(body)
-  if (section === 'journal') return sentence(`${journalTitle(label)} ${body}`)
-  if (section === 'lot-title') return sentence(`Lô này ${body}`)
-  return sentence(`${label} ${body}`)
+  if (section === 'verification') return annotated(sentence(body))
+  if (section === 'journal') return annotated(sentence(`${journalTitle(label)} ${body}`))
+  if (section === 'lot-title') return annotated(sentence(`Lô này ${body}`))
+  return annotated(sentence(`${label} ${body}`))
 }
 
 function composeTraceAnswer(selection, byId, metadata, missing) {
@@ -98,7 +104,7 @@ function composeTraceAnswer(selection, byId, metadata, missing) {
   const groups = new Map()
   for (const { id, fact } of selection.references) {
     const { section, label } = byId.get(id)
-    const { source, entries, journal, journalLabel, version, summary, summaryKeys, trip, tripLabel, when, mismatch } = metadata.get(id)
+    const { source, entries, journal, journalLabel, version, summary, summaryKeys, trip, tripLabel, when } = metadata.get(id)
     const key = trip ?? source
     // Several business sections share the dossier object but cite different sources.
     if (!sources.has(section)) sources.set(section, new Map())
@@ -114,9 +120,11 @@ function composeTraceAnswer(selection, byId, metadata, missing) {
     }
     const reference = sectionSources.get(key)
     if (source.sourceKey) reference.sourceKeys.add(source.sourceKey)
-    const facts = [entries[fact], ...entries.filter(([field]) =>
-      ['Trạng thái phiên bản', 'Phạm vi lịch sử', 'Phạm vi đối soát'].includes(field) ||
-      (mismatch && field.startsWith('Đối soát')))]
+    const comparesVersions = entries[fact][0].startsWith('Trước và sau · ') || entries[fact][0] === 'Tóm tắt thay đổi'
+    const facts = [entries[fact], ...entries.filter(([field, value]) =>
+      ['Trạng thái phiên bản', 'Phạm vi lịch sử', 'Phạm vi đối soát', 'Tình trạng dữ liệu'].includes(field) ||
+      (comparesVersions && field === 'Đối soát thay đổi') ||
+      (field.startsWith('Đối soát') && value.includes('không khớp Blockchain')))]
     for (const [field, value] of facts) {
       if (summaryKeys?.[field]) reference.sourceKeys.add(summaryKeys[field])
       reference.entries.set(JSON.stringify([field, value, when]), [field, value, when])

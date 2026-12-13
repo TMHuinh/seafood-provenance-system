@@ -24,7 +24,13 @@ async function updateForPond(req, res, next) { try { res.json({ success: true, .
 async function removeForPond(req, res, next) { try { await batchesService.removeForPond(req.auth.profile, req.params.farmId, req.params.pondId, req.params.id); res.status(204).end() } catch (e) { next(e) } }
 
 async function historyForPond(req, res, next) {
-  try { res.json({ success: true, ...(await batchesService.historyForPond(req.auth.profile, req.params.farmId, req.params.pondId, req.params.id)) }) }
+  try {
+    const verify = req.query.verify === 'true'
+    if (verify) res.set('Cache-Control', 'no-store')
+    res.json({ success: true, ...(await batchesService.historyForPond(
+      req.auth.profile, req.params.farmId, req.params.pondId, req.params.id, { verify },
+    )) })
+  }
   catch (error) { next(error) }
 }
 

@@ -18,6 +18,7 @@ const badges = {
   MATCH: ['Khớp dữ liệu', 'success'],
   MISMATCH: ['Sai lệch dữ liệu', 'danger'],
   PENDING: ['Đang chờ Blockchain', 'warning'],
+  VERIFYING: ['Đang đối soát Blockchain', 'info'],
   UNAVAILABLE: ['Không thể xác thực', 'warning'],
   UNCHECKED: ['Chưa xác thực', 'secondary'],
 }
@@ -42,6 +43,7 @@ const reasons: Record<string, string> = {
   VERSION_LINK_MISMATCH: 'Liên kết hoặc số phiên bản không khớp.',
   CURRENT_VERSION_MISSING: 'Thiếu phiên bản xác nhận của nhật ký.',
   RECORDING_FAILED: 'Giao dịch ghi Blockchain đã thất bại.',
+  AWAITING_RECORDING: 'Thông tin chưa ghi Blockchain.',
   AWAITING_RETRY: 'Lần ghi gần nhất thất bại và đang chờ thử lại.',
   HARVEST_EVIDENCE_ONLY: 'Phiên bản tham chiếu bằng chứng thu hoạch.',
   RESOLVER_UNSUPPORTED: 'Nghiệp vụ này chưa có đối soát nội dung.',
@@ -65,6 +67,7 @@ const reasons: Record<string, string> = {
   PACKAGING_RECEIPT_UNAVAILABLE: 'Thiếu bằng chứng thực nhận để đối chiếu đóng gói.',
   DEPENDENT_PROOF_MISMATCH: 'Bằng chứng liên quan có sai lệch.',
   DOSSIER_DEADLINE: 'Chưa hoàn tất đối chiếu trong thời gian tải hồ sơ.',
+  VERIFICATION_REFRESH_FAILED: 'Chưa nhận được kết quả đối soát.',
   PROOF_RECORDS_UNAVAILABLE: 'Tạm thời không đọc được bản ghi bằng chứng.',
   HISTORICAL_BATCH_UNAVAILABLE: 'Chưa có proof riêng cho phiên bản vụ nuôi lúc thu hoạch.',
   HISTORICAL_BATCH_MISMATCH: 'Thông tin vụ trong hồ sơ thu hoạch khác phiên bản tương ứng.',

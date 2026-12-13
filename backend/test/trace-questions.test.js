@@ -145,7 +145,13 @@ function fixture({ provider, initial = {}, timeoutMs, matched = false, mismatche
     async transports() { return [trip('trip-a'), trip('trip-b')] },
     async packaging() { return [] },
     async readProofs(ids) { return new Map(ids.map(id => [id, proofs.get(id)])) },
-  }, { read: async id => journal.rpcUnavailable && id.startsWith('FARMING_LOG_RECORDED:') ? null : proofs.get(id)?.record.data_hash },
+  }, { read: async id => {
+    if (id.startsWith('FARMING_LOG_RECORDED:')) {
+      if (journal.rpcUnavailable) return null
+      if (journal.rpcMismatch) return 'f'.repeat(64)
+    }
+    return proofs.get(id)?.record.data_hash
+  } },
   { now: () => instant })
   const ai = createAiService({
     timeoutMs, provider: async request => {
@@ -411,6 +417,22 @@ test('AI annotates pending data and discards a selected summary when only integr
   assert.equal((await context.ask(code, body)).outcome, 'INSUFFICIENT_EVIDENCE')
   change = false
   assert.match((await context.ask(code, body)).answer, /2 kg.*chưa xác thực/i)
+})
+
+test('AI rechecks a settled missing chain proof and drops the citation when RPC recovery reveals a mismatch', async () => {
+  const context = fixture({ matched: true, provider(input) {
+    assert.ok(input.evidence.some(row => row.facts.some(fact => /Tổng lượng thức ăn ghi nhận: 2 kg/.test(fact))))
+    context.journal.rpcUnavailable = false
+    context.journal.rpcMismatch = true
+    return JSON.stringify(planFields(input, ['Tổng lượng thức ăn ghi nhận']))
+  } })
+  context.journal.rpcUnavailable = true
+  const result = await context.ask(code, { question: 'Tổng lượng thức ăn là bao nhiêu?' })
+  assert.equal(result.outcome, 'INSUFFICIENT_EVIDENCE')
+  assert.deepEqual(result.references, [])
+  assert.doesNotMatch(result.answer, /2 kg/)
+  const { trace } = await context.trace.publicTrace(code, undefined, { progressive: true })
+  assert.equal(trace.logs[0].integrity.reason, 'RECORD_CHAIN_MISMATCH')
 })
 
 test('AI excludes terminal status, receipt time and weight when receipt quantity changes', async () => {

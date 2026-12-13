@@ -7,7 +7,8 @@ const chainLabels: Record<string, string> = { SUCCESS: 'Đã ghi', PENDING: 'Đa
 const verificationLabels = {
   MATCH: 'Đã kiểm tra. Thông tin đóng gói và kiểm định khớp với hồ sơ đã lưu.',
   MISMATCH: 'Thông tin đóng gói và kiểm định có sai lệch so với hồ sơ đã lưu. Vui lòng hỏi nhà phân phối.',
-  PENDING: 'Thông tin đóng gói và kiểm định đang chờ được kiểm tra.',
+  PENDING: 'Thông tin đóng gói và kiểm định chưa ghi Blockchain.',
+  VERIFYING: 'Đang đối soát thông tin đóng gói và kiểm định.',
   UNAVAILABLE: 'Tạm thời chưa thể kiểm tra thông tin đóng gói và kiểm định. Vui lòng thử lại sau.',
 }
 const quantityFormat = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 })

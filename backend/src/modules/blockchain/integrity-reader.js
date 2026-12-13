@@ -5,6 +5,7 @@ const RPC_CONCURRENCY = 4
 const RPC_CACHE_TTL_MS = 30000
 const isHash = value => typeof value === 'string' && /^[a-f0-9]{64}$/i.test(value)
 const unavailable = integrityReason => Object.assign(new Error(integrityReason), { integrityReason })
+const deadlineExpired = (signal, deadlineAt = Infinity) => signal?.aborted || performance.now() >= deadlineAt
 
 function createIntegrityReader(read, {
   trustedAddresses = [], concurrency = RPC_CONCURRENCY, queueLimit = 32,
@@ -25,8 +26,8 @@ function createIntegrityReader(read, {
     }
   }
 
-  return async function readHash(eventId, address, chainId, { signal } = {}) {
-    if (signal?.aborted) throw unavailable('DOSSIER_DEADLINE')
+  return async function readHash(eventId, address, chainId, { signal, deadlineAt } = {}) {
+    if (deadlineExpired(signal, deadlineAt)) throw unavailable('DOSSIER_DEADLINE')
     if (!chainId || !address) throw unavailable('CHAIN_METADATA_MISSING')
     if (!isAddress(address) || !trusted.has(address.toLowerCase())) {
       throw unavailable('UNTRUSTED_CONTRACT')
@@ -35,7 +36,7 @@ function createIntegrityReader(read, {
     const cached = cache.get(key)
     if (cached && cached.expires > now()) return cached.hash
     cache.delete(key)
-    if (pending.has(key)) return subscribe(pending.get(key), signal)
+    if (pending.has(key)) return subscribe(pending.get(key), signal, deadlineAt)
     if (active >= concurrency && queue.length >= queueLimit) throw unavailable('RPC_BUSY')
 
     const controller = new AbortController()
@@ -48,19 +49,25 @@ function createIntegrityReader(read, {
         if (waiting !== -1) queue.splice(waiting, 1)
         controller.abort()
       }
-      for (const listener of job.listeners) listener(error)
+      for (const listener of job.listeners) listener.finish(error)
     }, async run() {
         try {
+        for (const listener of job.listeners) listener.expire()
+        if (controller.signal.aborted) return
+        if (now() >= deadline) return job.stop(unavailable('RPC_TIMEOUT'), true)
           const hash = await read(eventId, address, chainId, {
             signal: controller.signal, timeoutMs: Math.max(1, deadline - now()),
           })
-          if (!controller.signal.aborted && isHash(hash)) {
+        for (const listener of job.listeners) listener.expire()
+        if (controller.signal.aborted) return
+        if (now() >= deadline) return job.stop(unavailable('RPC_TIMEOUT'), true)
+        if (isHash(hash)) {
             if (cache.size >= cacheLimit) cache.delete(cache.keys().next().value)
             cache.set(key, { hash, expires: now() + ttlMs })
           }
-          for (const listener of job.listeners) listener(null, hash)
+        for (const listener of job.listeners) listener.finish(null, hash)
         } catch (error) {
-          for (const listener of job.listeners) listener(error)
+        for (const listener of job.listeners) listener.finish(error)
         } finally {
           job.stop()
         }
@@ -68,25 +75,27 @@ function createIntegrityReader(read, {
     const timer = setTimeout(() => job.stop(unavailable('RPC_TIMEOUT'), true), timeoutMs)
     pending.set(key, job)
     queue.push(job)
-    const result = subscribe(job, signal)
+    const result = subscribe(job, signal, deadlineAt)
     drain()
     return result
   }
 }
 
-function subscribe(job, signal) {
+function subscribe(job, signal, deadlineAt) {
   return new Promise((resolve, reject) => {
     function finish(error, hash) {
-      job.listeners.delete(finish)
+      job.listeners.delete(listener)
       signal?.removeEventListener('abort', cancel)
-      if (error) reject(error)
+      if (deadlineExpired(signal, deadlineAt)) reject(unavailable('DOSSIER_DEADLINE'))
+      else if (error) reject(error)
       else resolve(hash)
     }
     function cancel() {
       finish(unavailable('DOSSIER_DEADLINE'))
       if (!job.listeners.size) job.stop(undefined, true)
     }
-    job.listeners.add(finish)
+    const listener = { finish, expire() { if (deadlineExpired(signal, deadlineAt)) cancel() } }
+    job.listeners.add(listener)
     signal?.addEventListener('abort', cancel, { once: true })
   })
 }
@@ -101,4 +110,4 @@ function readIntegrityHash(...args) {
   return reader(...args)
 }
 
-module.exports = { createIntegrityReader, readIntegrityHash, isHash, RPC_CONCURRENCY, RPC_CACHE_TTL_MS }
+module.exports = { createIntegrityReader, readIntegrityHash, isHash, deadlineExpired, RPC_CONCURRENCY, RPC_CACHE_TTL_MS }

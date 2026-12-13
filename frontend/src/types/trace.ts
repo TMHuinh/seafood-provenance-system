@@ -16,7 +16,7 @@ export interface LotQr {
 
 export interface LotQrResponse { success: boolean; qr: LotQr | null; canIssue: boolean; canRevoke: boolean; canReissue?: boolean }
 
-export type VerificationStatus = 'MATCH' | 'MISMATCH' | 'PENDING' | 'UNAVAILABLE'
+export type VerificationStatus = 'MATCH' | 'MISMATCH' | 'PENDING' | 'VERIFYING' | 'UNAVAILABLE'
 export type PublicLogMeasurements = Partial<Record<
   'feedAmount' | 'temperature' | 'salinity' | 'ph' | 'dissolvedOxygen' | 'mortalityCount',
   number
@@ -55,6 +55,7 @@ export interface LotPackaging {
 }
 
 export interface PublicTrace {
+  verificationPending?: boolean
   harvestIntegrity?: IntegrityResult
   harvestCurrentIntegrity?: IntegrityResult
   originIntegrity?: IntegrityResult
@@ -68,7 +69,7 @@ export interface PublicTrace {
   pond: { code: string; name: string }
   batch: { code: string; seedSource: string | null; stockingDate: string }
   packaging?: LotPackaging[]
-  logs: { sourceKey?: string; imageUrl: string | null; type: string; date: string; blockchainStatus: string | null; verificationStatus?: VerificationStatus; details: Record<string, string | number | null>
+  logs: { sourceKey?: string; rowKey?: string; imageUrl: string | null; type: string; date: string; blockchainStatus: string | null; verificationStatus?: VerificationStatus; details: Record<string, string | number | null>
     integrity?: IntegrityResult | null; currentIntegrity?: IntegrityResult | null
     history?: { complete: boolean; versions: PublicLogVersion[] } }[]
   transports: {

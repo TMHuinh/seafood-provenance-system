@@ -18,6 +18,7 @@ export function captureSession(): () => boolean {
 export class ApiError extends Error {
   status: number
   code?: string
+  retryAfter?: number
 
   constructor(message: string, status: number, code?: string) {
     super(message)
@@ -48,6 +49,7 @@ interface RequestOptions {
   body?: unknown
   auth?: boolean
   headers?: Record<string, string>
+  signal?: AbortSignal
 }
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
@@ -72,6 +74,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     response = await fetch(`${BASE_API_URL}/api${urlPath}`, {
       method,
       headers,
+      signal: options.signal,
       body: body === undefined ? undefined : multipart ? body as FormData : JSON.stringify(body),
     })
   } catch {
@@ -91,18 +94,21 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
       && /^\/(?:farms|batches|farming-logs|lots|transports)(?:[/?]|$)/.test(path)) {
       window.dispatchEvent(new Event(PRODUCTION_SCOPE_DENIED_EVENT))
     }
-    throw new ApiError(
+    const error = new ApiError(
       data?.message ?? `Yêu cầu thất bại (mã ${response.status})`,
       response.status,
       data?.code,
     )
+    const seconds = Number(response.headers.get('Retry-After'))
+    if (seconds > 0) error.retryAfter = seconds * 1000
+    throw error
   }
 
   return data as T
 }
 
 export const api = {
-  get: <T>(path: string, auth = true) => request<T>(path, { method: 'GET', auth }),
+  get: <T>(path: string, auth = true, signal?: AbortSignal) => request<T>(path, { method: 'GET', auth, signal }),
   post: <T>(path: string, body?: unknown, auth = true, headers?: Record<string, string>) =>
     request<T>(path, { method: 'POST', body, auth, headers }),
   upload: <T>(path: string, body: FormData, auth = true) =>

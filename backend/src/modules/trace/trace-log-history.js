@@ -54,7 +54,7 @@ function publicHistory(rows, checks, proofs, identify) {
           ? 'MISSING' : integrity.verificationStatus,
         blockchainStatus: integrity.recordingStatus, integrity,
         changeVerificationStatus: predecessor
-          ? ['MISMATCH', 'UNAVAILABLE', 'PENDING'].find(status =>
+          ? ['MISMATCH', 'UNAVAILABLE', 'VERIFYING', 'PENDING'].find(status =>
             [integrity.verificationStatus, priorIntegrity?.verificationStatus].includes(status)) ?? 'MATCH'
           : 'UNAVAILABLE',
         measurements: values, changes, summary,

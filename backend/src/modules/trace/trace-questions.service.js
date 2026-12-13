@@ -149,7 +149,8 @@ function createTraceQuestionsService(traceService, ai) {
     const versions = new WeakMap()
     const evidenceScopes = new WeakMap()
     const traceOptions = stage => ({
-      history: needsHistory, evidenceScopes, measure: (step, work) => measure(`${stage}.${step}`, work),
+      history: needsHistory, evidenceScopes, progressive: stage === 'refresh' ? 'recheck' : 'wait',
+      measure: (step, work) => measure(`${stage}.${step}`, work),
     })
     const initial = await measure('initial', () => traceService.publicTrace(traceCode, versions, traceOptions('initial')))
     if (initial.status !== 'ACTIVE') return { status: initial.status }

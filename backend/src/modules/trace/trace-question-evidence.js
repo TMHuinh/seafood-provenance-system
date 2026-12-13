@@ -19,7 +19,7 @@ const logFields = {
 const proofLabels = {
   MATCH: 'Khớp bằng chứng Blockchain trong phạm vi đã đối soát.',
   MISMATCH: 'Dữ liệu trong phạm vi đã đối soát không khớp Blockchain.',
-  PENDING: 'Đang chờ đối soát', UNAVAILABLE: 'Tạm thời chưa thể đối soát',
+  PENDING: 'Chưa ghi Blockchain', VERIFYING: 'Đang đối soát Blockchain', UNAVAILABLE: 'Tạm thời chưa thể đối soát',
   MISSING: 'Chưa có bằng chứng Blockchain cho phiên bản này.',
 }
 const transportLabels = {
@@ -372,9 +372,10 @@ function questionEvidence(trace, question, evidenceVersions, { history = false, 
   const checkLabels = { verification: 'thu hoạch và nguồn gốc', journal: 'nhật ký nuôi',
     journey: 'vận chuyển và thực nhận', 'packaging-title': 'đóng gói và kiểm định' }
   const asCounts = checks => {
-    const counts = { MATCH: 0, MISMATCH: 0, PENDING: 0, UNAVAILABLE: 0 }
+    const counts = { MATCH: 0, MISMATCH: 0, PENDING: 0, UNAVAILABLE: 0, VERIFYING: 0 }
     for (const { status } of checks) counts[Object.hasOwn(counts, status) ? status : 'UNAVAILABLE']++
-    return `${Object.entries(counts).map(([status, total]) => `${status} ${total}`).join(' · ')} · Chưa đối chiếu ${counts.PENDING + counts.UNAVAILABLE} phạm vi`
+    return `${Object.entries(counts).filter(([status, total]) => status !== 'VERIFYING' || total)
+      .map(([status, total]) => `${status} ${total}`).join(' · ')} · Chưa đối chiếu ${counts.PENDING + counts.VERIFYING + counts.UNAVAILABLE} phạm vi`
   }
   const recordingCounts = rows => {
     const counts = { SUCCESS: 0, PENDING: 0, FAILED: 0, UNKNOWN: 0 }

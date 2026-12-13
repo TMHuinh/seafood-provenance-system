@@ -18,12 +18,16 @@ import TraceLogVersions from './TraceLogVersions.vue'
 import { traceSourceId, traceSourceTarget, type TraceReference } from './trace-sources'
 import CollectionToolbar from '../../components/CollectionToolbar.vue'
 import { summarizeLogs, filterLogs } from './trace-logs'
+import { finishVerification, refreshVerification } from './trace-verification'
 
 const route = useRoute()
 const result = ref<PublicTraceResponse | null>(null)
 const loading = ref(false)
 const error = ref('')
 let expiryTimer: ReturnType<typeof setTimeout> | undefined
+let traceRequest: AbortController | undefined
+let inFlight: Promise<PublicTraceResponse> | undefined
+let refreshing = false
 const filters = reactive({ type: '', query: '', from: '', to: '' })
 const logPage = ref(1)
 const accordionRoot = ref<HTMLElement | null>(null)
@@ -119,13 +123,15 @@ const recordedLabels: Record<string, string> = {
 const proofLabels = {
   MATCH: 'Hồ sơ tại thời điểm thu hoạch khớp bằng chứng Blockchain.',
   MISMATCH: 'Thông tin thu hoạch có sai lệch so với hồ sơ đã lưu. Vui lòng hỏi nhà phân phối.',
-  PENDING: 'Thông tin thu hoạch đang chờ được kiểm tra.',
+  PENDING: 'Thông tin thu hoạch chưa ghi Blockchain.',
+  VERIFYING: 'Đang đối soát thông tin thu hoạch.',
   UNAVAILABLE: 'Tạm thời chưa thể kiểm tra thông tin thu hoạch. Vui lòng thử lại sau.',
 }
 const proofSummaries = {
   MATCH: 'Thông tin thu hoạch khớp hồ sơ đã lưu',
   MISMATCH: 'Thông tin thu hoạch có sai lệch',
-  PENDING: 'Thông tin thu hoạch đang chờ đối soát',
+  PENDING: 'Thông tin thu hoạch chưa ghi Blockchain',
+  VERIFYING: 'Đang đối soát thông tin thu hoạch',
   UNAVAILABLE: 'Tạm thời chưa thể đối soát thu hoạch',
 }
 function transportLabel(trip: NonNullable<typeof trace.value>['transports'][number]) {
@@ -153,7 +159,8 @@ const packagingSummary = computed(() => {
 const logCheckLabels = {
   MATCH: 'Đã kiểm tra. Nội dung khớp với hồ sơ đã lưu.',
   MISMATCH: 'Dữ liệu hiện tại không khớp với hồ sơ đã xác nhận.',
-  PENDING: 'Nhật ký đang chờ được kiểm tra.',
+  PENDING: 'Nhật ký chưa ghi Blockchain.',
+  VERIFYING: 'Đang đối soát nhật ký.',
   UNAVAILABLE: 'Tạm thời chưa thể kiểm tra nhật ký này.',
 }
 const detailLabels: Record<string, string> = {
@@ -179,10 +186,24 @@ function resetSource() {
   sourceVersion++
 }
 function readTrace() {
-  return api.get<PublicTraceResponse>(
-    `/public/trace/${encodeURIComponent(String(route.params.traceCode ?? ''))}`,
+  if (inFlight) return inFlight
+  const timeout = AbortSignal.timeout(8000)
+  const signal = traceRequest ? AbortSignal.any([traceRequest.signal, timeout]) : timeout
+  const tracked = api.get<PublicTraceResponse>(
+    `/public/trace/${encodeURIComponent(String(route.params.traceCode ?? ''))}?verification=progressive`,
     false,
-  )
+    signal,
+  ).finally(() => {
+    if (inFlight === tracked) inFlight = undefined
+  })
+  inFlight = tracked
+  return tracked
+}
+function stopTraceRequests() {
+  traceRequest?.abort()
+  traceRequest = undefined
+  inFlight = undefined
+  refreshing = false
 }
 function acceptTrace(response: PublicTraceResponse) {
   clearTimeout(expiryTimer)
@@ -193,9 +214,28 @@ function acceptTrace(response: PublicTraceResponse) {
       Math.max(250, Math.min(Date.parse(response.expiresAt) - Date.now(), 2147483647)),
     )
   }
+  if (response.status === 'ACTIVE' && response.trace.verificationPending && traceRequest && !refreshing) {
+    const { signal } = traceRequest
+    refreshing = true
+    void refreshVerification(readTrace, acceptTrace, signal).catch(() => {
+      if (signal.aborted) return
+      clearTimeout(expiryTimer)
+      result.value = null
+      error.value = 'Không tìm thấy mã truy xuất. Vui lòng kiểm tra lại QR hoặc đường dẫn.'
+    }).finally(() => {
+      if (signal.aborted) return
+      const last = result.value
+      if (last?.status === 'ACTIVE' && last.trace.verificationPending) {
+        result.value = { ...last, trace: finishVerification(last.trace) }
+      }
+      refreshing = false
+    })
+  }
 }
 async function load() {
   clearTimeout(expiryTimer)
+  stopTraceRequests()
+  traceRequest = new AbortController()
   resetSource()
   const version = ++requestVersion
   sheet.value?.close()
@@ -220,13 +260,15 @@ async function load() {
   }
 }
 function closeAssistantTrace(status: keyof typeof unavailableQrLabels) {
+  requestVersion++
+  stopTraceRequests()
   resetSource()
   sheet.value?.close()
   acceptTrace({ success: true, status })
 }
-watch(() => route.params.traceCode, load, { immediate: true })
+watch(() => route.params.traceCode, load, { immediate: true, flush: 'sync' })
 function checkVisibility() {
-  if (!document.hidden && !loading.value) void load()
+  if (!document.hidden && !loading.value && !refreshing) void load()
 }
 function restore(event: PageTransitionEvent) {
   if (event.persisted) void load()
@@ -327,6 +369,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   requestVersion++
   sourceVersion++
+  stopTraceRequests()
   viewport?.removeEventListener('change', updateViewport)
   clearTimeout(expiryTimer)
   document.removeEventListener('visibilitychange', checkVisibility)
@@ -422,7 +465,8 @@ onBeforeUnmount(() => {
         </div>
         <div class="proof-summary" :data-status="hasIntegrityMismatch ? 'MISMATCH' : 'UNAVAILABLE'">
           <span class="stamp"><TraceIcon name="shield" /></span>
-          <strong>{{ hasIntegrityMismatch ? 'Một phần hồ sơ có sai lệch' : 'Kết quả kiểm tra theo từng mục' }}</strong>
+          <strong role="status">{{ hasIntegrityMismatch ? 'Một phần hồ sơ có sai lệch'
+            : trace.verificationPending ? 'Đang đối soát Blockchain' : 'Kết quả kiểm tra theo từng mục' }}</strong>
           <a
             href="#verification"
             aria-label="Chi tiết đối soát"
@@ -592,7 +636,7 @@ onBeforeUnmount(() => {
                       <li
                         v-for="log in visibleLogs"
                         :id="logId(log)"
-                        :key="logId(log)"
+                        :key="log.rowKey ?? logId(log)"
                         tabindex="-1"
                       >
                         <h3>{{ labels[log.type] || log.type }}</h3>

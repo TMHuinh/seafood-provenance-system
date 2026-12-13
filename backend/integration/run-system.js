@@ -1156,7 +1156,24 @@ async function main() {
   await page.setViewportSize({ width: 390, height: 844 })
   const publicPage = await browser.newPage({ viewport: { width: 390, height: 844 } })
   watchBrowser(publicPage)
-  await publicPage.goto(`${webUrl}/trace/${code}`)
+  await delay(RPC_CACHE_TTL_MS)
+  const releaseRpc = rpcProxy.hold()
+  const coldQr = `${apiUrl}/public/trace/${code}?verification=progressive`
+  let qrReads = 0
+  const countReads = request => { if (request.url() === coldQr) qrReads++ }
+  publicPage.on('request', countReads)
+  try {
+    await publicPage.goto(`${webUrl}/trace/${code}`)
+    await publicPage.getByRole('heading', { name: 'Hành trình của sản phẩm' }).waitFor()
+    await publicPage.locator('#verification > summary').click()
+    await publicPage.getByText('Đang đối soát thông tin thu hoạch.', { exact: true }).waitFor()
+    await publicPage.evaluate(() => { window.qrLoaded = true })
+  } finally { releaseRpc() }
+  await publicPage.getByText('Hồ sơ tại thời điểm thu hoạch khớp bằng chứng Blockchain.', { exact: true }).waitFor()
+  assert.equal(await publicPage.evaluate(() => window.qrLoaded), true)
+  assert.ok(qrReads >= 2 && qrReads <= 6)
+  publicPage.off('request', countReads)
+  pass('cold public QR renders while RPC is held and updates proof in place without reload')
   assert.ok(await publicPage.locator('.trace-header .trace-brand img').evaluate(image => image.naturalWidth > 0))
   await publicPage.goto(`${webUrl}/trace/${code}/report`)
   await publicPage.waitForURL(`${webUrl}/trace/${code}`)

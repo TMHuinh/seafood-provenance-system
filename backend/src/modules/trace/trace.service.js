@@ -24,8 +24,8 @@ const DETAIL_KEYS = {
 }
 const { publicStatus } = require('./qr-publication')
 
-function createTraceService(repo, { read } = {}, { timeoutMs = 2500, now = Date.now } = {}) {
-  const verifyTrace = createTraceIntegrity(repo, read, timeoutMs)
+function createTraceService(repo, { read } = {}, { timeoutMs = 2500, now = Date.now, progressiveOptions } = {}) {
+  const verifyTrace = createTraceIntegrity(repo, read, timeoutMs, progressiveOptions)
   async function visible(profile, scope) {
     if (!['farmId', 'pondId', 'id', 'lotId'].every(key => UUID.test(String(scope[key])))) fail('Không tìm thấy lô hàng', 404)
     const lot = await repo.visibleLot(profile, scope)
@@ -75,7 +75,7 @@ function createTraceService(repo, { read } = {}, { timeoutMs = 2500, now = Date.
     if (!qr) fail('Không tìm thấy mã truy xuất', 404)
     return publicStatus(qr, now())
   }
-  async function publicTrace(code, evidenceVersions, { measure = direct, history = true, evidenceScopes } = {}) {
+  async function publicTrace(code, evidenceVersions, { measure = direct, history = true, evidenceScopes, progressive } = {}) {
     validateTraceCode(code)
     const qr = await measure('qr_db', () => repo.findQr(code))
     if (!qr) fail('Không tìm thấy mã truy xuất', 404)
@@ -86,7 +86,7 @@ function createTraceService(repo, { read } = {}, { timeoutMs = 2500, now = Date.
     const lot = await measure('lot_db', () => repo.findLot(lotId))
     if (!lot || lot.id !== lotId) fail('Không tìm thấy lô hàng', 404)
     const publication = [code.toLowerCase(), revision]
-    const trace = await dossier(lot, shipment ?? false, evidenceVersions, { measure, history, publication, issuer })
+    const trace = await dossier(lot, shipment ?? false, evidenceVersions, { measure, history, publication, issuer, progressive })
     const last = await measure('publication_db', () => repo.findQr(code))
     const status = last ? publicStatus(last, now()) : 'REVOKED'
     if (status !== 'ACTIVE') return { status }
@@ -100,7 +100,7 @@ function createTraceService(repo, { read } = {}, { timeoutMs = 2500, now = Date.
     return result
   }
   async function dossier(lot, shipment, evidenceVersions, {
-    measure = direct, history = true, publication, issuer,
+    measure = direct, history = true, publication, issuer, progressive,
   } = {}) {
     const versions = evidenceVersions ?? (publication ? new WeakMap() : undefined)
     function identify(projection, version, kind) {
@@ -110,6 +110,9 @@ function createTraceService(repo, { read } = {}, { timeoutMs = 2500, now = Date.
         projection.sourceKey = createHash('sha256')
           .update(JSON.stringify([publication, kind, version, data], (key, value) => key === 'checkedAt' ? undefined : value))
           .digest('hex')
+        if (kind === 'log') {
+          projection.rowKey = createHash('sha256').update(JSON.stringify([publication, kind, version])).digest('hex')
+        }
       }
       return projection
     }
@@ -153,7 +156,7 @@ function createTraceService(repo, { read } = {}, { timeoutMs = 2500, now = Date.
         batchVersions.map(row => row.blockchain_event_id).filter(id => id?.startsWith('HARVEST_RECORDED:') && id !== lot.blockchain_event_id)) ?? []),
     ])
     const checks = await measure('integrity', () => verifyTrace({ lot, harvest, logs: confirmedLogs,
-      histories, trips, packaging: packages, versions: batchVersions, historicalLots, registry }))
+      histories, trips, packaging: packages, versions: batchVersions, historicalLots, registry }, progressive))
 
     const projectedLogs = confirmedLogs.map((log, index) => {
       const version = log.version
@@ -241,6 +244,7 @@ function createTraceService(repo, { read } = {}, { timeoutMs = 2500, now = Date.
       logs: projectedLogs, transports: publicTransports, packaging: packagingDetails, proof: harvestProof,
       harvestIntegrity: checks.snapshot, harvestCurrentIntegrity: checks.current,
       originIntegrity: checks.origin, batchIntegrity: checks.historicalBatch,
+      ...(checks.pending && { verificationPending: true }),
       ...(!isPublic && { batchVersions: checks.batchVersions }),
     }, lot.id)
     if (publication) {

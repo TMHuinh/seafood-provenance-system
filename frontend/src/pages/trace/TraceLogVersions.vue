@@ -17,7 +17,8 @@ const fieldLabels = {
 const proofLabels = {
   MATCH: 'Đã kiểm tra. Nội dung khớp với hồ sơ đã lưu.',
   MISMATCH: 'Dữ liệu phiên bản này không khớp với hồ sơ đã xác nhận.',
-  PENDING: 'Phiên bản đang chờ được kiểm tra.',
+  PENDING: 'Phiên bản chưa ghi Blockchain.',
+  VERIFYING: 'Đang đối soát phiên bản.',
   UNAVAILABLE: 'Tạm thời chưa thể kiểm tra phiên bản này.',
   MISSING: 'Chưa có bằng chứng Blockchain cho phiên bản này.',
 }

@@ -13,7 +13,7 @@ function identifiers(values) {
 
 function result(kind, fields, status, reason, checkedAt, differences = []) {
   return { scope: { kind, fields }, recordingStatus: null, verificationStatus: status, reason,
-    checkedAt: checkedAt ?? new Date().toISOString(), differences }
+    checkedAt: status === 'VERIFYING' ? null : checkedAt ?? new Date().toISOString(), differences }
 }
 
 function projection(kind, { fields, differences, incomplete }, anchor, mismatch, missing) {
@@ -64,7 +64,7 @@ function transportChain(trip, events, registry, evidence) {
   if (issue) return result('TRANSPORT_CHAIN', scope, 'MISMATCH', issue)
   if (!events.length) return result('TRANSPORT_CHAIN', scope, 'UNAVAILABLE', registry.includes(legacyId)
     ? 'TRANSPORT_LEGACY_UNAVAILABLE' : 'TRANSPORT_EVENTS_UNAVAILABLE')
-  for (const status of ['MISMATCH', 'UNAVAILABLE', 'PENDING']) {
+  for (const status of ['MISMATCH', 'UNAVAILABLE', 'VERIFYING', 'PENDING']) {
     const event = evidence.find(check => check.verificationStatus === status)
     if (event) return result('TRANSPORT_CHAIN', scope, status, event.reason)
   }

@@ -269,6 +269,28 @@ test('RPC queue bounds active reads, queued reads and repeated attempts after ti
   finish()
 })
 
+test('RPC dequeue drops expired subscribers before reading and keeps independent subscribers', async () => {
+  const gate = Promise.withResolvers()
+  const started = []
+  const hash = 'a'.repeat(64)
+  const reader = createIntegrityReader(async id => {
+    started.push(id)
+    if (id === 'occupied') await gate.promise
+    return hash
+  }, { trustedAddresses: [address], concurrency: 1 })
+  const active = reader('occupied', address, '1')
+  const controller = new AbortController()
+  const options = { signal: controller.signal, deadlineAt: performance.now() + 30 }
+  const expired = assert.rejects(reader('expired', address, '1', options), { integrityReason: 'DOSSIER_DEADLINE' })
+  const short = assert.rejects(reader('shared', address, '1', options), { integrityReason: 'DOSSIER_DEADLINE' })
+  const shared = reader('shared', address, '1')
+  await setTimeout(40)
+  gate.resolve()
+  await Promise.all([active, expired, short])
+  assert.equal(await shared, hash)
+  assert.deepEqual(started, ['occupied', 'shared'])
+})
+
 test('the shared reader checks the actual network and deployed contract', async () => {
   let chainId = 1n
   let releases = 0

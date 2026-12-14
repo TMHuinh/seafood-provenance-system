@@ -296,16 +296,11 @@ defineExpose({ requestBack })
               <div :class="farmer ? 'timeline-content' : 'legacy-timeline-content'">
               <div :class="farmer ? 'timeline-heading' : 'legacy-timeline-content'">
                 <strong>{{ transportEventLabels[event.event_type] || event.event_type }}</strong>
-                <BlockchainIntegrity :check="tripIntegrity[trip.id]?.events.find(check => check.eventId === event.event_id)?.integrity" />
+                <BlockchainIntegrity :check="tripIntegrity[trip.id]?.events.find(check => check.eventId === event.event_id)?.integrity"
+                  :recording-status="event.blockchain_status" show-recording compact />
               </div>
-              <div v-if="farmer" class="timeline-meta">
-                <time :datetime="event.occurred_at">{{ eventTime(event.occurred_at) }}</time>
-                <small class="timeline-record" :data-status="event.blockchain_status">
-                  <VaIcon :name="transportRecordStates[event.blockchain_status].icon" aria-hidden="true" />
-                  {{ transportRecordStates[event.blockchain_status].label }}
-                </small>
-              </div>
-              <small v-else>{{ eventTime(event.occurred_at) }} · {{ blockchainStatusLabels[event.blockchain_status] || event.blockchain_status }}</small>
+              <time v-if="farmer" :datetime="event.occurred_at">{{ eventTime(event.occurred_at) }}</time>
+              <small v-else>{{ eventTime(event.occurred_at) }}</small>
               <small v-if="transportEventSummary(event)">{{ transportEventSummary(event) }}</small>
               <a v-if="transportDeliveryProof(event)" :href="transportDeliveryProof(event)" target="_blank" rel="noopener noreferrer">Xem ảnh bằng chứng giao hàng</a>
               <template v-if="!farmer">
@@ -344,7 +339,7 @@ defineExpose({ requestBack })
 .recipient-assignment { flex-wrap:wrap; display: flex; align-items: end; gap: .75rem; margin: .6rem 0; }
 .trip-actions { display: flex; gap: .5rem; flex-wrap: wrap; }
 .transport-event-history { margin-top: .8rem; border-top: 1px solid #e8efed; color: #31565a; }
-.transport-event-history summary { padding: .7rem 0 .2rem; color: var(--app-primary); font-size: .8rem; font-weight: 700; cursor: pointer; }
+.transport-event-history > summary { padding: .7rem 0 .2rem; color: var(--app-primary); font-size: .8rem; font-weight: 700; cursor: pointer; }
 .transport-event-history ol { display: grid; gap: .6rem; padding-left: 1.2rem; }
 .transport-event-history li { display: grid; gap: .2rem; }
 .legacy-timeline-content { display: contents; }
@@ -483,12 +478,8 @@ defineExpose({ requestBack })
 .timeline-marker .va-icon { font-size: 17px; }
 .timeline-content { display: grid; justify-items: start; min-width: 0; gap: 4px; padding: 4px 0 12px; color: var(--app-ink); text-align: start; }
 .trip-timeline li:last-child .timeline-content { padding-bottom: 0; }
-.timeline-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.timeline-heading { display: flex; width: 100%; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; }
 .transport-history .timeline-content :is(time, small) { color: var(--app-muted); font-size: 13px; }
-.timeline-meta, .timeline-record { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
-.timeline-record .va-icon { font-size: 15px; }
-.transport-history .timeline-record[data-status='SUCCESS'] { color: var(--app-success); }
-.transport-history .timeline-record[data-status='FAILED'] { color: var(--app-danger); }
 .timeline-content a { display: inline-flex; align-items: center; min-height: 48px; color: var(--app-primary-dark); text-decoration: underline; }
 .transport-empty { margin: 8px 0 0; padding: 14px; border-radius: var(--app-control-radius); background: var(--app-canvas); color: var(--app-muted); }
 @media (max-width: 700px) {

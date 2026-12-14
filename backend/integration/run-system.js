@@ -1022,7 +1022,7 @@ async function main() {
   assert.equal(await confirmedTab.getAttribute('aria-pressed'), 'true')
   await logStatusTabs.getByRole('button', { name: 'Tất cả', exact: true }).click()
   await page.getByRole('button', { name: /Kiểm tra Blockchain/ }).click()
-  await page.getByRole('heading', { name: 'Kết quả đồng bộ Blockchain' }).waitFor()
+  await page.getByRole('heading', { name: 'Đối soát Blockchain', exact: true }).waitFor()
   await page.getByText('Khớp dữ liệu', { exact: true }).first().waitFor()
   const recheck = page.waitForResponse(response => response.url().endsWith(`/farming-logs/batch/${batch.id}/verify`) && response.ok())
   await page.getByRole('button', { name: 'Kiểm tra lại Blockchain', exact: true }).click()
@@ -1033,7 +1033,7 @@ async function main() {
   // The local proof must be cold before taking the RPC offline.
   await delay(RPC_CACHE_TTL_MS)
   const batchCheck = page.getByRole('dialog').filter({
-    has: page.getByRole('heading', { name: 'Kết quả đồng bộ Blockchain' }),
+    has: page.getByRole('heading', { name: 'Đối soát Blockchain', exact: true }),
   })
   const batchVerifyUrl = `${apiUrl}/farming-logs/batch/${batch.id}/verify`
   const retryBatchCheck = batchCheck.getByRole('button', { name: 'Kiểm tra lại Blockchain', exact: true })
@@ -1055,7 +1055,8 @@ async function main() {
     assert.equal(result.summary.unavailable, 1)
     assert.equal(result.details.find(item => item.id === correctedLog.id).currentIntegrity.verificationStatus, 'UNAVAILABLE')
     await batchCheck.getByText('Không thể xác thực', { exact: true }).first().waitFor()
-    await batchCheck.locator('.stat-box').filter({ hasText: 'Chưa thể đối soát' }).getByText('1', { exact: true }).waitFor()
+    await batchCheck.locator('.internal-counts > div').filter({ hasText: 'Chưa xác thực' })
+      .locator('dd').filter({ hasText: /^[1-9]\d*$/ }).waitFor()
     assert.equal(await retryBatchCheck.isEnabled(), true)
   } finally { rpcProxy.setOffline(false) }
   await ready(process.env.BLOCKCHAIN_RPC_URL, { jsonrpc: '2.0', id: 1, method: 'eth_chainId', params: [] })
@@ -1064,8 +1065,9 @@ async function main() {
   const recovered = await (await recovery).json()
   assert.equal(recovered.summary.verified, 1)
   assert.equal(recovered.details.find(item => item.id === correctedLog.id).currentIntegrity.verificationStatus, 'MATCH')
-  await batchCheck.locator('.stat-box.ok').getByText('1', { exact: true }).waitFor()
-  await batchCheck.locator('.border-success').getByText('Khớp dữ liệu', { exact: true }).first().waitFor()
+  await batchCheck.locator('.internal-counts > div').filter({ hasText: 'Khớp dữ liệu' })
+    .locator('dd').filter({ hasText: /^([1-9]\d*)\/\1$/ }).waitFor()
+  await batchCheck.locator('.verify-entry').getByText('Khớp dữ liệu', { exact: true }).first().waitFor()
 
   await page.goto(`${webUrl}/farms/${farm.id}/ponds/${pond.id}/batches/${batch.id}/logs?logId=${correctedLog.id}`)
   await page.locator('dialog.log-drawer[open]').getByRole('button', { name: 'Lịch sử', exact: true }).click()
@@ -1126,9 +1128,9 @@ async function main() {
   await page.getByRole('heading', { name: 'Báo cáo kết quả truy xuất' }).waitFor()
   await page.getByRole('navigation', { name: 'Các mục báo cáo' }).waitFor()
   assert.match(await page.getByRole('link', { name: /Danh sách lô hàng/ }).getAttribute('href'), /search=/)
-  await page.getByText('Hash hồ sơ thu hoạch khớp Blockchain', { exact: true }).waitFor()
-  await page.locator('.report-document').getByText('Khớp dữ liệu', { exact: true }).first().waitFor()
-  await page.locator('.report-document').getByText(/^Kiểm tra lúc/).first().waitFor()
+  const reportHarvest = page.locator('#report-proof .integrity-row').filter({ hasText: 'Hồ sơ lúc thu hoạch' })
+  await reportHarvest.getByText('Khớp dữ liệu', { exact: true }).waitFor()
+  await reportHarvest.getByText(/^Kiểm tra lúc/).waitFor()
   await page.setViewportSize({ width: 390, height: 844 })
   const reportBottomNav = page.locator('.farming-workspace .farmer-bottom-nav')
   await reportBottomNav.waitFor()
@@ -1166,10 +1168,10 @@ async function main() {
     await publicPage.goto(`${webUrl}/trace/${code}`)
     await publicPage.getByRole('heading', { name: 'Hành trình của sản phẩm' }).waitFor()
     await publicPage.locator('#verification > summary').click()
-    await publicPage.getByText('Đang đối soát thông tin thu hoạch.', { exact: true }).waitFor()
+    await publicPage.locator('#verification').getByText('Đang đối soát', { exact: true }).first().waitFor()
     await publicPage.evaluate(() => { window.qrLoaded = true })
   } finally { releaseRpc() }
-  await publicPage.getByText('Hồ sơ tại thời điểm thu hoạch khớp bằng chứng Blockchain.', { exact: true }).waitFor()
+  await publicPage.locator('#verification').getByText('Khớp dữ liệu', { exact: true }).first().waitFor()
   assert.equal(await publicPage.evaluate(() => window.qrLoaded), true)
   assert.ok(qrReads >= 2 && qrReads <= 6)
   publicPage.off('request', countReads)
@@ -1480,7 +1482,7 @@ async function main() {
   await publicPage.getByRole('heading', { name: 'Hành trình của sản phẩm' }).waitFor()
   assert.equal(await publicPage.locator('.report-document').count(), 0)
   await publicPage.locator('#verification > summary').click()
-  await publicPage.getByText('Hồ sơ tại thời điểm thu hoạch khớp bằng chứng Blockchain.', { exact: true }).waitFor()
+  await publicPage.locator('#verification').getByText('Khớp dữ liệu', { exact: true }).first().waitFor()
   await publicPage.goto(`${webUrl}/trace/${code}/report`)
   await publicPage.waitForURL(`${webUrl}/trace/${code}`)
   await publicPage.getByRole('heading', { name: 'QR đã được thu hồi' }).waitFor()

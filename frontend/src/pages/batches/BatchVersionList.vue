@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { formatVietnamDate as dateOnly } from '../../utils/vietnam-date'
 import { onBeforeUnmount, ref, watch } from 'vue'
-import { VaBadge, VaButton, VaCard, VaCardContent } from 'vuestic-ui'
+import { VaCard, VaCardContent } from 'vuestic-ui'
 import { SPECIES_LABELS, STATUS_LABELS, type BatchVersion } from '../../types'
 import BlockchainIntegrity from '../../components/BlockchainIntegrity.vue'
+import IntegrityRefreshAction from '../../components/IntegrityRefreshAction.vue'
 import { notify } from '../../components/feedback'
 import CopyCode from '../distributor/CopyCode.vue'
 
@@ -15,6 +16,7 @@ function reset() { ++request; checked.value = null; checking.value = false }
 watch(() => props.versions, reset)
 onBeforeUnmount(reset)
 async function verifyVersions() {
+  if (props.loading || checking.value) return
   const current = ++request
   checking.value = true
   try {
@@ -26,26 +28,25 @@ async function verifyVersions() {
     if (current === request) checking.value = false
   }
 }
-const recording = { SUCCESS: 'Đã ghi Blockchain', PENDING: 'Đang chờ ghi', FAILED: 'Ghi thất bại', UNKNOWN: 'Chưa có trạng thái ghi' }
 </script>
 
 <template>
         <div class="version-list" :aria-busy="checking">
-          <div v-if="versions.length">
-            <va-button preset="secondary" icon="sync" :loading="checking" :disabled="loading || checking" @click="verifyVersions">
-              {{ checked ? 'Kiểm tra lại Blockchain' : 'Kiểm tra Blockchain' }}
-            </va-button>
-          </div>
+          <header v-if="versions.length" class="version-heading">
+            <h3>Đối soát Blockchain</h3>
+            <IntegrityRefreshAction :checked="Boolean(checked)" :loading="checking" :disabled="loading" @refresh="verifyVersions" />
+          </header>
           <va-card v-for="version in checked ?? versions" :key="version.id" class="version-card">
             <va-card-content>
               <div class="version-heading">
                 <strong>Phiên bản {{ version.version_number }}</strong>
                 <time :datetime="version.created_at">{{ dateOnly(version.created_at) }}</time>
-                <va-badge :color="version.blockchain?.status === 'SUCCESS' ? 'success' : version.blockchain?.status === 'FAILED' ? 'danger' : 'warning'"
-                  :text="recording[version.integrity?.recordingStatus ?? version.blockchain?.status ?? 'UNKNOWN']" />
-              </div>
-              <div aria-live="polite">
-                <BlockchainIntegrity :check="version.integrity" :show-scope="true" />
+                <BlockchainIntegrity :check="version.integrity" :recording-status="version.blockchain?.status"
+                  show-scope show-recording compact>
+                  <template v-if="version.blockchain?.transaction_hash" #evidence>
+                    <span>Mã giao dịch</span><CopyCode :code="version.blockchain.transaction_hash" />
+                  </template>
+                </BlockchainIntegrity>
               </div>
               <p>{{ version.correction_reason || 'Dữ liệu được lưu trước lần đính chính đầu tiên' }}</p>
               <dl v-if="version.snapshot" class="version-details">
@@ -57,7 +58,6 @@ const recording = { SUCCESS: 'Đã ghi Blockchain', PENDING: 'Đang chờ ghi', 
                 <div><dt>Trạng thái</dt><dd>{{ STATUS_LABELS[version.snapshot.status] }}</dd></div>
                 <div><dt>Ghi chú</dt><dd>{{ version.snapshot.note || '—' }}</dd></div>
               </dl>
-              <CopyCode v-if="version.blockchain?.transaction_hash" :code="version.blockchain.transaction_hash" />
             </va-card-content>
           </va-card>
           <p v-if="!loading && !versions.length" class="text-secondary">Chưa có dữ liệu lịch sử.</p>
@@ -95,5 +95,6 @@ const recording = { SUCCESS: 'Đã ghi Blockchain', PENDING: 'Đang chờ ghi', 
 }
 
 
-.version-heading { flex-wrap: wrap; }
+.version-heading { flex-wrap: wrap; align-items: baseline; gap: .25rem .75rem; }
+.version-heading h3 { margin: 0; font-size: 1rem; }
 </style>

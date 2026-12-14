@@ -3,6 +3,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { api } from '../../api/client'
 import CopyCode from '../distributor/CopyCode.vue'
 import BlockchainIntegrity from '../../components/BlockchainIntegrity.vue'
+import IntegrityRefreshAction from '../../components/IntegrityRefreshAction.vue'
 import type { IntegrityDiagnostic } from '../../types/integrity'
 import AdminPage from './AdminPage.vue'
 import AdminResults from './AdminResults.vue'
@@ -33,13 +34,15 @@ const status = ref('')
 watch(() => [value('search'), value('status')], ([s, t]) => { search.value = s ?? ''; status.value = t ?? '' }, { immediate: true })
 const checks = reactive(new Map<string, { result?: IntegrityDiagnostic; busy?: boolean; error?: string }>())
 async function verify(event: Evidence) {
-  checks.set(event.event_id, { busy: true })
+  const previous = checks.get(event.event_id)
+  if (previous?.busy) return
+  checks.set(event.event_id, { busy: true, result: previous?.result })
   const request = checks.get(event.event_id)
   try {
     const result = await api.get<{ verification: IntegrityDiagnostic }>(`/admin/blockchain/${encodeURIComponent(event.event_id)}/verification`)
     if (checks.get(event.event_id) === request) checks.set(event.event_id, { result: result.verification })
   } catch (cause) {
-    if (checks.get(event.event_id) === request) checks.set(event.event_id, { error: errorText(cause) })
+    if (checks.get(event.event_id) === request) checks.set(event.event_id, { result: previous?.result, error: errorText(cause) })
   }
 }
 const hashLabels = { recomputed: 'Hash tính lại', source: 'Hash nghiệp vụ đã lưu', record: 'Hash bản ghi', onChain: 'Hash trên contract' }
@@ -91,16 +94,16 @@ function refresh() {
             <div aria-live="polite">
               <template v-if="checks.get(event.event_id)?.result">
                 <div v-for="result in diagnostics(event.event_id)" :key="result.scope.kind" class="verification-result">
-                  <BlockchainIntegrity :check="result" :show-scope="true" />
+                  <BlockchainIntegrity :check="result" show-scope compact>
+                    <template v-if="Object.values(result.hashes).some(Boolean)" #evidence>
+                      <div v-for="(title, key) in hashLabels" :key="key">
+                        <small v-if="result.hashes[key]">{{ title }}</small>
+                        <CopyCode v-if="result.hashes[key]" :code="result.hashes[key]" />
+                      </div>
+                    </template>
+                  </BlockchainIntegrity>
                   <BlockchainIntegrity v-if="result.scope.kind === 'RECORD_ONLY'"
-                    :comparison="result.recordComparison" label="Bản ghi và contract" />
-                  <details v-if="Object.values(result.hashes).some(Boolean)">
-                    <summary>Chi tiết hash</summary>
-                    <div v-for="(title, key) in hashLabels" :key="key">
-                      <small v-if="result.hashes[key]">{{ title }}</small>
-                      <CopyCode v-if="result.hashes[key]" :code="result.hashes[key]" />
-                    </div>
-                  </details>
+                    :comparison="result.recordComparison" label="Bản ghi và contract" compact />
                 </div>
                 <BlockchainIntegrity v-if="checks.get(event.event_id)?.result?.chainIntegrity"
                   :check="checks.get(event.event_id)?.result?.chainIntegrity" show-scope />
@@ -109,12 +112,11 @@ function refresh() {
                 <BlockchainIntegrity v-if="checks.get(event.event_id)?.result?.receiptIntegrity"
                   :check="checks.get(event.event_id)?.result?.receiptIntegrity" show-scope />
               </template>
-              <p v-else-if="checks.get(event.event_id)?.error" class="admin-error">{{ checks.get(event.event_id)?.error }}</p>
-              <BlockchainIntegrity v-else />
+              <BlockchainIntegrity v-else-if="!checks.get(event.event_id)?.busy && !checks.get(event.event_id)?.error" compact />
+              <p v-if="checks.get(event.event_id)?.error" class="admin-error">{{ checks.get(event.event_id)?.error }}</p>
             </div>
-            <button class="verify-button" type="button" :disabled="checks.get(event.event_id)?.busy" @click="verify(event)">
-              {{ checks.get(event.event_id)?.busy ? 'Đang kiểm tra…' : checks.get(event.event_id)?.result ? 'Kiểm tra lại' : 'Kiểm tra Blockchain' }}
-            </button>
+            <IntegrityRefreshAction class="verify-button" :checked="Boolean(checks.get(event.event_id)?.result)"
+              :loading="checks.get(event.event_id)?.busy" @refresh="verify(event)" />
           </td>
         </tr></tbody>
       </table></div>

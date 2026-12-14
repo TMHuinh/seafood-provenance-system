@@ -3,6 +3,38 @@ import assert from 'node:assert/strict'
 import { summarizeLogs } from '../src/pages/trace/trace-logs.ts'
 import { traceSourceTarget } from '../src/pages/trace/trace-sources.ts'
 import { finishVerification, refreshVerification } from '../src/pages/trace/trace-verification.ts'
+import { traceIntegritySummary } from '../src/pages/trace/trace-integrity-summary.ts'
+import { integrityCounts, integrityState } from '../src/components/integrity-status.ts'
+
+test('public integrity totals count distinct scopes and keep a historical mismatch visible', () => {
+  const check = verificationStatus => ({ verificationStatus })
+  const { groups, statuses } = traceIntegritySummary({
+    originIntegrity: check('MATCH'),
+    harvestIntegrity: check('MATCH'),
+    proof: { status: 'MATCH' },
+    batchIntegrity: check('VERIFYING'),
+    harvestCurrentIntegrity: check('MATCH'),
+    logs: [{
+      integrity: check('MATCH'), currentIntegrity: check('MATCH'),
+      history: { versions: [
+        { status: 'ACTIVE', integrity: check('MATCH') },
+        { status: 'SUPERSEDED', integrity: check('MISMATCH') },
+      ] },
+    }],
+    transports: [{
+      chainIntegrity: check('MATCH'), receiptIntegrity: check('UNAVAILABLE'),
+      receiptConfirmationIntegrity: check('MATCH'), events: [{ integrity: check('MATCH') }],
+    }],
+    packaging: [{ integrity: check('PENDING') }],
+  })
+  assert.equal(statuses.length, 10)
+  assert.deepEqual(integrityCounts(statuses), {
+    MATCH: 6, VERIFYING: 1, MISMATCH: 1, PENDING: 1, UNAVAILABLE: 1, UNCHECKED: 0,
+  })
+  assert.deepEqual(groups.map(({ statuses }) => integrityState(statuses)), [
+    'VERIFYING', 'MISMATCH', 'MATCH', 'UNAVAILABLE', 'PENDING',
+  ])
+})
 
 test('polling stops on a final result and respects the retry budget', async () => {
   const pending = { status: 'ACTIVE', trace: { verificationPending: true } }

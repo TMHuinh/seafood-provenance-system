@@ -20,11 +20,15 @@ const imports = {
   '../../components/LotPackagingDetails.vue': moduleUrl(`import {h} from ${JSON.stringify(vueUrl)}; export default { props: ['items'], render() { return h('p', this.items.map(item => item.inspectionResult).join(', ')); } };`),
   'vuestic-ui': moduleUrl(`import {h,defineComponent} from ${JSON.stringify(vueUrl)}; const wrap = tag => defineComponent({setup(_, {attrs,slots}) { return () => h(tag,attrs,slots.default?.()); }}); export const VaButton=wrap('button'), VaAlert=wrap('aside'), VaBadge={props:['text'],render(){return h('span',this.text)}};`),
 }
-const badge = await readFile(new URL('../src/components/BlockchainIntegrity.vue', import.meta.url), 'utf8')
-imports['../../components/BlockchainIntegrity.vue'] = moduleUrl(transpile(compileScript(parse(badge).descriptor,
-  { id: 'report-integrity-test', inlineTemplate: true }).content)
-  .replace(/(from\s+)(['"])([^'"]+)\2/g, (_, prefix, quote, name) => `${prefix}${quote}${
-    imports[name] ?? new URL('../src/utils/vietnam-date.ts', import.meta.url).href}${quote}`))
+async function compileIntegrityComponent(file) {
+  const source = await readFile(new URL(`../src/components/${file}`, import.meta.url), 'utf8')
+  return moduleUrl(transpile(compileScript(parse(source).descriptor, { id: file, inlineTemplate: true }).content)
+    .replace(/from (['"])([^'"]+)\1/g, (_, quote, name) => `from ${quote}${imports[name]}${quote}`))
+}
+imports['./integrity-status'] = new URL('../src/components/integrity-status.ts', import.meta.url).href
+imports['../utils/vietnam-date'] = new URL('../src/utils/vietnam-date.ts', import.meta.url).href
+imports['./IntegrityStatus.vue'] = await compileIntegrityComponent('IntegrityStatus.vue')
+imports['../../components/BlockchainIntegrity.vue'] = await compileIntegrityComponent('BlockchainIntegrity.vue')
 const source = await readFile(new URL('../src/pages/lots/LotReportPage.vue', import.meta.url), 'utf8')
 const compiled = compileScript(parse(source).descriptor, { id: 'report-test', inlineTemplate: true })
 const js = transpile(compiled.content).replace(/import ['"]\.\/report-print\.css['"];?/, '')
@@ -124,7 +128,7 @@ test('print document contains the four integrity states and the recorded check t
   try {
     await settle()
     const document = nodes(view.root).find(item => item.props.class === 'report-document')
-    for (const label of ['Khớp dữ liệu', 'Sai lệch dữ liệu', 'Đang chờ Blockchain', 'Không thể xác thực',
+    for (const label of ['Khớp dữ liệu', 'Sai lệch dữ liệu', 'Chưa ghi Blockchain', 'Không thể xác thực',
       'Kiểm tra lúc', 'Dữ liệu lô hoặc lần thu hiện tại khác hồ sơ lúc thu hoạch.']) assert.ok(text(document).includes(label), label)
     printButton(view.root).props.onClick()
     assert.equal(view.prints(), 1)

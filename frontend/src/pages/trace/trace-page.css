@@ -239,58 +239,60 @@ summary {
   width: 18px;
   height: 18px;
 }
-.proof-summary {
-  display: flex;
+.trust-summary {
+  margin: 12px 0 20px;
+  padding: 0 16px;
+  border: 1px solid var(--app-line);
+  border-radius: 16px;
+  background: var(--app-surface);
+}
+.trust-summary > summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
-  margin: 12px 0 19px;
-  padding: 3px 12px;
-  min-height: 48px;
-  border: 1px solid var(--app-line);
-  border-radius: 12px;
-  color: var(--app-warning);
-  background: var(--app-warning-soft);
-  font-size: 13px;
+  padding: 12px 0;
+  list-style: none;
+  cursor: pointer;
 }
-.proof-summary[data-status='MATCH'] {
-  background: var(--app-success-soft);
-  color: var(--app-success);
-}
-.proof-summary[data-status='MISMATCH'] {
-  background: var(--app-danger-soft);
-  color: var(--app-danger);
-}
-.stamp {
+.trust-summary > summary::-webkit-details-marker { display: none; }
+.trust-summary > summary b { display: block; font-size: 1rem; }
+.trust-summary > summary small { display: block; color: var(--app-muted); font-size: .8125rem; line-height: 1.4; }
+.trust-summary > summary .chevron { color: var(--app-muted); }
+.trust-summary[open] > summary .chevron { transform: rotate(180deg); }
+.trust-icon, .group-icon {
   display: grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  background: var(--app-surface);
   flex: none;
 }
-.stamp svg {
-  width: 18px;
-  height: 18px;
-}
-[data-status='MATCH'] .stamp {
-  background: var(--app-success);
+.trust-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: var(--app-primary-dark);
   color: var(--app-surface);
 }
-.proof-summary a {
-  margin-inline-start: auto;
-  display: flex;
+.trust-body { display: grid; gap: 14px; padding: 14px 0 12px; border-top: 1px solid var(--app-line); }
+.trust-groups { margin: 0; padding: 8px 0; border-block: 1px solid var(--app-line); list-style: none; }
+.trust-groups a {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: 6px;
+  gap: 4px 8px;
   min-height: 44px;
-  flex: none;
-  font-weight: 700;
-  font-size: 12px;
+  border-radius: 6px;
+  color: var(--app-ink);
+  font-size: .875rem;
+  line-height: 1.35;
+  text-decoration: none;
 }
-.proof-summary a svg {
-  width: 17px;
-  height: 17px;
-}
+.trust-groups a:hover { background: var(--app-canvas); }
+.trust-groups b { font-weight: 600; }
+.trust-groups .integrity-status { justify-self: end; }
+.group-icon { width: 28px; height: 28px; border-radius: 7px; background: var(--app-primary-soft); color: var(--app-primary-dark); }
+.group-icon svg { width: 16px; height: 16px; }
+.trust-note { display: flex; gap: 8px; align-items: baseline; margin: 0; color: var(--app-muted); font-size: .8125rem; line-height: 1.45; }
+.trust-note .material-icons { flex: none; font-size: .875rem; }
 .trace-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 320px;
@@ -579,6 +581,12 @@ summary {
   color: var(--app-muted);
   font-size: 12px;
 }
+.event-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 2px 12px; flex-wrap: wrap; }
+.event-heading > div:first-child { min-width: 0; }
+.log-actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; }
+.log-actions .version-history { margin-top: 0; min-width: 0; }
+.log-actions .version-history[open] { flex-basis: 100%; }
+.log-actions .log-proof:not([open]) { margin-inline-start: auto; }
 .version-history {
   margin-top: 8px;
 }
@@ -737,7 +745,6 @@ summary {
   }
   .public-label,
   .lot-code button span,
-  .proof-summary a span,
   .art-brand {
     display: none;
   }
@@ -825,19 +832,9 @@ summary {
     width: 44px;
     justify-content: center;
   }
-  .proof-summary {
-    padding: 2px 9px;
-    margin: 9px 0 15px;
-    font-size: 11.5px;
-  }
-  .proof-summary a {
-    width: 44px;
-    justify-content: center;
-  }
-  .stamp {
-    width: 28px;
-    height: 28px;
-  }
+  .trust-summary { margin: 9px 0 15px; padding-inline: 12px; }
+  .trust-icon { width: 36px; height: 36px; }
+  .trust-groups .integrity-status { max-width: 8rem; }
   .compact-title {
     margin-bottom: 8px;
   }

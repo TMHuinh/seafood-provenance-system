@@ -7,7 +7,7 @@ function integrityKey(row) {
     .concat([row.verificationStatus ?? null, row.changeVerificationStatus ?? null])
 }
 
-const state = (...checks) => ['MISMATCH', 'UNAVAILABLE', 'PENDING'].find(status => checks.includes(status))
+const state = (...checks) => ['MISMATCH', 'UNAVAILABLE', 'VERIFYING', 'PENDING'].find(status => checks.includes(status))
   ?? (checks.includes('MATCH') ? 'MATCH' : 'UNAVAILABLE')
 const logState = row => state(row.verificationStatus, row.currentIntegrity?.verificationStatus)
 const packageState = row => state(row.verificationStatus, row.receiptIntegrity?.verificationStatus)

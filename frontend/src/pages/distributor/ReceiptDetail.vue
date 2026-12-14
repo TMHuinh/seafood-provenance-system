@@ -57,7 +57,6 @@ const eventLabels: Record<string, string> = {
   CHECKPOINT: 'Điểm kiểm tra', RECIPIENT_ASSIGNED: 'Gán tổ chức nhận', TRACKING_UPDATE: 'Cập nhật hành trình',
   DELIVERY_REPORTED: 'Báo giao', DELIVERED: 'Xác nhận nhận hàng', CANCELLED: 'Hủy chuyến', REJECTED: 'Từ chối nhận',
 }
-const recordingLabels = { SUCCESS: 'Đã ghi Blockchain', FAILED: 'Ghi Blockchain thất bại', PENDING: 'Đang chờ ghi' }
 const tracking: Record<string, string> = {
   PICKED_UP: 'Đã lấy hàng', IN_TRANSIT: 'Đang trên đường', AT_SORTING_FACILITY: 'Đến trung chuyển',
   DEPARTED_FACILITY: 'Rời trung chuyển', OUT_FOR_DELIVERY: 'Đang giao',
@@ -174,9 +173,11 @@ onScopeDispose(() => { version++ })
             <ol v-if="trip.events?.length" class="timeline">
               <li v-for="event in trip.events" :key="event.id">
                 <time :datetime="event.occurred_at">{{ date(event.occurred_at, true) }}</time>
-                <strong>{{ tracking[String(event.payload.trackingStatus)] || eventLabels[event.event_type] || event.event_type }}</strong>
-                <BlockchainIntegrity :check="integrity?.events.find(check => check.eventId === event.event_id)?.integrity" />
-                <small>{{ recordingLabels[event.blockchain_status] || 'Chưa có trạng thái ghi' }}</small>
+                <div class="event-heading">
+                  <strong>{{ tracking[String(event.payload.trackingStatus)] || eventLabels[event.event_type] || event.event_type }}</strong>
+                  <BlockchainIntegrity :check="integrity?.events.find(check => check.eventId === event.event_id)?.integrity"
+                    :recording-status="event.blockchain_status" show-recording compact />
+                </div>
                 <p v-if="event.payload.location">{{ event.payload.location }}</p>
                 <p v-if="event.payload.temperature != null">{{ event.payload.temperature }} °C</p>
                 <p v-if="event.payload.note">{{ event.payload.note }}</p>
@@ -211,6 +212,7 @@ dd { margin: 5px 0 0; color: var(--app-ink); font-size: 13px; font-weight: 650; 
 .timeline { display: grid; list-style: none; margin: 0; padding: 0; }
 .timeline li { position: relative; display: grid; gap: 4px; padding: 0 0 18px 22px; border-left: 1px solid var(--app-line); }
 .timeline li::before { position: absolute; top: 4px; left: -5px; width: 9px; height: 9px; border: 2px solid #fff; border-radius: 50%; background: var(--app-primary); box-shadow: 0 0 0 1px var(--app-primary); content: ''; }
+.event-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 .75rem; }
 .timeline li:last-child { border-left-color: transparent; }
 .timeline strong { font-size: 13px; }
 .timeline p,.delivery p { color: var(--app-muted); font-size: 12px; }

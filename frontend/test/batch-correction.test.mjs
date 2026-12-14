@@ -94,19 +94,27 @@ async function compileComponent(path, dependencies) {
     `from ${JSON.stringify(dependencies[specifier] ?? import.meta.resolve(specifier))}`))
 }
 
-function integrityBadge() {
-  const badge = moduleUrl(`import { h } from '${import.meta.resolve('vue')}';
-    export const VaBadge = { props: ['text'], render() { return h('span', this.text) } }`)
-  return compileComponent('../src/components/BlockchainIntegrity.vue', {
-    'vuestic-ui': badge, '../utils/vietnam-date': new URL('../src/utils/vietnam-date.ts', import.meta.url).href,
-  })
-}
+const integrityStatusModule = new URL('../src/components/integrity-status.ts', import.meta.url).href
+const integrityDateModule = new URL('../src/utils/vietnam-date.ts', import.meta.url).href
+const integrityStatus = await compileComponent('../src/components/IntegrityStatus.vue', { './integrity-status': integrityStatusModule })
+const integrityRow = await compileComponent('../src/components/BlockchainIntegrity.vue', {
+  './IntegrityStatus.vue': integrityStatus, '../utils/vietnam-date': integrityDateModule,
+})
+const integrityAction = await compileComponent('../src/components/IntegrityRefreshAction.vue', { 'vuestic-ui': wrappers })
+const integritySummary = await compileComponent('../src/components/IntegritySummary.vue', {
+  './IntegrityStatus.vue': integrityStatus, './integrity-status': integrityStatusModule,
+})
+const integrityPanel = await compileComponent('../src/components/IntegrityPanel.vue', {
+  './BlockchainIntegrity.vue': integrityRow, './IntegrityStatus.vue': integrityStatus,
+  './IntegritySummary.vue': integritySummary, '../utils/vietnam-date': integrityDateModule,
+})
 
 test('batch history keeps recording and integrity badges separate and retries on demand', async () => {
   const date = new URL('../src/utils/vietnam-date.ts', import.meta.url).href
   const list = await compileComponent('../src/pages/batches/BatchVersionList.vue', {
     'vuestic-ui': wrappers, '../../utils/vietnam-date': date, '../../types': typesUrl,
-    '../../components/BlockchainIntegrity.vue': await integrityBadge(), '../distributor/CopyCode.vue': stub,
+    '../../components/BlockchainIntegrity.vue': integrityRow, '../distributor/CopyCode.vue': stub,
+    '../../components/IntegrityRefreshAction.vue': integrityAction,
     '../../components/feedback': new URL('../src/components/feedback.ts', import.meta.url).href,
   })
   const { default: BatchVersionList } = await import(list)
@@ -329,6 +337,7 @@ test('log warnings stay on the affected row and only block confirmation', async 
     './batch-lifecycle': new URL('../src/pages/batches/batch-lifecycle.ts', import.meta.url).href,
     './farming-log-permissions': new URL('../src/pages/batches/farming-log-permissions.ts', import.meta.url).href,
     './farming-log-details': moduleUrl('export const detailsRows = () => []'),
+    '../../components/integrity-status': integrityStatusModule,
     '../../components/feedback': new URL('../src/components/feedback.ts', import.meta.url).href,
     '../../components/PageHeader.vue': pageHeader, '../../components/CollectionToolbar.vue': collection,
     '../../components/farming/FarmerHero.vue': pageHeader,
@@ -377,7 +386,7 @@ test('farmer verifies the harvest snapshot and current lot via the scoped API', 
   const lotUtils = await readFile(new URL('../src/pages/lots/lot-utils.ts', import.meta.url), 'utf8')
   const imports = {
     vue: import.meta.resolve('vue'), 'vuestic-ui': wrappers, '../../types': typesUrl,
-    '../../components/BlockchainIntegrity.vue': await integrityBadge(),
+    '../../components/IntegrityPanel.vue': integrityPanel, '../../components/IntegrityRefreshAction.vue': integrityAction,
     '../../utils/vietnam-date': dateUrl,
     '../lots/lot-utils': moduleUrl(transpile(lotUtils).replace('../../utils/vietnam-date', dateUrl)),
     './batch-lifecycle': new URL('../src/pages/batches/batch-lifecycle.ts', import.meta.url).href,
@@ -416,12 +425,17 @@ test('farmer verifies the harvest snapshot and current lot via the scoped API', 
   try {
     app.mount(root)
     await settle()
-    assert.match(content(root), /Chưa xác thực/)
+    assert.match(content(root), /Đối soát Blockchain/)
+    assert.doesNotMatch(content(root), /Khớp dữ liệu/)
     assert.equal(paths.length, 1)
-    const verify = () => nodes(root).find(el => el.type === 'button' && /Kiểm tra Blockchain|Kiểm tra lại/.test(content(el))).props.onClick()
+    const verify = async () => {
+      nodes(root).find(el => el.type === 'button' && /Kiểm tra Blockchain|Kiểm tra lại/.test(content(el))).props.onClick()
+      await settle()
+    }
     await verify()
     assert.deepEqual(paths.slice(1), ['/farms/farm/ponds/pond/batches/batch/lots/lot-a/verification'])
-    assert.match(content(root), /Hồ sơ lúc thu hoạchKhớp dữ liệu/)
+    const snapshot = nodes(root).find(el => el.type === 'summary' && content(el).includes('Hồ sơ lúc thu hoạch'))
+    assert.match(content(snapshot), /Khớp dữ liệu/)
     assert.match(content(root), /Sai lệch dữ liệu/)
     assert.match(content(root), /06\/12\/2026 21:04/)
     assert.doesNotMatch(content(root), /private-hash|stored-hash/)
@@ -430,7 +444,7 @@ test('farmer verifies the harvest snapshot and current lot via the scoped API', 
     assert.match(content(root), /Khớp dữ liệu/)
     proofStatus = 'PENDING'
     await verify()
-    assert.match(content(root), /Đang chờ Blockchain/)
+    assert.match(content(root), /Chưa ghi Blockchain/)
     proofStatus = 'ERROR'
     await verify()
     assert.ok(toasts.value.some(toast => toast.message.includes('Không thể xác thực hồ sơ thu hoạch')))
@@ -445,14 +459,13 @@ test('farmer transport timeline shows recorded states and delivery evidence with
   const source = await readFile(new URL('../src/pages/batches/LotTransportPanel.vue', import.meta.url), 'utf8')
   const compiled = compileScript(parse(source).descriptor, { id: 'lot-transport', inlineTemplate: true })
   const dateUrl = new URL('../src/utils/vietnam-date.ts', import.meta.url).href
-  const checkUrl = await integrityBadge()
   const feedbackUrl = new URL('../src/components/feedback.ts', import.meta.url).href
   const lotUtils = await readFile(new URL('../src/pages/lots/lot-utils.ts', import.meta.url), 'utf8')
   const imports = {
     vue: import.meta.resolve('vue'), 'vuestic-ui': wrappers,
-    '../../components/BlockchainIntegrity.vue': checkUrl,
+    '../../components/BlockchainIntegrity.vue': integrityRow,
     '../../components/TransportIntegrityCheck.vue': await compileComponent('../src/components/TransportIntegrityCheck.vue', {
-      'vuestic-ui': wrappers, './BlockchainIntegrity.vue': checkUrl, './feedback': feedbackUrl, '../api/client': data,
+      './IntegrityPanel.vue': integrityPanel, './IntegrityRefreshAction.vue': integrityAction, './feedback': feedbackUrl, '../api/client': data,
     }),
     '../../utils/vietnam-date': dateUrl,
     '../lots/lot-utils': moduleUrl(transpile(lotUtils).replace('../../utils/vietnam-date', dateUrl)),
@@ -505,7 +518,8 @@ test('farmer transport timeline shows recorded states and delivery evidence with
     await verify.props.onClick()
     await settle()
     assert.equal(paths.at(-1), '/farms/farm/ponds/pond/batches/batch/lots/lot/transports/trip/verification')
-    assert.match(content(timeline), /Toàn chuỗi vận chuyểnSai lệch dữ liệu/)
+    const chain = nodes(timeline).find(el => el.type === 'summary' && content(el).includes('Toàn chuỗi vận chuyển'))
+    assert.match(content(chain), /Sai lệch dữ liệu/)
     assert.match(content(timeline), /Khớp dữ liệu/)
   } finally {
     app.unmount()

@@ -3,7 +3,7 @@ const { readProofs } = require('./integrity.repository')
 
 const equalHash = (a, b) => isHash(a) && isHash(b) && a.toLowerCase() === b.toLowerCase()
 
-async function verifyIntegrity(source, { record, queuedStatus } = {}, read = readIntegrityHash) {
+async function verifyIntegrity(source, { record, queuedStatus } = {}, read = readIntegrityHash, progressive) {
   queuedStatus ??= source.queuedStatus
   const recordingStatus = record?.status ?? queuedStatus ?? null
   const result = {
@@ -27,12 +27,14 @@ async function verifyIntegrity(source, { record, queuedStatus } = {}, read = rea
       source.storedContract.toLowerCase() !== record.contract_address.toLowerCase()) {
     return finish('MISMATCH', 'RECORD_METADATA_MISMATCH')
   }
-  if (!record || !isHash(record.data_hash)) {
-    comparison(recordingStatus === 'PENDING' ? 'PENDING' : 'UNAVAILABLE',
-      record ? 'RECORD_HASH_INVALID' : 'RECORD_MISSING')
-  } else if (!record.chain_id || !record.contract_address) {
-    comparison(recordingStatus === 'PENDING' ? 'PENDING' : 'UNAVAILABLE', 'CHAIN_METADATA_MISSING')
-  } else {
+  async function compareChain() {
+    if (!record || !isHash(record.data_hash)) {
+      return comparison(recordingStatus === 'PENDING' ? 'PENDING' : 'UNAVAILABLE',
+        record ? 'RECORD_HASH_INVALID' : 'RECORD_MISSING')
+    }
+    if (!record.chain_id || !record.contract_address) {
+      return comparison(recordingStatus === 'PENDING' ? 'PENDING' : 'UNAVAILABLE', 'CHAIN_METADATA_MISSING')
+    }
     try {
       const observed = await read(record.event_id, record.contract_address, record.chain_id)
       if (!observed) comparison('UNAVAILABLE', 'CHAIN_PROOF_MISSING')
@@ -42,9 +44,13 @@ async function verifyIntegrity(source, { record, queuedStatus } = {}, read = rea
         const match = equalHash(observed, record.data_hash)
         comparison(match ? 'MATCH' : 'MISMATCH', match ? null : 'RECORD_CHAIN_MISMATCH')
       }
-    } catch (error) { comparison('UNAVAILABLE', error.integrityReason ?? 'RPC_UNAVAILABLE') }
+    } catch (error) {
+      const reason = error.integrityReason ?? 'RPC_UNAVAILABLE'
+      comparison(reason === 'VERIFICATION_IN_PROGRESS' ? 'VERIFYING' : 'UNAVAILABLE', reason)
+    }
   }
 
+  if (!progressive) await compareChain()
   if (source.unavailable || !source.hashes?.size) return finish('UNAVAILABLE', source.unavailable ?? 'PAYLOAD_UNAVAILABLE')
   const matchingHash = [...source.hashes].find(hash => equalHash(hash, record?.data_hash))
   if (record && isHash(record.data_hash) && !matchingHash) return finish('MISMATCH', 'PAYLOAD_HASH_MISMATCH')
@@ -57,6 +63,7 @@ async function verifyIntegrity(source, { record, queuedStatus } = {}, read = rea
     : ![...source.hashes].some(hash => equalHash(hash, source.storedHash)))) {
     return finish('MISMATCH', 'SOURCE_HASH_MISMATCH')
   }
+  if (progressive) await compareChain()
   if (result.recordComparison.status === 'MISMATCH') return finish('MISMATCH', result.recordComparison.reason)
   if (recordingStatus === 'PENDING') return finish('PENDING', 'AWAITING_RECORDING')
   if (recordingStatus === 'FAILED' && ['FAILED', 'PENDING'].includes(queuedStatus)) {
@@ -65,6 +72,9 @@ async function verifyIntegrity(source, { record, queuedStatus } = {}, read = rea
   if (recordingStatus !== 'SUCCESS') {
     return finish('UNAVAILABLE', recordingStatus === 'FAILED' ? 'RECORDING_FAILED' : 'RECORD_MISSING')
   }
+  if (result.recordComparison.status === 'VERIFYING') {
+    return { ...result, verificationStatus: 'VERIFYING', reason: result.recordComparison.reason }
+  }
   return finish(result.recordComparison.status, result.recordComparison.reason)
 }
 
@@ -72,7 +82,7 @@ function presentIntegrity({ hashes: _hashes, recordComparison: _comparison, ...r
   return result
 }
 
-async function verifyProofs(tasks, proofs, read) {
+async function verifyProofs(tasks, proofs, read, progressive) {
   const checks = new Array(tasks.length)
   let next = 0
   // A batch submits at most one proof per worker to the shared RPC reader.
@@ -81,7 +91,7 @@ async function verifyProofs(tasks, proofs, read) {
       const index = next++
       const { source, id } = tasks[index]
       const evidence = proofs.get(id)
-      const result = await verifyIntegrity(source, evidence, read)
+      const result = await verifyIntegrity(source, evidence, read, progressive)
       checks[index] = { result, record: evidence?.record ?? null }
     }
   }))

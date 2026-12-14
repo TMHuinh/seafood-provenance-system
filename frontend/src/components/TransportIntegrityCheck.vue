@@ -1,15 +1,28 @@
 <script setup lang="ts">
-import { onScopeDispose, ref, watch } from 'vue'
-import { VaButton } from 'vuestic-ui'
-import BlockchainIntegrity from './BlockchainIntegrity.vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
+import IntegrityPanel from './IntegrityPanel.vue'
+import IntegrityRefreshAction from './IntegrityRefreshAction.vue'
 import { notify } from './feedback'
 import { api } from '../api/client'
 import type { TransportIntegrity } from '../types/integrity'
+import type { IntegrityGroup } from './integrity-status'
 
 const props = defineProps<{ path: string; subject: object }>()
 const emit = defineEmits<{ checked: [value: TransportIntegrity | undefined] }>()
 const check = ref<TransportIntegrity>()
 const loading = ref(false)
+const groups = computed<IntegrityGroup[]>(() => {
+  const result = check.value
+  if (!result) return []
+  const checks = [{ check: result.chain }, { check: result.current }]
+  if (result.receipt) checks.push({ check: result.receipt })
+  const groups: IntegrityGroup[] = [{ label: 'Vận chuyển & giao nhận', checks }]
+  if (result.packaging) groups.push({
+    label: 'Đóng gói & kiểm định',
+    checks: [{ check: result.packaging.snapshot, showRecording: true }, { check: result.packaging.receipt }],
+  })
+  return groups
+})
 let version = 0
 function clear() {
   ++version
@@ -37,22 +50,9 @@ async function verify() {
 </script>
 
 <template>
-  <div class="transport-integrity" :aria-busy="loading">
-    <VaButton preset="secondary" icon="sync" :loading="loading" :disabled="loading" @click="verify">
-      {{ check ? 'Kiểm tra lại Blockchain' : 'Kiểm tra Blockchain' }}
-    </VaButton>
-    <div v-if="check" aria-live="polite">
-      <BlockchainIntegrity :check="check.chain" show-scope />
-      <BlockchainIntegrity :check="check.current" show-scope />
-      <BlockchainIntegrity v-if="check.receipt" :check="check.receipt" show-scope />
-      <template v-if="check.packaging">
-        <BlockchainIntegrity :check="check.packaging.snapshot" show-scope show-recording />
-        <BlockchainIntegrity :check="check.packaging.receipt" show-scope />
-      </template>
-    </div>
-  </div>
+  <IntegrityPanel description="Tính toàn vẹn dữ liệu chuyến hàng" :groups="groups" :loading="loading">
+    <template #action>
+      <IntegrityRefreshAction :checked="Boolean(check)" :loading="loading" @refresh="verify" />
+    </template>
+  </IntegrityPanel>
 </template>
-
-<style scoped>
-.transport-integrity { display: grid; justify-items: start; gap: 0.45rem; padding-block: 0.4rem; }
-</style>

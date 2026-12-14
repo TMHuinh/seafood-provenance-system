@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { VaBadge } from 'vuestic-ui'
+import IntegrityStatus from './IntegrityStatus.vue'
 import { formatVietnamDate } from '../utils/vietnam-date'
 import type { IntegrityResult } from '../types/integrity'
 import type { VerificationStatus } from '../types/trace'
 
+defineSlots<{ evidence?: () => unknown }>()
 const props = defineProps<{
   check?: IntegrityResult | null
   comparison?: { status: VerificationStatus; reason: string | null }
@@ -12,15 +13,11 @@ const props = defineProps<{
   showScope?: boolean
   showRecording?: boolean
   compact?: boolean
+  inline?: boolean
+  status?: VerificationStatus | 'MISSING'
+  recordingStatus?: string | null
 }>()
 
-const badges = {
-  MATCH: ['Khớp dữ liệu', 'success'],
-  MISMATCH: ['Sai lệch dữ liệu', 'danger'],
-  PENDING: ['Đang chờ Blockchain', 'warning'],
-  UNAVAILABLE: ['Không thể xác thực', 'warning'],
-  UNCHECKED: ['Chưa xác thực', 'secondary'],
-}
 const reasons: Record<string, string> = {
   RECORD_MISSING: 'Chưa có bản ghi bằng chứng.',
   RECORD_HASH_INVALID: 'Hash bản ghi thiếu hoặc sai định dạng.',
@@ -42,6 +39,7 @@ const reasons: Record<string, string> = {
   VERSION_LINK_MISMATCH: 'Liên kết hoặc số phiên bản không khớp.',
   CURRENT_VERSION_MISSING: 'Thiếu phiên bản xác nhận của nhật ký.',
   RECORDING_FAILED: 'Giao dịch ghi Blockchain đã thất bại.',
+  AWAITING_RECORDING: 'Thông tin chưa ghi Blockchain.',
   AWAITING_RETRY: 'Lần ghi gần nhất thất bại và đang chờ thử lại.',
   HARVEST_EVIDENCE_ONLY: 'Phiên bản tham chiếu bằng chứng thu hoạch.',
   RESOLVER_UNSUPPORTED: 'Nghiệp vụ này chưa có đối soát nội dung.',
@@ -65,6 +63,7 @@ const reasons: Record<string, string> = {
   PACKAGING_RECEIPT_UNAVAILABLE: 'Thiếu bằng chứng thực nhận để đối chiếu đóng gói.',
   DEPENDENT_PROOF_MISMATCH: 'Bằng chứng liên quan có sai lệch.',
   DOSSIER_DEADLINE: 'Chưa hoàn tất đối chiếu trong thời gian tải hồ sơ.',
+  VERIFICATION_REFRESH_FAILED: 'Chưa nhận được kết quả đối soát.',
   PROOF_RECORDS_UNAVAILABLE: 'Tạm thời không đọc được bản ghi bằng chứng.',
   HISTORICAL_BATCH_UNAVAILABLE: 'Chưa có proof riêng cho phiên bản vụ nuôi lúc thu hoạch.',
   HISTORICAL_BATCH_MISMATCH: 'Thông tin vụ trong hồ sơ thu hoạch khác phiên bản tương ứng.',
@@ -80,6 +79,7 @@ const scopes: Record<string, string> = {
   HARVEST_CURRENT: 'Dữ liệu thu hoạch hiện tại',
   HARVEST_ORIGIN: 'Nguồn gốc tại thời điểm thu hoạch',
   TRACE_BATCH: 'Thông tin vụ lúc thu hoạch',
+  RECORD_ONLY: 'Bằng chứng trên chuỗi',
   RECEIPT_CONFIRMATION: 'Xác nhận của bên nhận',
   TRANSPORT_EVENT: 'Mốc vận chuyển',
   TRANSPORT_CHAIN: 'Toàn chuỗi vận chuyển',
@@ -101,29 +101,84 @@ const fields: Record<string, string> = {
   receiverConfirmation: 'Xác nhận nhận hàng', cancellationReason: 'Lý do hủy',
   packagedDate: 'Ngày đóng gói', inspectionDate: 'Ngày kiểm định',
 }
-const recording = { SUCCESS: 'Đã ghi Blockchain', PENDING: 'Đang chờ ghi', FAILED: 'Ghi Blockchain thất bại' }
-const status = computed(() => props.comparison?.status ?? props.check?.verificationStatus ?? 'UNCHECKED')
+const recording: Record<string, string> = { SUCCESS: 'Đã ghi Blockchain', PENDING: 'Đang chờ ghi', FAILED: 'Ghi Blockchain thất bại' }
+const status = computed(() => props.status === 'MISSING' ? 'PENDING'
+  : props.comparison?.status ?? props.check?.verificationStatus ?? props.status ?? 'UNCHECKED')
 const kind = computed(() => props.check?.scope.kind ?? '')
-const reason = computed(() => reasons[props.comparison?.reason ?? props.check?.reason ?? ''])
-const badge = computed(() => {
-  if (props.comparison && status.value === 'MATCH') return ['Hash khớp', 'success']
-  if (props.comparison && status.value === 'MISMATCH') return ['Hash sai lệch', 'danger']
-  return badges[status.value]
+const referenceOnly = computed(() => kind.value === 'HARVEST_EVIDENCE' && !props.check?.scope.fields?.length && status.value !== 'MISMATCH')
+const title = computed(() => props.label ?? (props.showScope ? scopes[kind.value] : undefined))
+const statusLabel = computed(() => {
+  if (props.comparison && status.value === 'MATCH') return 'Hash khớp'
+  if (props.comparison && status.value === 'MISMATCH') return 'Hash sai lệch'
+  if (referenceOnly.value) return 'Tham chiếu thu hoạch'
+})
+const metadata = computed(() => {
+  const record = props.check?.recordingStatus ?? props.recordingStatus
+  const reason = props.comparison?.reason ?? props.check?.reason
+  return [
+    props.showRecording && record && recording[record],
+    reason && reasons[reason],
+    props.check?.differences?.length && `Trường sai lệch — ${props.check.differences.map(field => fields[field] ?? field).join(', ')}`,
+    props.check?.checkedAt && `Kiểm tra lúc ${formatVietnamDate(props.check.checkedAt, true)}`,
+  ].filter((value): value is string => Boolean(value))
 })
 </script>
 
 <template>
-  <div class="integrity-status">
-    <small v-if="label || (showScope && scopes[kind])">{{ label || scopes[kind] }}</small>
-    <VaBadge v-if="kind !== 'HARVEST_EVIDENCE' || check?.scope.fields?.length" :color="badge[1]" :text="badge[0]" />
-    <small v-if="showRecording && check?.recordingStatus">{{ recording[check.recordingStatus] }}</small>
-    <small v-if="reason">{{ reason }}</small>
-    <small v-if="check?.differences?.length">{{ check.differences.map(field => fields[field] ?? field).join(', ') }}</small>
-    <small v-if="check?.checkedAt && !compact">Kiểm tra lúc {{ formatVietnamDate(check.checkedAt, true) }}</small>
+  <details v-if="(metadata.length || $slots.evidence) && !inline" class="integrity-row integrity-disclosure" :class="{ compact }">
+    <summary>
+      <span v-if="title" class="scope">{{ title }}</span>
+      <span class="row-status">
+        <IntegrityStatus :status="referenceOnly ? 'UNCHECKED' : status" :label="statusLabel" />
+        <span class="material-icons expand" aria-hidden="true">expand_more</span>
+      </span>
+    </summary>
+    <div class="evidence">
+      <ul v-if="metadata.length" class="metadata">
+        <li v-for="item in metadata" :key="item">{{ item }}</li>
+      </ul>
+      <slot name="evidence" />
+    </div>
+  </details>
+  <div v-else class="integrity-row" :class="{ compact }">
+    <div class="row-heading">
+      <span v-if="title" class="scope">{{ title }}</span>
+      <IntegrityStatus :status="referenceOnly ? 'UNCHECKED' : status" :label="statusLabel" />
+    </div>
+    <ul v-if="metadata.length" class="metadata">
+      <li v-for="item in metadata" :key="item">{{ item }}</li>
+    </ul>
+    <slot name="evidence" />
   </div>
 </template>
 
 <style scoped>
-.integrity-status { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.6rem; min-width: 0; }
-.integrity-status small { overflow-wrap: anywhere; }
+.integrity-row { min-width: 0; max-width: 100%; }
+.integrity-row :is(summary, .row-heading) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: .25rem .5rem;
+  min-height: 36px;
+}
+.integrity-row summary { list-style: none; cursor: pointer; border-radius: 6px; }
+.integrity-row summary::-webkit-details-marker { display: none; }
+.integrity-row summary:hover { background: var(--app-canvas); }
+.integrity-row summary:focus-visible { outline: 2px solid var(--app-primary-dark); outline-offset: 2px; }
+.integrity-row.compact :is(summary, .row-heading) { min-height: 26px; }
+.integrity-row .scope { flex: 1 1 5rem; color: var(--app-ink); font-size: .875rem; font-weight: 550; overflow-wrap: anywhere; }
+.integrity-row .row-status { display: flex; align-items: center; gap: .25rem; max-width: min(100%, 10.5rem); }
+.integrity-row .row-status .integrity-status { min-width: 0; }
+.integrity-row .row-heading:has(.scope) > .integrity-status { margin-inline-start: auto; }
+.integrity-row .expand { flex: none; font-size: 1rem; color: var(--app-muted); }
+.integrity-disclosure[open] .expand { transform: rotate(180deg); }
+.metadata, .evidence { display: grid; gap: .25rem; font-size: .8125rem; color: var(--app-muted); overflow-wrap: anywhere; }
+.metadata { margin: 0; padding: 0; list-style: none; }
+.evidence { margin-bottom: .375rem; padding: .5rem .75rem; border-radius: 6px; background: var(--app-canvas); }
+@media print {
+  .integrity-disclosure::details-content { content-visibility: visible; display: block; block-size: auto; }
+  .integrity-row .expand { display: none; }
+  .evidence { background: transparent; padding: 0; }
+}
 </style>

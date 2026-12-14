@@ -92,12 +92,15 @@ onUnmounted(() => {
         <BlockchainIntegrity v-if="trace.originIntegrity" :check="trace.originIntegrity" show-scope />
         <BlockchainIntegrity v-if="trace.batchIntegrity" :check="trace.batchIntegrity" label="Phiên bản vụ nuôi lúc thu hoạch" show-recording />
       </section>
-      <section id="report-proof"><h2>2. Kiểm tra thông tin thu hoạch</h2><p class="proof-result" :class="{ mismatch: trace.proof.status === 'MISMATCH' }">{{ proofLabels[trace.proof.status] }}</p>
-        <p>Trạng thái ghi nhận thu hoạch: {{ chainLabels[trace.proof.recordedStatus || ''] || 'Chưa xác định' }}.</p>
-        <p v-if="trace.proof.checkedAt">Thời điểm kiểm tra: {{ date(trace.proof.checkedAt, true) }}.</p>
+      <section id="report-proof"><h2>2. Kiểm tra thông tin thu hoạch</h2>
+        <template v-if="!trace.harvestIntegrity">
+          <p class="proof-result" :class="{ mismatch: trace.proof.status === 'MISMATCH' }">{{ proofLabels[trace.proof.status] }}</p>
+          <p>Trạng thái ghi nhận thu hoạch: {{ chainLabels[trace.proof.recordedStatus || ''] || 'Chưa xác định' }}.</p>
+          <p v-if="trace.proof.checkedAt">Thời điểm kiểm tra: {{ date(trace.proof.checkedAt, true) }}.</p>
+        </template>
         <p v-if="trace.proof.transactionHash" class="hash">Mã giao dịch: {{ trace.proof.transactionHash }}</p>
-        <BlockchainIntegrity v-if="trace.harvestIntegrity" :check="trace.harvestIntegrity" show-scope />
-        <BlockchainIntegrity v-if="trace.harvestCurrentIntegrity" :check="trace.harvestCurrentIntegrity" show-scope />
+        <BlockchainIntegrity v-if="trace.harvestIntegrity" :check="trace.harvestIntegrity" show-scope show-recording inline />
+        <BlockchainIntegrity v-if="trace.harvestCurrentIntegrity" :check="trace.harvestCurrentIntegrity" show-scope inline />
       </section>
       <section id="report-logs"><h2>3. Nhật ký nuôi liên quan</h2><p>Nhật ký đã xác nhận, còn hiệu lực đến hết ngày thu hoạch theo giờ Việt Nam. Nội dung là phiên bản hiện còn hiệu lực tại thời điểm lập báo cáo.</p>
         <p v-if="!trace.logs.length">Chưa có nhật ký đã xác nhận để tổng hợp.</p>
@@ -132,7 +135,7 @@ onUnmounted(() => {
         </article>
       </section>
       <section v-if="report.history.length" id="report-history"><h2>5. Lịch sử cập nhật vụ nuôi</h2><div class="table-scroll"><table><thead><tr><th>Phiên bản</th><th>Thời điểm</th><th>Nội dung cập nhật</th></tr></thead><tbody><tr v-for="item in report.history" :key="item.version_number"><td>{{ item.version_number }}</td><td>{{ date(item.created_at, true) }}</td><td>{{ item.correction_reason || 'Khởi tạo vụ nuôi' }}<BlockchainIntegrity v-if="item.integrity" :check="item.integrity" show-scope show-recording /></td></tr></tbody></table></div></section>
-      <section id="report-packaging"><h2>Đóng gói và kiểm định</h2><LotPackagingDetails :items="trace.packaging ?? []" /></section>
+      <section id="report-packaging"><h2>Đóng gói và kiểm định</h2><LotPackagingDetails :items="trace.packaging ?? []" inline /></section>
       <footer class="document-footer"><p>Báo cáo phản ánh dữ liệu tại thời điểm lập; nhật ký có thể được đính chính hoặc thu hồi sau đó. Nội dung này không thay thế chứng nhận chất lượng sản phẩm.</p><p class="hash">Nguồn tra cứu: {{ sourceUrl }}</p><p class="no-print">Chọn “In / Lưu PDF”, sau đó chọn máy in hoặc “Lưu dưới dạng PDF” trong hộp thoại của trình duyệt.</p></footer>
     </article>
   </main>

@@ -14,14 +14,6 @@ const fieldLabels = {
   dissolvedOxygen: 'Oxy hòa tan (mg/L)',
   mortalityCount: 'Số lượng chết',
 }
-const proofLabels = {
-  MATCH: 'Đã kiểm tra. Nội dung khớp với hồ sơ đã lưu.',
-  MISMATCH: 'Dữ liệu phiên bản này không khớp với hồ sơ đã xác nhận.',
-  PENDING: 'Phiên bản đang chờ được kiểm tra.',
-  UNAVAILABLE: 'Tạm thời chưa thể kiểm tra phiên bản này.',
-  MISSING: 'Chưa có bằng chứng Blockchain cho phiên bản này.',
-}
-
 function format(value: string | null, time = false) {
   return value && Number.isFinite(Date.parse(value))
     ? formatVietnamDate(value, time)
@@ -38,21 +30,15 @@ function format(value: string | null, time = false) {
       :key="version.number"
       tabindex="-1"
     >
-      <h4>
-        Phiên bản {{ version.number }} ·
-        {{ version.status === 'ACTIVE' ? 'Đang công bố' : 'Đã được thay thế' }}
-      </h4>
+      <header class="version-heading">
+        <h4>Phiên bản {{ version.number }} · {{ version.status === 'ACTIVE' ? 'Đang công bố' : 'Đã được thay thế' }}</h4>
+        <BlockchainIntegrity :check="version.integrity" :status="version.verificationStatus"
+          :recording-status="version.blockchainStatus" show-recording compact />
+      </header>
       <p>Ngày nhật ký {{ format(version.logDate) }}</p>
       <p>
         {{ version.number === 1 ? 'Xác nhận' : 'Xác nhận đính chính' }} ·
         {{ format(version.confirmedAt, true) }}
-      </p>
-      <BlockchainIntegrity v-if="version.integrity" :check="version.integrity" show-recording compact />
-      <p v-else-if="version.blockchainStatus === 'FAILED'" class="history-warning">
-        Giao dịch ghi Blockchain thất bại.
-      </p>
-      <p v-else :class="{ 'history-warning': version.verificationStatus === 'MISMATCH' }">
-        {{ proofLabels[version.verificationStatus] }}
       </p>
       <p v-if="version.summary">{{ version.summary }}</p>
       <p v-if="version.changes.length && version.changeVerificationStatus === 'MISMATCH'" class="history-warning">Một trong hai phiên bản dùng để so sánh có sai lệch.</p>
@@ -92,9 +78,10 @@ dt {
   scroll-margin: 16px 0 76px;
 }
 h4 {
-  margin: 0 0 4px;
+  margin: 0;
   font-size: 14px;
 }
+.version-heading { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 0 12px; }
 p {
   margin: 3px 0;
   font-size: 13px;

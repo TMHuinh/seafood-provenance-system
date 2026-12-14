@@ -21,6 +21,7 @@ const overlay = dataModule(ts.transpileModule(overlaySource, { compilerOptions: 
   .replace("from './feedback'", `from ${JSON.stringify(feedbackUrl)}`))
 const stubs = {
   '../utils/vietnam-date': new URL('../src/utils/vietnam-date.ts', import.meta.url).href,
+  './integrity-status': new URL('../src/components/integrity-status.ts', import.meta.url).href,
   '../../utils/vietnam-date': new URL('../src/utils/vietnam-date.ts', import.meta.url).href,
   '../../components/VietnamDateField.vue': dataModule(`import {h} from '${vueUrl}'; export default { setup(_, {attrs}) { return () => h('input',{...attrs,type:'date'}) }}`),
   './feedback': feedbackUrl,
@@ -489,7 +490,8 @@ test('transport UI distinguishes confirmed receipt and uses a toast for invalid 
     const dialog = nodes(root).find(n => n.type === 'dialog')
     assert.match(text(dialog), /Báo đã giao09\/11\/2026 02:00/)
     assert.match(text(dialog), /Kho B · 0 °C · Giao tại cổng/)
-    assert.match(text(dialog), /Đã ghi lên Blockchain/)
+    assert.match(text(dialog), /Chưa xác thực/)
+    assert.match(text(dialog), /Đã ghi Blockchain/)
     assert.doesNotMatch(text(dialog), /TRANSPORT:technical-id:1/)
     router.back()
     await settle()

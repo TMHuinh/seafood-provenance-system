@@ -637,14 +637,22 @@ onMounted(() => {
                 <li v-for="event in job.events" :key="event.id" class="event-row">
                   <span v-if="mobile" class="event-icon"><va-icon :name="eventIcons[mobileEventType(event)] ?? 'history'" aria-hidden="true" /></span>
                   <div class="event-heading">
-                    <strong>{{ eventLabels[mobile ? mobileEventType(event) : event.event_type] || event.event_type }}</strong>
-                    <time :datetime="event.occurred_at">{{ formatDate(event.occurred_at) }}</time>
+                    <div>
+                      <strong>{{ eventLabels[mobile ? mobileEventType(event) : event.event_type] || event.event_type }}</strong>
+                      <time :datetime="event.occurred_at">{{ formatDate(event.occurred_at) }}</time>
+                    </div>
+                    <BlockchainIntegrity v-if="stage(job) !== 'available'"
+                      :check="integrity?.events.find(check => check.eventId === event.event_id)?.integrity"
+                      :recording-status="event.blockchain_status" show-recording compact>
+                      <template v-if="!mobile" #evidence>
+                        <code>{{ event.event_id }}</code>
+                        <small v-if="event.last_error && event.blockchain_status === 'FAILED'" class="event-error">{{ event.last_error }}</small>
+                      </template>
+                    </BlockchainIntegrity>
                   </div>
                   <small v-if="eventSummary(event)" class="event-summary">{{ eventSummary(event) }}</small>
-                  <div class="proof-line"><span class="proof-dot" :class="event.blockchain_status.toLowerCase()"></span>{{ proofLabel(event.blockchain_status) }}<template v-if="!mobile"> · {{ event.event_id }}</template></div>
-                  <BlockchainIntegrity v-if="stage(job) !== 'available'"
-                    :check="integrity?.events.find(check => check.eventId === event.event_id)?.integrity" />
-                  <small v-if="!mobile && event.last_error && event.blockchain_status === 'FAILED'" class="event-error">{{ event.last_error }}</small>
+                  <small v-if="stage(job) === 'available'">{{ proofLabel(event.blockchain_status) }}<template v-if="!mobile"> · {{ event.event_id }}</template></small>
+                  <small v-if="stage(job) === 'available' && !mobile && event.last_error && event.blockchain_status === 'FAILED'" class="event-error">{{ event.last_error }}</small>
                   <a v-if="deliveryProofForEvent(event)" class="delivery-proof-link" :href="deliveryProofForEvent(event)" target="_blank" rel="noopener noreferrer">Xem ảnh bằng chứng giao hàng</a>
                   <img v-if="deliveryProofForEvent(event)" class="delivery-proof-preview" :src="deliveryProofForEvent(event)" alt="Ảnh bằng chứng giao hàng" loading="lazy" />
                 </li>
@@ -683,7 +691,7 @@ onMounted(() => {
 .journey-progress { display:flex; align-items:center; margin:.9rem 0 .8rem; }.progress-step { display:grid; justify-items:center; gap:.25rem; color:var(--app-muted); }.progress-step span { display:grid; place-items:center; width:22px; height:22px; border:1px solid #d7e2e0; border-radius:50%; background:#fff; font-size:.65rem; font-weight:800; }.progress-step small { font-size:12px; text-align:center; max-width:76px; line-height:1.5; }.progress-step.done { color:var(--app-primary-dark); }.progress-step.done span { border-color:#168779; color:#fff; background:var(--app-primary); }.progress-track { flex:1; height:2px; margin:-1rem .35rem 0; background:#dce7e5; }.progress-track.reached { background:var(--app-primary); }
 .delivery-proof-field { display:grid; grid-column:1/-1; gap:.35rem; color:#627a7e; font-size:.67rem; }.delivery-proof-field label { display:grid; gap:.4rem; }.delivery-proof-field input { height:auto; padding:.4rem; }.delivery-proof-field small { color:var(--app-muted); }.delivery-proof-preview { display:block; width:min(100%,260px); max-height:180px; border:1px solid #dce7e5; border-radius:8px; object-fit:cover; }.delivery-proof-link { display:block; margin-top:.4rem; color:#107c70; font-size:.68rem; }
 .completed-note { display:flex; align-items:center; gap:.55rem; margin-top:.8rem; padding:.65rem .75rem; border-radius:8px; color:#39765d; background:#eff8f2; font-size:.74rem; }.completed-note span { font-weight:900; }
-.event-disclosure { margin-top:.8rem; border-top:1px solid #edf2f1; color:#3c5b5e; }.event-disclosure summary { display:flex; align-items:center; gap:.5rem; padding:.7rem 0 .2rem; color:#39766e; font-size:.72rem; font-weight:750; cursor:pointer; list-style-position:inside; }.event-disclosure summary span { padding:.12rem .45rem; border-radius:99px; color:#607b79; background:#eef5f3; font-size:.63rem; }.event-list { display:grid; gap:.7rem; margin:.5rem 0 0; padding:0 0 0 1.5rem; }.event-row { padding:.15rem 0 .45rem .2rem; color:var(--app-muted); font-size:.68rem; }.event-heading { display:flex; justify-content:space-between; gap:.5rem; }.event-heading strong { color:#365b5e; font-size:.7rem; }.event-heading time { color:var(--app-muted); font-size:.63rem; white-space:nowrap; }.event-summary { display:block; margin-top:.25rem; color:#536f70; font-size:.63rem; }.proof-line { display:flex; align-items:center; gap:.35rem; margin-top:.3rem; color:var(--app-muted); font-size:.62rem; overflow-wrap:anywhere; }.proof-dot { flex:none; width:7px; height:7px; border-radius:50%; background:#d9aa45; }.proof-dot.success { background:#278760; }.proof-dot.failed { background:#c65757; }.event-error { display:block; margin-top:.3rem; color:#a94e4e; font-size:.63rem; }
+.event-disclosure { margin-top:.8rem; border-top:1px solid #edf2f1; color:#3c5b5e; }.event-disclosure > summary { display:flex; align-items:center; gap:.5rem; padding:.7rem 0 .2rem; color:#39766e; font-size:.72rem; font-weight:750; cursor:pointer; list-style-position:inside; }.event-disclosure > summary > span { padding:.12rem .45rem; border-radius:99px; color:#607b79; background:#eef5f3; font-size:.63rem; }.event-list { display:grid; gap:.7rem; margin:.5rem 0 0; padding:0 0 0 1.5rem; }.event-row { padding:.15rem 0 .45rem .2rem; color:var(--app-muted); font-size:.68rem; }.event-heading { display:flex; justify-content:space-between; gap:.5rem; }.event-heading strong { color:#365b5e; font-size:.7rem; }.event-heading time { color:var(--app-muted); font-size:.63rem; white-space:nowrap; }.event-summary { display:block; margin-top:.25rem; color:#536f70; font-size:.63rem; }.event-error { display:block; margin-top:.3rem; color:#a94e4e; font-size:.63rem; }
 
 .transport-workspace-page {
   min-width: 0;
@@ -808,8 +816,9 @@ a.transport-button { text-decoration: none; }
 .job-section-title { margin: 20px 0 6px; font-size: 16px; }
 .cancellation-panel summary { min-height: var(--app-control-height); padding: 12px 0; color: #a2383f; cursor: pointer; font-weight: 650; }
 .cancel-action { min-height: var(--app-control-height); margin-top: 8px; padding: 0 12px; border: 1px solid #e7bdc0; border-radius: 8px; color: #973038; background: #fff0f1; cursor: pointer; }
-.event-heading { flex-wrap: wrap; }
-.event-heading :is(strong, time), .event-summary, .proof-line { font-size: 12px; }
+.event-heading { flex-wrap: wrap; align-items: baseline; }
+.event-heading > div:first-child { display: grid; gap: 2px; }
+.event-heading :is(strong, time), .event-summary { font-size: 12px; }
 @media (max-width: 1420px) {
   .compact-job { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }
   .compact-job .journey-progress { grid-row: 2; grid-column: 1 / -1; }

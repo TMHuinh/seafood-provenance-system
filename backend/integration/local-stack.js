@@ -85,7 +85,10 @@ async function gateway() {
 }
 async function rpcGateway() {
   let offline = false
-  const server = http.createServer((req, res) => {
+  let gate
+  const server = http.createServer(async (req, res) => {
+    if (gate) await gate
+    if (res.destroyed) return
     if (offline) {
       res.writeHead(503).end('RPC unavailable')
       return
@@ -113,6 +116,11 @@ async function rpcGateway() {
   await new Promise((resolve) => server.listen(6547, '127.0.0.1', resolve))
   server.setOffline = (value) => {
     offline = value
+  }
+  server.hold = () => {
+    const { promise, resolve } = Promise.withResolvers()
+    gate = promise
+    return () => { gate = undefined; resolve() }
   }
   return server
 }

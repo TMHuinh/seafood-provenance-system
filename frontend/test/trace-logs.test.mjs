@@ -2,6 +2,75 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { summarizeLogs } from '../src/pages/trace/trace-logs.ts'
 import { traceSourceTarget } from '../src/pages/trace/trace-sources.ts'
+import { finishVerification, refreshVerification } from '../src/pages/trace/trace-verification.ts'
+import { traceIntegritySummary } from '../src/pages/trace/trace-integrity-summary.ts'
+import { integrityCounts, integrityState } from '../src/components/integrity-status.ts'
+
+test('public integrity totals count distinct scopes and keep a historical mismatch visible', () => {
+  const check = verificationStatus => ({ verificationStatus })
+  const { groups, statuses } = traceIntegritySummary({
+    originIntegrity: check('MATCH'),
+    harvestIntegrity: check('MATCH'),
+    proof: { status: 'MATCH' },
+    batchIntegrity: check('VERIFYING'),
+    harvestCurrentIntegrity: check('MATCH'),
+    logs: [{
+      integrity: check('MATCH'), currentIntegrity: check('MATCH'),
+      history: { versions: [
+        { status: 'ACTIVE', integrity: check('MATCH') },
+        { status: 'SUPERSEDED', integrity: check('MISMATCH') },
+      ] },
+    }],
+    transports: [{
+      chainIntegrity: check('MATCH'), receiptIntegrity: check('UNAVAILABLE'),
+      receiptConfirmationIntegrity: check('MATCH'), events: [{ integrity: check('MATCH') }],
+    }],
+    packaging: [{ integrity: check('PENDING') }],
+  })
+  assert.equal(statuses.length, 10)
+  assert.deepEqual(integrityCounts(statuses), {
+    MATCH: 6, VERIFYING: 1, MISMATCH: 1, PENDING: 1, UNAVAILABLE: 1, UNCHECKED: 0,
+  })
+  assert.deepEqual(groups.map(({ statuses }) => integrityState(statuses)), [
+    'VERIFYING', 'MISMATCH', 'MATCH', 'UNAVAILABLE', 'PENDING',
+  ])
+})
+
+test('polling stops on a final result and respects the retry budget', async () => {
+  const pending = { status: 'ACTIVE', trace: { verificationPending: true } }
+  const settled = { status: 'ACTIVE', trace: { proof: { status: 'MATCH' } } }
+  const responses = [pending, settled]
+  const accepted = []
+  await refreshVerification(async () => responses.shift(), response => accepted.push(response), new AbortController().signal, [0, 0, 0])
+  assert.deepEqual(accepted, [pending, settled])
+
+  let calls = 0
+  await refreshVerification(async () => { calls++; throw new Error('offline') },
+    assert.fail, new AbortController().signal, [0, 0, 0])
+  assert.equal(calls, 3)
+  const unavailable = finishVerification({ verificationPending: true, proof: { status: 'VERIFYING' },
+    logs: [{ verificationStatus: 'MISMATCH', currentIntegrity: {
+      verificationStatus: 'VERIFYING', reason: 'VERIFICATION_IN_PROGRESS',
+    } }] })
+  assert.equal(unavailable.verificationPending, undefined)
+  assert.equal(unavailable.proof.status, 'UNAVAILABLE')
+  assert.equal(unavailable.logs[0].verificationStatus, 'MISMATCH')
+  assert.equal(unavailable.logs[0].currentIntegrity.verificationStatus, 'UNAVAILABLE')
+})
+
+test('switching QR discards a late polling response', async () => {
+  const previous = new AbortController()
+  const started = Promise.withResolvers()
+  const oldResponse = Promise.withResolvers()
+  const refresh = refreshVerification(() => {
+    started.resolve()
+    return oldResponse.promise
+  }, assert.fail, previous.signal, [0, 0])
+  await started.promise
+  previous.abort()
+  oldResponse.resolve({ status: 'ACTIVE', trace: { lotCode: 'OLD' } })
+  await refresh
+})
 
 test('product summary includes mismatched logs and counts them separately', () => {
   const summary = summarizeLogs([

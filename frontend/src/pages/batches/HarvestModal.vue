@@ -7,7 +7,8 @@ import { draftDismiss } from '../../components/overlay-dismiss'
 import { useFeedbackDialog } from '../../components/feedback'
 import DecimalField from '../../components/DecimalField.vue'
 import EmptyState from '../../components/EmptyState.vue'
-import BlockchainIntegrity from '../../components/BlockchainIntegrity.vue'
+import IntegrityPanel from '../../components/IntegrityPanel.vue'
+import IntegrityRefreshAction from '../../components/IntegrityRefreshAction.vue'
 import FarmerHero from '../../components/farming/FarmerHero.vue'
 import FarmerMetrics from '../../components/farming/FarmerMetrics.vue'
 import { computed, onMounted, onUnmounted, reactive, ref, nextTick } from 'vue'
@@ -439,18 +440,15 @@ onMounted(load)
             <p v-if="lot.harvest.note">{{ lot.harvest.note }}</p>
             <va-badge v-if="!farmer" :color="lot.blockchain?.status === 'SUCCESS' ? 'success' : 'warning'" :text="labels[lot.blockchain?.status ?? 'UNKNOWN']" />
             <details class="technical-disclosure"><summary><VaIcon v-if="farmer" name="link" aria-hidden="true" /> Thông tin xác thực Blockchain</summary>
-              <div v-if="farmer" class="blockchain-result">
-                <div role="status">
-                  <span v-if="verifyingLots.has(lot.id)">Đang đối chiếu dữ liệu…</span>
-                  <template v-else>
-                    <BlockchainIntegrity :check="verificationByLot[lot.id]?.snapshot" show-scope show-recording />
-                    <BlockchainIntegrity v-if="verificationByLot[lot.id]?.current" :check="verificationByLot[lot.id]?.current" show-scope />
-                  </template>
-                </div>
-                <VaButton preset="secondary" icon="sync" :loading="verifyingLots.has(lot.id)" :disabled="verifyingLots.has(lot.id)" @click="verifyLot(lot.id)">
-                  {{ verificationByLot[lot.id] ? 'Kiểm tra lại' : 'Kiểm tra Blockchain' }}
-                </VaButton>
-              </div>
+              <IntegrityPanel v-if="farmer" class="blockchain-result" description="Hồ sơ và dữ liệu lô lúc thu hoạch"
+                :groups="verificationByLot[lot.id] ? [{ label: 'Thu hoạch', checks: [
+                  { check: verificationByLot[lot.id]!.snapshot, showRecording: true },
+                  { check: verificationByLot[lot.id]!.current },
+                ] }] : []" :loading="verifyingLots.has(lot.id)">
+                <template #action>
+                  <IntegrityRefreshAction :checked="Boolean(verificationByLot[lot.id])" :loading="verifyingLots.has(lot.id)" @refresh="verifyLot(lot.id)" />
+                </template>
+              </IntegrityPanel>
               <template v-else>
                 <p class="hash">Sự kiện: {{ lot.blockchain_event_id }}</p>
                 <p v-if="lot.blockchain" class="hash">Hash dữ liệu: {{ lot.blockchain.data_hash }}</p>
@@ -530,7 +528,7 @@ onMounted(load)
 .message { margin: 1rem 0; }
 .wide { grid-column: 1 / -1; }
 .technical-disclosure { margin: 16px 0; border-top: 1px solid var(--app-line); }
-.technical-disclosure summary { min-height: 44px; padding: 12px 0; cursor: pointer; color: var(--app-primary-dark); font-size: 13px; font-weight: 600; }
+.technical-disclosure > summary { min-height: 44px; padding: 12px 0; cursor: pointer; color: var(--app-primary-dark); font-size: 13px; font-weight: 600; }
 .lot-list > :deep(.va-card) { border: 1px solid var(--app-line); border-radius: var(--app-radius); }
 .harvest-form { padding: 20px; border: 1px solid var(--app-line); border-radius: var(--app-radius); background: var(--app-canvas); }
 .farmer-harvest-lots { gap: 8px; margin: 0; }
@@ -579,10 +577,7 @@ onMounted(load)
 .harvest-lot-body .technical-disclosure[open] > summary::after { content: '−'; }
 .harvest-lot-body .technical-disclosure[open] { padding-bottom: 8px; }
 .harvest-lot-body .lot-origin { grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr)); margin-top: 10px; overflow-wrap: anywhere; }
-.harvest-lot-body .blockchain-result { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 16px; margin: 8px 12px 0; }
-.blockchain-result p { margin: 4px 0; color: var(--app-muted); }
-.blockchain-result small { color: var(--app-muted); }
-.blockchain-result :deep(.va-button) { min-height: 48px; }
+.harvest-lot-body .blockchain-result { margin: 8px 12px 0; }
 .lot-transport-hero :deep(.farmer-hero-context) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .harvest-lot-meta .hash { user-select: all; }
 .harvest-lot-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }

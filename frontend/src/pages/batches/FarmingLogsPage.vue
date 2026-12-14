@@ -11,6 +11,10 @@ import DecimalField from '../../components/DecimalField.vue'
 import PageHeader from '../../components/PageHeader.vue'
 import EmptyState from '../../components/EmptyState.vue'
 import BlockchainIntegrity from '../../components/BlockchainIntegrity.vue'
+import IntegrityRefreshAction from '../../components/IntegrityRefreshAction.vue'
+import IntegrityStatus from '../../components/IntegrityStatus.vue'
+import IntegritySummary from '../../components/IntegritySummary.vue'
+import { integrityState } from '../../components/integrity-status'
 import FarmingDialog from '../../components/farming/FarmingDialog.vue'
 import FarmerHero from '../../components/farming/FarmerHero.vue'
 import FarmerMetrics from '../../components/farming/FarmerMetrics.vue'
@@ -72,7 +76,12 @@ const editingId = ref<string | null>(null)
 const editingMode = ref<'DRAFT' | 'CORRECTION'>('DRAFT'); const historyResult = ref<FarmingLogHistoryResponse | null>(null)
 const historyTarget = ref(''); const historyChecking = ref(false)
 const verifyResults = ref<FarmingLogVerifyResponse | null>(null); const verifyError = ref('')
-const verifiedChecks = ref<Record<string, FarmingLogVerifyResponse['details'][number]['currentIntegrity']>>({})
+const verifiedChecks = ref<Record<string, FarmingLogVerifyResponse['details'][number]>>({})
+function logCheckStatuses(item: FarmingLogVerifyResponse['details'][number]) {
+  return [item.currentIntegrity, item.versionIntegrity, item.revocationIntegrity]
+    .flatMap(check => check ? [check.verificationStatus] : [])
+}
+const scopeStatuses = computed(() => verifyResults.value?.details.filter(item => item.status !== 'DRAFT').flatMap(logCheckStatuses) ?? [])
 
 const showHistoryModal = computed({ get: () => !!historyResult.value, set: (val) => {
   if (!val) { ++historyVersion; historyResult.value = null; historyChecking.value = false }
@@ -392,6 +401,7 @@ async function revokeLog() {
 }
 function showHistory(log: FarmingLog) { return loadHistory(log.id) }
 async function loadHistory(id: string, verify = false) {
+  if (verify && historyChecking.value) return
   const context = contextVersion; const version = ++historyVersion
   historyChecking.value = verify
   try {
@@ -412,7 +422,7 @@ async function checkSync() {
     const result = await logStore.verify(batchId.value)
     if (context !== contextVersion || version !== verifyVersion) return
     verifyResults.value = result
-    verifiedChecks.value = Object.fromEntries(result.details.map(item => [item.id, item.currentIntegrity]))
+    verifiedChecks.value = Object.fromEntries(result.details.map(item => [item.id, item]))
   } catch {
     if (context === contextVersion && version === verifyVersion) {
       verifyError.value = logStore.error
@@ -567,6 +577,8 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
             <td class="record-status" role="cell">
               <span v-if="farmer" class="farmer-status log-status" :data-status="log.lifecycle_status">{{ lifecycleLabels[log.lifecycle_status] }}</span>
               <va-badge v-else :color="lifecycleColors[log.lifecycle_status]" :text="lifecycleLabels[log.lifecycle_status]" />
+              <IntegrityStatus v-if="log.lifecycle_status !== 'DRAFT' && verifiedChecks[log.id]"
+                class="record-integrity" :status="integrityState(logCheckStatuses(verifiedChecks[log.id]!))" />
             </td>
             <td class="record-actions" role="cell">
               <div class="log-actions">
@@ -635,8 +647,14 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
           </section>
           <section>
             <h3>Đối soát Blockchain</h3>
-            <BlockchainIntegrity v-if="selectedLog.lifecycle_status !== 'DRAFT'" :check="verifiedChecks[selectedLog.id]" />
-            <va-badge v-else color="secondary" text="Bản nháp" />
+            <template v-if="selectedLog.lifecycle_status !== 'DRAFT'">
+              <BlockchainIntegrity :check="verifiedChecks[selectedLog.id]?.currentIntegrity" label="Dòng hiện hành" />
+              <BlockchainIntegrity v-if="verifiedChecks[selectedLog.id]?.versionIntegrity"
+                :check="verifiedChecks[selectedLog.id]?.versionIntegrity" label="Nội dung phiên bản" show-recording />
+              <BlockchainIntegrity v-if="verifiedChecks[selectedLog.id]?.revocationIntegrity"
+                :check="verifiedChecks[selectedLog.id]?.revocationIntegrity" label="Bằng chứng thu hồi" show-recording />
+            </template>
+            <p v-else class="log-date">Bản nháp</p>
           </section>
         </div>
         <footer class="log-drawer-actions">
@@ -792,10 +810,8 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
     <va-modal :class="{ 'farmer-modal': farmer }" title="log-history-title" :mobile-fullscreen="false" v-model="showHistoryModal" close-button aria-close-label="Đóng lịch sử" hide-default-actions size="large" overlay-opacity="0.5">
       <template #header><h2 id="log-history-title" class="modal-title">Lịch sử phiên bản</h2></template>
       <div v-if="historyResult" class="history-list">
-        <va-button preset="secondary" icon="sync" class="mb-3" :loading="historyChecking" :disabled="historyChecking"
-          @click="loadHistory(historyTarget, true)">
-          {{ historyResult.currentIntegrity ? 'Kiểm tra lại Blockchain' : 'Kiểm tra Blockchain' }}
-        </va-button>
+        <IntegrityRefreshAction class="mb-3" :checked="Boolean(historyResult.currentIntegrity)"
+          :loading="historyChecking" @refresh="loadHistory(historyTarget, true)" />
         <div v-if="historyResult.currentIntegrity" aria-live="polite" class="mb-3">
           <BlockchainIntegrity :check="historyResult.currentIntegrity" label="Dòng hiện hành" />
           <BlockchainIntegrity v-if="historyResult.revocationIntegrity" :check="historyResult.revocationIntegrity" label="Bằng chứng thu hồi" show-recording />
@@ -812,7 +828,7 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
                 <!-- Fix lỗi số 3 (Đổi 'VALID' thành 'ACTIVE') -->
                 <va-badge :color="version.status === 'ACTIVE' ? 'success' : 'secondary'" :text="version.status" />
               </div>
-              <BlockchainIntegrity :check="version.integrity" label="Nội dung phiên bản" show-recording />
+              <BlockchainIntegrity :check="version.integrity" label="Nội dung phiên bản" show-recording compact />
               <p v-if="version.correction_reason" class="correction-reason"><strong>Lý do:</strong> {{ version.correction_reason }}</p>
               <p class="log-date"><va-icon name="schedule" size="small" class="mr-1" />{{ formatDateTime(version.created_at) }}</p>
               
@@ -824,45 +840,39 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
 
     <!-- Modal: Kết quả Verify (Có gom nhóm theo ngày) -->
     <va-modal :class="{ 'farmer-modal': farmer }" title="log-verification-title" :mobile-fullscreen="false" v-model="showVerifyModal" close-button aria-close-label="Đóng kết quả đối soát" hide-default-actions size="large" overlay-opacity="0.5">
-      <template #header><h2 id="log-verification-title" class="modal-title">Kết quả đồng bộ Blockchain</h2></template>
-      <div v-if="verifyResults">
+      <template #header><h2 id="log-verification-title" class="modal-title">Đối soát Blockchain</h2></template>
+      <div v-if="verifyResults" :aria-busy="verifying">
         <va-alert v-if="verifyError" color="danger" outline class="mb-4" role="alert">{{ verifyError }}</va-alert>
-        <va-button preset="secondary" icon="sync" class="mb-3" :loading="verifying" :disabled="verifying" @click="checkSync">
-          Kiểm tra lại Blockchain
-        </va-button>
-
-        <div class="summary-stats mb-4">
-          <div class="stat-box"><strong>{{ verifyResults.summary.total }}</strong><span>Tổng cộng</span></div>
-          <div class="stat-box ok"><strong>{{ verifyResults.summary.verified }}</strong><span>Khớp dữ liệu</span></div>
-          <div class="stat-box err"><strong>{{ verifyResults.summary.desynced }}</strong><span>Dữ liệu không khớp</span></div>
-          <div class="stat-box"><strong>{{ verifyResults.summary.drafts }}</strong><span>Bản nháp</span></div>
-          <div class="stat-box"><strong>{{ verifyResults.summary.pending }}</strong><span>Đang chờ Blockchain</span></div>
-          <div class="stat-box"><strong>{{ verifyResults.summary.unavailable }}</strong><span>Chưa thể đối soát</span></div>
-          <div class="stat-box"><strong>{{ verifyResults.summary.revoked }}</strong><span>Đã thu hồi</span></div>
+        <div class="verify-summary mb-4">
+          <div class="verify-heading">
+            <div>
+              <p>Phạm vi đối soát nhật ký nuôi</p>
+              <small>Lần kiểm tra gần nhất {{ formatDateTime(verifyResults.checkedAt) }}</small>
+            </div>
+            <IntegrityRefreshAction checked :loading="verifying" @refresh="checkSync" />
+          </div>
+          <IntegritySummary v-if="scopeStatuses.length" :statuses="scopeStatuses" />
+          <p>{{ verifyResults.summary.total }} nhật ký · {{ verifyResults.summary.drafts }} bản nháp · {{ verifyResults.summary.revoked }} đã thu hồi</p>
         </div>
 
         <div class="history-list">
           <div v-for="group in groupedVerifyDetails" :key="group.date" class="date-group-small mb-4">
             <h4 class="date-header-small">Ngày {{ group.date }}</h4>
             
-            <va-card v-for="item in group.items" :key="item.id" outlined class="mb-3"
-              :class="{ 'border-warning': item.status === 'PENDING', 'border-success': item.status === 'SYNCED', 'border-danger': item.currentIntegrity?.verificationStatus === 'MISMATCH' }">
-              <va-card-content>
-                <div class="v-top">
+            <div v-for="item in group.items" :key="item.id" class="verify-entry">
+              <div class="verify-heading">
+                <div>
                   <strong>{{ FARMING_LOG_TYPE_LABELS[item.logType] }}</strong>
-                  <va-badge v-if="item.status === 'DRAFT' || item.status === 'REVOKED'" color="secondary"
-                    :text="item.status === 'DRAFT' ? 'Bản nháp' : 'Đã thu hồi'" />
+                  <small>{{ formatDateTime(item.logDate) }}<template v-if="item.status === 'REVOKED'"> · Đã thu hồi</template></small>
                 </div>
-                <template v-if="item.status !== 'DRAFT'">
-                  <BlockchainIntegrity :check="item.currentIntegrity" label="Dòng hiện hành" />
-                  <BlockchainIntegrity v-if="item.versionIntegrity" :check="item.versionIntegrity" label="Nội dung phiên bản" show-recording />
-                  <BlockchainIntegrity v-if="item.revocationIntegrity" :check="item.revocationIntegrity" label="Bằng chứng thu hồi" show-recording />
-                </template>
-                <p class="log-date"><va-icon name="schedule" size="small" class="mr-1" />{{ formatDateTime(item.logDate) }}</p>
-
-
-              </va-card-content>
-            </va-card>
+                <span v-if="item.status === 'DRAFT'" class="log-date">Bản nháp</span>
+              </div>
+              <template v-if="item.status !== 'DRAFT'">
+                <BlockchainIntegrity :check="item.currentIntegrity" label="Dòng hiện hành" compact />
+                <BlockchainIntegrity v-if="item.versionIntegrity" :check="item.versionIntegrity" label="Nội dung phiên bản" show-recording compact />
+                <BlockchainIntegrity v-if="item.revocationIntegrity" :check="item.revocationIntegrity" label="Bằng chứng thu hồi" show-recording compact />
+              </template>
+            </div>
           </div>
         </div>
       </div>
@@ -1090,12 +1100,12 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
 .v-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem; }
 .correction-reason { font-size: 0.9rem; color: #334155; margin-bottom: 0.5rem; background: #f1f5f9; padding: 0.5rem; border-radius: 6px; }
 
-.summary-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1rem; }
-.stat-box { text-align: center; background: var(--app-canvas); border: 1px solid var(--app-line); border-radius: 12px; padding: 1rem; }
-.stat-box strong { display: block; font-size: 1.5rem; margin-bottom: 0.25rem; color: var(--app-ink); }
-.stat-box span { font-size: 0.8rem; color: var(--app-muted); text-transform: uppercase; font-weight: 600; }
-.stat-box.ok strong { color: var(--va-success); }
-.stat-box.err strong { color: var(--va-danger); }
+.record-integrity { display: flex; margin-top: 4px; }
+.verify-summary { display: grid; gap: .75rem; padding: .875rem; border: 1px solid var(--app-line); border-radius: 12px; background: var(--app-surface); }
+.verify-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .25rem .75rem; }
+.verify-heading small { display: block; }
+.verify-summary p, .verify-heading small { margin: 0; color: var(--app-muted); font-size: .8125rem; }
+.verify-entry { padding: .5rem 0; border-bottom: 1px solid var(--app-line); }
 
 .image-upload-field { display: grid; gap: 0.5rem; }
 .image-upload-field > label { color: var(--app-muted); font-size: 0.9rem; font-weight: 600; }
@@ -1106,9 +1116,6 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
 .log-image-link { display: inline-flex; flex-direction: column; gap: 0.35rem; margin: 0.25rem 0 1rem; color: var(--va-primary); font-size: 0.82rem; }
 .log-image { width: 100%; max-width: 280px; max-height: 180px; border-radius: 8px; object-fit: cover; }
 
-.border-success { border-color: var(--va-success) !important; }
-.border-danger { border-color: var(--va-danger) !important; }
-.border-warning { border-color: var(--va-warning) !important; }
 
 /* Utilities */
 .mr-1 { margin-right: 0.35rem; }
@@ -1120,7 +1127,6 @@ onUnmounted(() => { ++contextVersion; ++historyVersion; ++verifyVersion })
 
 /* Responsive */
 @media (max-width: 768px) {
-  .summary-stats { grid-template-columns: 1fr; }
 }
 
 </style>

@@ -235,7 +235,7 @@ html:has(.app-shell.transporter-mobile :is(.transport-dialog, .farmer-nav-sheet)
 .app-shell.transporter-mobile .tracking-panel .va-button { width: 100%; }
 .app-shell.transporter-mobile .detail-body .job-actions:empty { display: none; }
 .app-shell.transporter-mobile .driver-details summary,
-.app-shell.transporter-mobile .event-disclosure summary {
+.app-shell.transporter-mobile .event-disclosure > summary {
   min-height: var(--transport-touch);
   align-content: center;
   padding-block: 8px;
@@ -244,9 +244,9 @@ html:has(.app-shell.transporter-mobile :is(.transport-dialog, .farmer-nav-sheet)
 .app-shell.transporter-mobile .driver-details summary { color: var(--app-primary-dark); font-weight: 650; }
 .app-shell.transporter-mobile .cancellation-panel { border-top: 1px solid var(--app-line); }
 .app-shell.transporter-mobile .cancel-action { min-height: var(--transport-touch); }
-.app-shell.transporter-mobile .event-disclosure summary { font-size: 15px; }
-.app-shell.transporter-mobile .event-disclosure summary::after { content: '+'; margin-inline-start: auto; font-size: 20px; }
-.app-shell.transporter-mobile .event-disclosure[open] summary::after { content: '−'; }
+.app-shell.transporter-mobile .event-disclosure > summary { font-size: 15px; }
+.app-shell.transporter-mobile .event-disclosure > summary::after { content: '+'; margin-inline-start: auto; font-size: 20px; }
+.app-shell.transporter-mobile .event-disclosure[open] > summary::after { content: '−'; }
 .app-shell.transporter-mobile .event-list { gap: 10px; margin: 0; padding-inline-start: 38px; list-style: none; }
 .app-shell.transporter-mobile .event-row {
   position: relative;

@@ -1,4 +1,8 @@
+const { sections, receiptFields } = require('./trace-question-sections')
+const { formatPeriod } = require('./trace-question-query')
+
 const phrases = {
+  'Giới hạn xác thực Blockchain': value => value,
   'Mã lô': value => `mang mã ${value}`,
   'Loài': value => `là lô ${value.toLowerCase()}`,
   'Khối lượng thu hoạch': value => `thu hoạch được ${value}`,
@@ -45,7 +49,8 @@ function phrase([field, value, when]) {
     return `ghi nhận ${value} °C${when ? ` lúc ${when}` : ''}`
   }
   if (field.startsWith('Đối soát') || field === 'Kết quả đối soát') {
-    return `${field.toLowerCase()}${when ? ` lúc ${when}` : ''} cho thấy ${value[0].toLocaleLowerCase('vi-VN')}${value.slice(1).replace(/\.$/, '')}`
+    const outcome = value.replace(/(?: trong phạm vi đã đối soát)?\.$/, '')
+    return `${field.toLowerCase()}${when ? ` lúc ${when}` : ''} cho thấy ${outcome[0].toLocaleLowerCase('vi-VN')}${outcome.slice(1)}`
   }
   if (when && ['Mốc vận chuyển', 'Trạng thái hành trình', 'Ghi Blockchain'].includes(field)) {
     return `${field.toLowerCase()} lúc ${when} ghi nhận ${value}`
@@ -108,49 +113,128 @@ function factEntries({ entries, fieldNotes, note }, fact) {
   const field = entries[fact][0]
   const compares = /^(?:Trước và sau · |Chênh lệch sau trừ trước · |Tóm tắt thay đổi$)/.test(field)
   const facts = [entries[fact], ...entries.filter(([name, value]) =>
-    ['Trạng thái phiên bản', 'Phạm vi lịch sử', 'Phạm vi đối soát', 'Tình trạng dữ liệu'].includes(name) ||
+    ['Trạng thái phiên bản', 'Phạm vi lịch sử', 'Phạm vi đối soát'].includes(name) ||
     (compares && name === 'Đối soát thay đổi') ||
-    (name.startsWith('Đối soát') && value.includes('không khớp Blockchain')))]
-  if (fieldNotes?.includes(field)) facts.push(['Tình trạng dữ liệu', note])
+    (['Phiên bản', 'Trạng thái phiên bản'].includes(field) && name === 'Đối soát phiên bản' && value.includes('không khớp Blockchain')))]
+  if (fieldNotes?.has(field)) facts.push(['Tình trạng dữ liệu', note])
   return facts
 }
 
-function composeTraceAnswer(selection, byId, metadata, missing) {
+const harvestChecks = {
+  'Kết quả đối soát': 'Hồ sơ thu hoạch',
+  'Đối soát dữ liệu thu hoạch hiện tại': 'Dữ liệu hiện tại',
+  'Đối soát thực nhận': 'Thông tin thực nhận',
+  'Đối soát xác nhận nhận hàng': 'Xác nhận của bên nhận',
+}
+const locationFields = new Set(['Cơ sở', 'Địa chỉ', 'Ao nuôi'])
+const harvestOrder = ['Mã lô', 'Loài', 'Ngày thu hoạch', 'Khối lượng thu hoạch']
+const receiptOrder = ['Đơn vị nhận', 'Đơn vị nhận dự kiến', 'Khối lượng gửi', 'Khối lượng nhận',
+  'Chênh lệch (thực nhận trừ gửi)', 'Kết quả nhận hàng']
+const inline = value => value.replace(/\s*\r?\n\s*/g, ' ')
+
+function answerGroups(sources) {
+  const groups = new Map()
+  const shownSections = new Set()
+  const harvestProof = 'Xác thực Blockchain'
+  const receipts = sources.filter(source => source.receiptOnly).length
+  const dossierCheck = sources.some(source => source.area === 'verification' &&
+    [...source.entries.values()].some(([field]) => field === 'Số phạm vi đối soát trong hồ sơ'))
+  const events = sources.filter(source => source.eventAt).sort((a, b) => Date.parse(a.eventAt) - Date.parse(b.eventAt))
+  for (const source of sources) {
+    const { section, label, entries, area, receiptOnly, summary, eventAt } = source
+    if (eventAt) {
+      if (!groups.has('timeline')) groups.set('timeline', { heading: 'Sự kiện theo thời gian nghiệp vụ',
+        rows: new Set(events.map(event => `• ${inline(event.entries.values().next().value[1])}`)) })
+      continue
+    }
+    const harvest = !summary && (section === 'lot-title' || section === 'verification' || receiptOnly)
+    const firstSection = !harvest && sections[area] && !shownSections.has(area)
+    if (firstSection) shownSections.add(area)
+    const title = receiptOnly ? `Thông tin giao nhận · ${label}`
+      : harvest ? 'Thông tin thu hoạch' : firstSection ? sections[area][0]
+        : section === 'origin' && !summary ? sections.origin[0] : label
+    const displayEntries = [...entries.values()]
+    if (harvest) {
+      const order = receiptOnly ? receiptOrder : harvestOrder
+      const position = field => order.includes(field) ? order.indexOf(field) : order.length
+      displayEntries.sort(([a], [b]) => position(a) - position(b))
+    }
+    for (const [field, value, when] of displayEntries) {
+      if (dossierCheck && area && field === 'Tình trạng dữ liệu') continue
+      const check = harvest && (Object.hasOwn(harvestChecks, field) || field.startsWith('Đối soát') || field === 'Ghi Blockchain')
+      const heading = check ? harvestProof : title
+      const key = check ? harvestProof : harvest && !receiptOnly ? title : source
+      const fieldLabel = check ? harvestChecks[field] ?? field : field
+      const context = check && receipts > 1 && receiptOnly ? label : !area ? when : null
+      const row = `• ${inline(fieldLabel)}${context ? ` · ${inline(context)}` : ''}: ${inline(value)}`
+      if (!groups.has(key)) {
+        const rows = new Set()
+        if (firstSection && area !== 'origin' && ![...entries.values()].some(([field]) => field === 'Mã chuyến')) {
+          rows.add(`• Bản ghi: ${inline(label)}`)
+        }
+        groups.set(key, { heading, rows })
+      }
+      groups.get(key).rows.add(row)
+    }
+  }
+  // Render the same verification once while keeping separate checks and trips readable.
+  const proof = groups.get(harvestProof)
+  groups.delete(harvestProof)
+  return [...groups.values(), ...(proof ? [proof] : [])].map(({ heading, rows }) => [inline(heading), ...rows].join('\n'))
+}
+
+function composeTraceAnswer(selection, byId, metadata, missing, grouped = new Map()) {
   const sources = new Map()
   const groups = new Map()
   for (const { id, fact } of selection.references) {
     const { section, label } = byId.get(id)
     const record = metadata.get(id)
-    const { source, journal, journalLabel, version, summary, summaryKeys, trip, tripLabel, when, prefix } = record
-    const key = summary ? `${prefix}:${label}` : trip ?? source
+    const { source, journal, journalLabel, version, summary, summaryKeys, trip, tripLabel, when, prefix, eventAt } = record
+    const area = grouped.get(`${id}:${fact}`)
+    const key = eventAt ? record : summary ? `${prefix}:${label}` : area ? source : trip ?? source
     // Several business sections share the dossier object but cite different sources.
-    if (!sources.has(section)) sources.set(section, new Map())
-    const sectionSources = sources.get(section)
+    const sectionKey = `${area ?? ''}:${section}`
+    if (!sources.has(sectionKey)) sources.set(sectionKey, new Map())
+    const sectionSources = sources.get(sectionKey)
     if (!sectionSources.has(key)) {
-      const reference = { section, label: tripLabel ?? label, entries: new Map(), version, summary,
-        sectionSummary: summary && (Boolean(summaryKeys) || !source.sourceKey), sourceKeys: new Set() }
+      const reference = { section, area, label: area ? label : tripLabel ?? label, entries: new Map(), version, summary, eventAt, receiptOnly: Boolean(trip),
+        sectionSummary: summary && !eventAt && (Boolean(summaryKeys) || !source.sourceKey), sourceKeys: new Set() }
       sectionSources.set(key, reference)
-      const group = journal ?? reference
+      const group = area ?? journal ?? reference
       if (!groups.has(group)) groups.set(group, { label: journalLabel ?? label, sources: [] })
       const entry = groups.get(group)
       if (version) entry.label = journalLabel
       entry.sources.push(reference)
     }
     const reference = sectionSources.get(key)
+    reference.receiptOnly &&= source === trip && receiptFields.has(record.entries[fact][0])
     if (source.sourceKey) reference.sourceKeys.add(source.sourceKey)
     for (const [field, value] of factEntries(record, fact)) {
       if (summaryKeys?.[field]) reference.sourceKeys.add(summaryKeys[field])
-      reference.entries.set(JSON.stringify([field, value, when]), [field, value, when])
+      const label = formatPeriod(field)
+      const displayed = ['Phạm vi đối soát', 'Phạm vi lịch sử'].includes(field) && summary
+        ? formatPeriod(value) : value
+      reference.entries.set(JSON.stringify([label, displayed, when]), [label, displayed, when])
     }
   }
 
-  const references = [...groups.values()].flatMap(({ sources }) => sources).map(({ section, label, entries, sourceKeys, sectionSummary }) => ({
+  const ordered = [...Object.keys(sections), 'verification'].flatMap(area => groups.has(area) ? [groups.get(area)] : [])
+  ordered.push(...[...groups.values()].filter(group => !group.sources[0].area))
+  const toReference = ({ section, area, label, entries, sourceKeys, sectionSummary, receiptOnly }) => ({
     section, label,
-    text: [...entries.values()].map(([field, value, when]) => `${field}${when ? ` (${when})` : ''}: ${value}`).join(' · '),
+    ...(receiptOnly && { target: 'harvest-receipt' }),
+    text: [...entries.values()].map(([field, value, when]) => `${field}${when && !area ? ` (${when})` : ''}: ${value}`).join(' · '),
     ...(sectionSummary ? { sectionSummary: true } : {}),
     ...(sourceKeys.size || sectionSummary ? { sourceKeys: [...sourceKeys] } : {}),
-  }))
-  const paragraphs = [...groups.values()].flatMap(({ label, sources }) => {
+  })
+  const displaySources = ordered.flatMap(({ sources }) => sources)
+  const references = displaySources.map(toReference)
+  const fields = new Set(selection.references.map(({ id, fact }) => metadata.get(id).entries[fact][0]))
+  if (grouped.size || displaySources.some(source => source.eventAt) || displaySources.length > 1 ||
+    (fields.size > 1 && [...fields].some(field => !locationFields.has(field)))) {
+    return { answer: [...answerGroups(displaySources), ...new Set(missing)].join('\n\n'), references }
+  }
+  const paragraphs = ordered.flatMap(({ label, sources }) => {
     const versions = sources.filter(source => source.version)
     const current = sources.filter(source => !source.version).map(formatSource)
     if (versions.length) {
@@ -159,7 +243,7 @@ function composeTraceAnswer(selection, byId, metadata, missing) {
     }
     return current
   })
-  return { answer: [...new Set(paragraphs), ...missing].join(' '), references }
+  return { answer: [...new Set(paragraphs), ...new Set(missing)].join(' '), references }
 }
 
 module.exports = { composeTraceAnswer, factEntries }

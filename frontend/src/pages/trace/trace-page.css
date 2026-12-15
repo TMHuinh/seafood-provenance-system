@@ -410,9 +410,15 @@ summary {
   margin: 7px 0;
 }
 .packaging,
-.care-grid {
+.care-grid,
+.harvest {
   display: grid;
   gap: 12px;
+}
+.harvest h3,
+.harvest h4 {
+  margin: 0 0 8px;
+  font-size: 14px;
 }
 .packaging > div + div,
 .trip + .trip {

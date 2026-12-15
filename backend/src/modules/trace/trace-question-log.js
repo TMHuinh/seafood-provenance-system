@@ -16,13 +16,14 @@ function errorCode(error) {
 function createQuestionLog(logger = console) {
   const requestId = randomUUID()
   const started = performance.now()
-  function log(stage, ms, { code, status, providerStatus, attempt } = {}) {
+  function log(stage, ms, { code, status, providerStatus, attempt, count } = {}) {
     logger.info('trace.questions', {
       requestId, stage, ms: Math.round(ms),
       ...(code ? { code } : {}),
       ...(Number.isInteger(status) ? { status } : {}),
       ...(Number.isInteger(providerStatus) ? { providerStatus } : {}),
       ...(Number.isInteger(attempt) ? { attempt } : {}),
+      ...(Number.isInteger(count) ? { count } : {}),
     })
   }
   async function measure(stage, work) {

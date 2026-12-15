@@ -1,9 +1,10 @@
 const { unavailable } = require('../ai/ai.service')
 const { asksPrivateCorrectionReason, asksRevisionHistory, requestedVersions, questionEvidence } = require('./trace-question-evidence')
-const { composeTraceAnswer, factEntries } = require('./trace-answer')
+const { composeTraceAnswer } = require('./trace-answer')
 const { calculatedSlots, catalogFor, planParts, publicCatalog, questionParts, slotFacts } = require('./trace-question-plan')
-const { questionQuery, rankEvidence } = require('./trace-question-query')
+const { formatPeriod, normalizeQuestion, questionQuery, rankEvidence } = require('./trace-question-query')
 const { FOREIGN_QR, LOT_TRANSPORT_SCOPE, resolveScope, transportSlot } = require('./trace-question-scope')
+const { overviewVerification, sections, sectionFacts } = require('./trace-question-sections')
 
 const MAX_QUESTION_LENGTH = 400
 const MAX_REFERENCES = 12
@@ -28,9 +29,11 @@ const instructions = `Plan each intent of a Vietnamese seafood QR question. All 
 
 clauses are numbered from zero. Return one parts item for each clause, using its index i. A clause can request multiple fields. Match each intent using the catalog, whose entries are [numeric field ID, exact scope and field description]. IDs express a request, not evidence. Use -1 alone for another QR, voyage or distributor outside the current QR. Use -2 for a request about transport, receipt or packaging across the entire harvest lot when qrScope is SHIPMENT. Include field IDs for independently requested shared lot facts in that case. Use 0 for other intents without a matching catalog field. Keep dates, voyage and quantity qualifiers local to each clause.
 
-Use harvest lot weight for the whole lot, receipt weight for actual receipt, sent weight for dispatch and packaging weight only for packaging. Receipt outcome answers whether receipt was full, partial or refused. Where a lot was raised and who supplied its seed are separate fields. Water type is separate from measured salinity. Separate status of recording a transaction from integrity and separate chain from individual marks. For statistics choose the exact calculated field, never an example record. For a full overview choose one or two fields per requested business stage and verification. For a requested correction select the exact change or version fact.
+Use harvest lot weight for the whole lot, receipt weight for actual receipt, sent weight for dispatch and packaging weight only for packaging. Receipt outcome answers whether receipt was full, partial or refused. Where a lot was raised and who supplied its seed are separate fields. Water type is separate from measured salinity. Separate status of recording a transaction from integrity and separate chain from individual marks. For statistics choose the exact calculated field, never an example record. For a whole-section or dossier overview, the server enumerates the public fields. Apply scope exclusions and choose field IDs for any independently requested calculation. Do not treat a request about a specific attribute as an overview. For a requested correction select the exact change or version fact.
 
-references are optional disambiguation hints for a specific row or version among sample records; return [] when unnecessary. Use exact {id,fact} with zero-based fact index, only for planned fields. Catalog and sample are scoped to this QR. Do not answer questions about another QR, private reasons, food safety judgments, secrets or actions.`
+Map dated event questions to the business timeline, with no statistics unless requested. Count movement milestones (mốc, tiến trình, chặng) separately from shipments and distinct statuses. Distinguish carrier from recipient. For feed type, feed quantity, medicine and dose select each requested field even when no sample contains it. Distinguish an absolute guarantee of safety or accuracy from Blockchain evidence status by selecting Giới hạn xác thực Blockchain for the former. For a numbered revision use version fields or the requested historical measurement. Use a current value for a question about the value in force after correction.
+
+references are optional disambiguation hints only for a specifically identified row; return [] for lists, statistics and general fields. Use exact {id,fact} with zero-based fact index, only for planned fields. Catalog and sample are scoped to this QR. Do not answer questions about another QR, private reasons, actual food safety judgments, secrets or actions.`
 
 function questionFrom(body) {
   const question = typeof body?.question === 'string' ? body.question.trim() : ''
@@ -65,19 +68,24 @@ function validSelection(value, byId, clauses, slots) {
 }
 
 function evidenceIdentity(record, meta, fact) {
-  return JSON.stringify([meta.prefix, record.section, meta.summary || !meta.identity ? record.label : meta.identity,
-    meta.version, meta.entries[fact][0]])
+  return JSON.stringify([meta.prefix, record.section, meta.summary ? record.label : meta.identity ?? record.label,
+    meta.version, meta.eventAt, meta.entries[fact][0]])
 }
 
 function queryEvidence(trace, versions, options, clauses, qrScope) {
   const groups = new Map()
+  const resolved = clauses.map(part => resolveScope(part, trace, qrScope))
+  const hasOverview = resolved.some(({ query, outOfScope, lotWide }) => query.whole && !query.period && !outOfScope && !lotWide)
+  const checks = clauses.map(part => hasOverview && overviewVerification.test(normalizeQuestion(part)))
   const scopes = clauses.map((part, i) => {
-    const scope = resolveScope(part, trace, qrScope)
-    const entry = { scope }
+    const scope = resolved[i]
+    if (scope.query.whole && !scope.query.period && checks.includes(true)) scope.query.integrity = true
+    const entry = { scope, overviewCheck: checks[i] }
     if (scope.outOfScope) return entry
-    const { period, invalid, whole, integrity } = scope.query
-    const history = options.history && (whole || integrity || asksRevisionHistory(part))
-    const key = JSON.stringify([period, invalid, scope.named, scope.lotWide,
+    const { period, invalid, overview, words, timeline } = scope.query
+    const history = options.history && (options.integrity || timeline || asksRevisionHistory(part) ||
+      (overview.includes('journal') && /\b(?:day du|chi tiet|toan bo)\b/.test(words)))
+    const key = JSON.stringify([period, invalid, overview, timeline, scope.named, scope.lotWide,
       scope.tripRows.map(row => trace.transports.indexOf(row)), history, history ? requestedVersions(part) : []])
     if (!groups.has(key)) groups.set(key, { scope, history, prefix: `P${i}_`, parts: [], entries: [] })
     const group = groups.get(key)
@@ -98,26 +106,50 @@ function queryEvidence(trace, versions, options, clauses, qrScope) {
 }
 
 function evidenceContent(meta, fact) {
-  return JSON.stringify([factEntries(meta, fact), meta.when, meta.contributors,
-    meta.summaryKeys?.[meta.entries[fact][0]], meta.summaryKeys?.['Phạm vi đối soát']])
+  const field = meta.entries[fact][0]
+  return JSON.stringify([meta.fields[field], meta.when, meta.contributors,
+    meta.summaryKeys?.[field]])
 }
 
-function refreshReferences(initial, fresh, references) {
+function confirmsFact(initial, fact, fresh, next) {
+  const field = initial.entries[fact][0]
+  const before = initial.inputsByField?.[field] ?? initial.inputs
+  const after = fresh.inputsByField?.[field] ?? fresh.inputs
+  if (before && after) {
+    if (before.length !== after.length) return false
+    return before.every(([id, value, status], i) => {
+      const [currentId, currentValue, currentStatus] = after[i]
+      return id === currentId && (currentStatus === 'MISMATCH' || (currentValue === value &&
+        (!initial.summaryKeys || status !== 'MATCH' || currentStatus === 'MATCH')))
+    })
+  }
+  if (field.startsWith('Đối soát') || field === 'Kết quả đối soát') return true
+  return evidenceContent(initial, fact) === evidenceContent(fresh, next)
+}
+
+function refreshReferences(initial, fresh, references, audit) {
   const records = new Map(initial.records.map(record => [record.id, record]))
   const current = new Map()
   for (const record of fresh.records) {
     const meta = fresh.metadata.get(record.id)
     for (let fact = 0; fact < meta.entries.length; fact++) {
       const key = evidenceIdentity(record, meta, fact)
-      const content = evidenceContent(meta, fact)
-      if (!current.has(key)) current.set(key, new Map())
-      current.get(key).set(content, { id: record.id, fact })
+      if (!current.has(key)) current.set(key, [])
+      current.get(key).push({ id: record.id, fact })
     }
   }
-  return references.map(({ id, fact }) => {
+  const dropped = { SOURCE_NO_LONGER_ELIGIBLE: 0, FACT_OR_INPUT_CHANGED: 0 }
+  const retained = references.map(({ id, fact }) => {
     const meta = initial.metadata.get(id)
-    return current.get(evidenceIdentity(records.get(id), meta, fact))?.get(evidenceContent(meta, fact))
+    const candidates = current.get(evidenceIdentity(records.get(id), meta, fact))
+    const confirmed = candidates?.find(ref => confirmsFact(meta, fact, fresh.metadata.get(ref.id), ref.fact))
+    if (!confirmed) dropped[candidates ? 'FACT_OR_INPUT_CHANGED' : 'SOURCE_NO_LONGER_ELIGIBLE']++
+    return confirmed
   })
+  for (const [code, count] of Object.entries(dropped)) {
+    if (count) audit?.log('revalidation_drop', 0, { code, count })
+  }
+  return retained
 }
 
 function createTraceQuestionsService(traceService, ai) {
@@ -138,7 +170,10 @@ function createTraceQuestionsService(traceService, ai) {
       return status === 'ACTIVE' ? insufficient('Trợ lý chỉ tra cứu hồ sơ công khai của mã QR đang mở.') : { status }
     }
     const asksHistory = asksRevisionHistory(question)
-    const needsHistory = asksHistory || intent.whole || intent.integrity
+    const needsHistory = asksHistory || intent.integrity || intent.timeline || clauses.some(part => {
+      const { overview, words } = questionQuery(part, {})
+      return overview.includes('journal') && /\b(?:day du|chi tiet|toan bo)\b/.test(words)
+    })
     const privateReason = asksHistory && asksPrivateCorrectionReason(question)
     if (!ai.enabled) {
       const status = await measure('status_db', () => traceService.publicTraceStatus(traceCode))
@@ -155,7 +190,7 @@ function createTraceQuestionsService(traceService, ai) {
     const initial = await measure('initial', () => traceService.publicTrace(traceCode, versions, traceOptions('initial')))
     if (initial.status !== 'ACTIVE') return { status: initial.status }
 
-    const options = { history: needsHistory, catalog: true }
+    const options = { history: needsHistory, integrity: intent.integrity, catalog: true }
     if (!clauses.length) return insufficient()
     const qrScope = evidenceScopes.get(initial) ?? 'SHIPMENT'
     const snapshot = await measure('select_evidence', () => queryEvidence(initial.trace, versions, options, clauses, qrScope))
@@ -167,7 +202,13 @@ function createTraceQuestionsService(traceService, ai) {
     }
     const slots = catalogFor(snapshot)
     const catalog = publicCatalog(slots)
-    const evidence = rankEvidence(snapshot.records, snapshot.query, 12_500 - Buffer.byteLength(JSON.stringify(catalog)))
+    const preferred = new Set(planParts(clauses, slots, { parts: [] }, snapshot).flatMap((part, i) => {
+      if (part.outOfScope) return []
+      const { dataset, scope: { query } } = snapshot.scopes[i]
+      return [...part.slots, ...calculatedSlots(slots, dataset, part.slots, query)].flatMap(id =>
+        slotFacts(dataset, slots[id - 1], []).slice(0, 1).map(ref => ref.id))
+    }))
+    const evidence = rankEvidence(snapshot.records, snapshot.query, 12_500 - Buffer.byteLength(JSON.stringify(catalog)), preferred)
     const byId = new Map(evidence.map(record => [record.id, record]))
     const started = performance.now()
     const remainingBudget = () => Math.floor(PLAN_BUDGET_MS - (performance.now() - started))
@@ -208,10 +249,10 @@ function createTraceQuestionsService(traceService, ai) {
     const perPart = plan.map(({ slots: chosen, outOfScope, lotWide }, i) => {
       if (outOfScope) return []
       const { dataset, scope: { query } } = snapshot.scopes[i]
-      const required = calculatedSlots(slots, dataset, chosen, query).filter(id => !lotWide || !transportSlot(slots[id - 1]))
-      const ids = [...new Set([...required, ...chosen])]
-      const bounded = query.whole ? ids.slice(0, Math.max(required.length, MAX_REFERENCES - plan.length + 1)) : ids
-      return bounded.map((id, index) => ({ id, i, dataset, priority: index === 0 ? 0 : required.includes(id) ? 1 : 2 }))
+      const required = query.timeline || dataset.requested.length ? []
+        : calculatedSlots(slots, dataset, chosen, query).filter(id => !lotWide || !transportSlot(slots[id - 1]))
+      const ids = query.overview.length ? required : [...new Set([...required, ...chosen])]
+      return ids.map((id, index) => ({ id, i, dataset, priority: index === 0 ? 0 : required.includes(id) ? 1 : 2 }))
     })
     const unique = new Map()
     for (let index = 0; index < Math.max(...perPart.map(part => part.length)); index++) {
@@ -224,26 +265,59 @@ function createTraceQuestionsService(traceService, ai) {
     }
     const queries = [...unique.values()].sort((a, b) => a.priority - b.priority).map(({ id, dataset, i }) => {
       const slot = slots[id - 1]
-      return { slot, i, facts: dataset.query.invalid ? [] : slotFacts(dataset, slot, selection.references) }
+      return { slot, i, dataset, facts: dataset.query.invalid ? [] : slotFacts(dataset, slot, selection.references) }
+    })
+    const weight = /^(Tổng )?([Kk]hối lượng (?:gửi|nhận))(?: ghi nhận)?$/
+    const distinctQueries = queries.filter(candidate => {
+      const [fact] = candidate.facts
+      const total = weight.exec(candidate.slot.field)
+      if (!fact || candidate.slot.section !== 'journey' || !total?.[1] ||
+          snapshot.scopes[candidate.i].scope.query.operations.sum) return true
+      const meta = candidate.dataset.metadata.get(fact.id)
+      return !queries.some(other => {
+        const direct = weight.exec(other.slot.field)
+        const [reference] = other.facts
+        return other.dataset === candidate.dataset && other.slot.section === 'journey' &&
+          direct && !direct[1] && direct[2].toLowerCase() === total[2].toLowerCase() && reference &&
+          other.facts.length === 1 && meta.inputs?.length === 1 && meta.source === other.dataset.metadata.get(reference.id).source
+      })
     })
     // Give each requested field one citation before using the remaining budget for longer lists.
     const references = new Map()
     for (let index = 0; index < MAX_REFERENCES && references.size < MAX_REFERENCES; index++) {
-      for (const { facts } of queries) {
+      for (const { facts } of distinctQueries) {
         const ref = facts[index]
         if (ref) references.set(`${ref.id}:${ref.fact}`, ref)
         if (references.size === MAX_REFERENCES) break
       }
     }
+    for (const { slot, facts } of queries) {
+      if (slot.field === 'Sự kiện theo thời gian nghiệp vụ') {
+        for (const ref of facts) references.delete(`${ref.id}:${ref.fact}`)
+        for (const ref of facts) references.set(`${ref.id}:${ref.fact}`, ref)
+      }
+    }
+    const narrowKeys = new Set(references.keys())
+    const overviewFor = (snapshot, i) => {
+      const { scope, dataset } = snapshot.scopes[i]
+      return plan[i].outOfScope || scope.outOfScope || scope.query.invalid || !scope.query.overview.length
+        ? [] : sectionFacts(dataset, scope.query, plan[i].lotWide)
+    }
+    const overviews = plan.map((_, i) => overviewFor(snapshot, i))
+    for (const { id, fact } of overviews.flat()) references.set(`${id}:${fact}`, { id, fact })
     const current = await measure('refresh', () => traceService.publicTrace(traceCode, versions, traceOptions('refresh')))
     if (current.status !== 'ACTIVE') return { status: current.status }
-    if (versions.get(initial) !== versions.get(current) || evidenceScopes.get(initial) !== evidenceScopes.get(current)) return insufficient()
+    if (versions.get(initial) !== versions.get(current) || evidenceScopes.get(initial) !== evidenceScopes.get(current)) {
+      audit?.log('revalidation_drop', 0, { code: 'PUBLICATION_CHANGED' })
+      return insufficient()
+    }
 
     const { fresh, retained } = await measure('revalidate_evidence', () => {
       const fresh = queryEvidence(current.trace, versions, options, clauses, qrScope)
-      return { fresh, retained: refreshReferences(snapshot, fresh, [...references.values()]) }
+      return { fresh, retained: refreshReferences(snapshot, fresh, [...references.values()], audit) }
     })
     const refreshed = new Map([...references.keys()].map((key, index) => [key, retained[index]]))
+    const grouped = new Map()
     const missing = []
     for (const [i, part] of plan.entries()) {
       if (part.outsideLotScope) {
@@ -257,15 +331,38 @@ function createTraceQuestionsService(traceService, ai) {
       const missingVersions = fresh.scopes[i].dataset?.missingVersions ?? []
       if (privatePart) missing.push('Hồ sơ công khai chưa nêu lý do đính chính.')
       if (missingVersions.length) missing.push(`Hồ sơ công khai chưa có thông tin về phiên bản ${missingVersions.join(', ')}.`)
-      if (part.unresolved && !privatePart && !missingVersions.length) {
+      if (part.unresolved && !privatePart && !missingVersions.length &&
+          !queries.some(query => query.i === i && query.facts.some(({ id, fact }) => refreshed.get(`${id}:${fact}`)))) {
         missing.push(`Chưa xác định được bằng chứng phù hợp cho ý “${part.text}”.`)
       }
+      const { query } = fresh.scopes[i].scope
+      if (!query.overview.length) continue
+      const initialFacts = overviews[i]
+      const freshFacts = overviewFor(fresh, i)
+      const currentKeys = new Set(freshFacts.map(({ id, fact, group }) => `${group}:${id}:${fact}`))
+      const confirmedGroups = new Set()
+      let confirmed = 0
+      for (const { id, fact, group } of initialFacts) {
+        const ref = refreshed.get(`${id}:${fact}`)
+        if (!ref || !currentKeys.has(`${group}:${ref.id}:${ref.fact}`)) continue
+        confirmed++
+        confirmedGroups.add(group)
+        const key = `${ref.id}:${ref.fact}`
+        if (!grouped.has(key) || group === 'lot-title') grouped.set(key, group)
+      }
+      if (confirmed !== initialFacts.length || confirmed !== freshFacts.length || fresh.scopes[i].scope.outOfScope) {
+        missing.push(`Dữ liệu về ý “${part.text}” thay đổi trong lượt kiểm tra cuối. Chỉ hiển thị phần đã xác nhận lại.`)
+      }
+      for (const group of query.overview) {
+        if (!confirmedGroups.has(group)) missing.push(`Chưa có bằng chứng đủ điều kiện để tổng hợp mục ${sections[group][0]}.`)
+      }
     }
-    for (const { slot, i, facts } of queries) {
+    for (const { slot, i, facts } of distinctQueries) {
       const keys = facts.map(({ id, fact }) => `${id}:${fact}`)
       const count = keys.filter(key => refreshed.get(key)).length
       if (count === keys.length && count) continue
       const { dataset, scope } = fresh.scopes[i]
+      if (dataset?.requested?.length && dataset.missingVersions.length === dataset.requested.length) continue
       const availability = slot.fields.map(field => dataset?.attributes.get(`${slot.section}: ${field}`))
       if (scope.outOfScope) {
         missing.push(`Chưa xác nhận lại được phạm vi của ý “${clauses[i]}”.`)
@@ -280,17 +377,18 @@ function createTraceQuestionsService(traceService, ai) {
       } else if (availability.some(field => field?.present || field?.withheld)) {
         missing.push(`Có dữ liệu về ${slot.field.toLowerCase()} nhưng chưa có bằng chứng đủ điều kiện trả lời trong lượt này.`)
       } else {
-        missing.push(`Hồ sơ công khai chưa ghi nhận ${slot.field.toLowerCase()}${dataset.query.period ? ` trong khoảng ${dataset.query.period}` : ''}.`)
+        missing.push(`Hồ sơ công khai chưa ghi nhận ${slot.field.toLowerCase()}${dataset.query.period ? ` trong khoảng ${formatPeriod(dataset.query.period)}` : ''}.`)
       }
     }
-    const answers = retained.filter(Boolean)
-    if (!answers.length) return insufficient([...new Set(missing)].join(' '))
+    const answers = [...refreshed].flatMap(([key, ref]) =>
+      ref && (narrowKeys.has(key) || grouped.has(`${ref.id}:${ref.fact}`)) ? [ref] : [])
+    if (!answers.length) return insufficient([...new Set(missing)].join('\n'))
     const freshById = new Map(fresh.records.map(record => [record.id, record]))
-    const notes = qrScope === 'SHIPMENT' && answers.some(({ id }) => fresh.metadata.get(id).summary &&
+    const notes = qrScope === 'SHIPMENT' && answers.some(({ id }) => fresh.metadata.get(id).summary && !fresh.metadata.get(id).eventAt &&
       ['journey', 'packaging-title'].includes(freshById.get(id).section))
       ? ['Số liệu tổng hợp vận chuyển, thực nhận và đóng gói chỉ tính trong mã QR đang mở.'] : []
     return { status: current.status, outcome: missing.length ? 'PARTIAL_EVIDENCE' : 'ANSWERED',
-      ...composeTraceAnswer({ references: answers }, freshById, fresh.metadata, [...missing, ...notes]) }
+      ...composeTraceAnswer({ references: answers }, freshById, fresh.metadata, [...missing, ...notes], grouped) }
   }
 }
 

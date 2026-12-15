@@ -744,6 +744,13 @@ async function main() {
   assert.equal(trace.trace.proof.status, 'MATCH')
   assert.equal(trace.trace.logs.length, 1)
   assert.equal(trace.trace.logs[0].verificationStatus, 'MATCH')
+  assert.equal(trace.trace.logs[0].currentIntegrity.verificationStatus, 'MATCH')
+  assert.deepEqual(trace.trace.logs[0].history.versions.map(row => [row.number, row.verificationStatus]), [[2, 'MATCH'], [1, 'MATCH']])
+  const { createTraceRepository } = require('../src/modules/trace/trace.repository')
+  const [journal] = await createTraceRepository(db).logs(batch.id, '2026-02-04T00:00:00+07:00')
+  assert.deepEqual(journal.version.predecessor, {
+    id: journal.version.supersedes_version_id, farming_log_id: correctedLog.id, version_number: 1,
+  })
   assert.equal(trace.trace.transports[0].recipientName, distributor.user.organization.name)
   assert.equal(Number(trace.trace.transports[0].quantity), 6)
   assert.equal(Number(trace.trace.transports[0].receivedQuantity), 5.5)
@@ -1128,7 +1135,7 @@ async function main() {
   await page.getByRole('heading', { name: 'Báo cáo kết quả truy xuất' }).waitFor()
   await page.getByRole('navigation', { name: 'Các mục báo cáo' }).waitFor()
   assert.match(await page.getByRole('link', { name: /Danh sách lô hàng/ }).getAttribute('href'), /search=/)
-  const reportHarvest = page.locator('#report-proof .integrity-row').filter({ hasText: 'Hồ sơ lúc thu hoạch' })
+  const reportHarvest = page.locator('#report-harvest .integrity-row').filter({ hasText: 'Hồ sơ lúc thu hoạch' })
   await reportHarvest.getByText('Khớp dữ liệu', { exact: true }).waitFor()
   await reportHarvest.getByText(/^Kiểm tra lúc/).waitFor()
   await page.setViewportSize({ width: 390, height: 844 })
@@ -1158,6 +1165,10 @@ async function main() {
   await page.setViewportSize({ width: 390, height: 844 })
   const publicPage = await browser.newPage({ viewport: { width: 390, height: 844 } })
   watchBrowser(publicPage)
+  const harvest = publicPage.locator('#harvest')
+  const harvestSnapshot = harvest.locator('.integrity-row').filter({
+    has: publicPage.getByText('Hồ sơ lúc thu hoạch', { exact: true }),
+  })
   await delay(RPC_CACHE_TTL_MS)
   const releaseRpc = rpcProxy.hold()
   const coldQr = `${apiUrl}/public/trace/${code}?verification=progressive`
@@ -1167,11 +1178,26 @@ async function main() {
   try {
     await publicPage.goto(`${webUrl}/trace/${code}`)
     await publicPage.getByRole('heading', { name: 'Hành trình của sản phẩm' }).waitFor()
-    await publicPage.locator('#verification > summary').click()
-    await publicPage.locator('#verification').getByText('Đang đối soát', { exact: true }).first().waitFor()
+    await harvest.locator(':scope > summary').click()
+    await harvestSnapshot.getByText('Đang đối soát', { exact: true }).waitFor()
     await publicPage.evaluate(() => { window.qrLoaded = true })
   } finally { releaseRpc() }
-  await publicPage.locator('#verification').getByText('Khớp dữ liệu', { exact: true }).first().waitFor()
+  await harvestSnapshot.getByText('Khớp dữ liệu', { exact: true }).waitFor()
+  assert.deepEqual(await publicPage.locator('.trace-item').evaluateAll(items => items.map(item => item.id)),
+    ['origin', 'care', 'harvest', 'journey', 'packaging-title'])
+  const harvestReceipt = harvest.locator('.trip')
+  assert.equal(await harvestReceipt.count(), 1)
+  await harvestReceipt.getByRole('heading', { name: trip.transport_code, exact: true }).waitFor()
+  const receiptWeights = [['Khối lượng gửi', '6 kg'], ['Khối lượng thực nhận', '5,5 kg']]
+  for (const [label, weight] of receiptWeights) {
+    const field = harvestReceipt.locator('.receipt-facts > div').filter({
+      has: publicPage.getByText(label, { exact: true }),
+    })
+    await field.getByText(weight, { exact: true }).waitFor()
+  }
+  assert.match(await harvestReceipt.innerText(), /Chênh lệch \(thực nhận trừ gửi\)\s*-0,5 kg/)
+  await harvestReceipt.getByText('Xác thực thực nhận trên Blockchain', { exact: true }).waitFor()
+  assert.equal(await harvestReceipt.getByText(secondTrip.transport_code, { exact: true }).count(), 0)
   assert.equal(await publicPage.evaluate(() => window.qrLoaded), true)
   assert.ok(qrReads >= 2 && qrReads <= 6)
   publicPage.off('request', countReads)
@@ -1184,11 +1210,18 @@ async function main() {
   assert.equal(await publicPage.locator('.report-document').count(), 0)
   assert.equal(await publicPage.getByRole('link', { name: /Lưu báo cáo|PDF/i }).count(), 0)
   assert.equal(await publicPage.getByRole('button', { name: /Lưu báo cáo|PDF/i }).count(), 0)
-  await publicPage.locator('#packaging-title > summary').click()
-  await publicPage.getByText(packagingInput.inspectionResult, { exact: true }).waitFor()
-  await publicPage.locator('#journey > summary').click()
-  await publicPage.getByText('Khối lượng gửi', { exact: false }).waitFor()
-  await publicPage.getByText('Khối lượng thực nhận', { exact: false }).waitFor()
+  const publicPackaging = publicPage.locator('#packaging-title')
+  await publicPackaging.locator(':scope > summary').click()
+  await publicPackaging.getByText(packagingInput.inspectionResult, { exact: true }).waitFor()
+  const publicJourney = publicPage.locator('#journey')
+  await publicJourney.locator(':scope > summary').click()
+  const publicTrip = publicJourney.locator('.trip')
+  assert.equal(await publicTrip.count(), 1)
+  await publicTrip.getByRole('heading', { name: trip.transport_code, exact: true }).waitFor()
+  for (const [label, weight] of receiptWeights) {
+    await publicTrip.locator(':scope > p').filter({ hasText: label }).getByText(weight, { exact: true }).waitFor()
+  }
+  await publicTrip.locator('.timeline').waitFor()
   pass('browser login → lot search → private report/PDF → production; public report URL redirects on mobile')
 
   const distributorPage = await browser.newPage({ viewport: { width: 1440, height: 900 } })
@@ -1481,8 +1514,8 @@ async function main() {
   await publicPage.waitForURL(`${webUrl}/trace/${replacementCode}`)
   await publicPage.getByRole('heading', { name: 'Hành trình của sản phẩm' }).waitFor()
   assert.equal(await publicPage.locator('.report-document').count(), 0)
-  await publicPage.locator('#verification > summary').click()
-  await publicPage.locator('#verification').getByText('Khớp dữ liệu', { exact: true }).first().waitFor()
+  await harvest.locator(':scope > summary').click()
+  await harvestSnapshot.getByText('Khớp dữ liệu', { exact: true }).waitFor()
   await publicPage.goto(`${webUrl}/trace/${code}/report`)
   await publicPage.waitForURL(`${webUrl}/trace/${code}`)
   await publicPage.getByRole('heading', { name: 'QR đã được thu hồi' }).waitFor()
@@ -1579,6 +1612,8 @@ async function main() {
   pass('authenticated users can only edit their own name and phone across all account roles')
 
   await page.goto(webUrl + '/profile')
+  // The farmer route remounts when the workspace resolves its active organization.
+  await page.getByRole('region', { name: 'Nơi làm việc hiện tại' }).waitFor()
   const profile = page.getByRole('region', { name: 'Thông tin tài khoản' })
   await profile.getByRole('button', { name: 'Chỉnh sửa', exact: true }).click()
   await profile.getByLabel('Họ và tên').fill('Chủ cơ sở đã cập nhật')
@@ -1591,6 +1626,10 @@ async function main() {
   pass('personal profile saves edits, updates the workspace header and survives reload')
 
   console.log(`\n${checks.length} system checks passed (real local PostgreSQL/Auth/PostgREST/EVM/browser).`)
+  if (process.env.E2E_TRACE_AI === '1') {
+    const { checkTraceAi } = require('./trace-ai-checks')
+    await checkTraceAi({ api, sql, retry, farmer, farm, browser, apiUrl, webUrl, rpcProxy })
+  }
 }
 let runFinished = false
 process.once('beforeExit', () => {

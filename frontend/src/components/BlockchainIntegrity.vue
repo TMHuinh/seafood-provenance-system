@@ -111,6 +111,7 @@ const statusLabel = computed(() => {
   if (props.comparison && status.value === 'MATCH') return 'Hash khớp'
   if (props.comparison && status.value === 'MISMATCH') return 'Hash sai lệch'
   if (referenceOnly.value) return 'Tham chiếu thu hoạch'
+  return undefined
 })
 const metadata = computed(() => {
   const record = props.check?.recordingStatus ?? props.recordingStatus

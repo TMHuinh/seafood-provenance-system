@@ -1,16 +1,12 @@
 const { addQuestionTotals, addQueryTotals, integrityKey, state, logState, packageState, numeric } = require('./trace-question-totals')
-const { normalize, normalizeQuestion, questionQuery, rankEvidence } = require('./trace-question-query')
+const { journalTypes, normalize, normalizeQuestion, questionQuery, rankEvidence } = require('./trace-question-query')
 const { resolveScope } = require('./trace-question-scope')
 
 const localDate = new Intl.DateTimeFormat('vi-VN', {
-  dateStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh',
+  day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Asia/Ho_Chi_Minh',
 })
 const quantityFormat = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 })
 const unverified = 'Dữ liệu ghi nhận chưa được xác thực.'
-const logLabels = {
-  FEEDING: 'Cho ăn', MEDICINE: 'Thuốc và hóa chất', WATER_QUALITY: 'Chất lượng nước',
-  CARE: 'Chăm sóc', ENVIRONMENT: 'Môi trường', MORTALITY: 'Hao hụt', OTHER: 'Hoạt động khác',
-}
 const logFields = {
   feedType: 'Thức ăn', feedAmount: 'Lượng thức ăn (kg)', medicineName: 'Thuốc hoặc hóa chất',
   dose: 'Liều ghi nhận', temperature: 'Nhiệt độ (°C)', salinity: 'Độ mặn (‰)', ph: 'pH',
@@ -34,7 +30,7 @@ const transportLabels = {
 const recordingLabels = { SUCCESS: 'Đã ghi nhận', PENDING: 'Đang chờ ghi nhận', FAILED: 'Giao dịch ghi thất bại', UNKNOWN: 'Chưa xác định' }
 const receiptLabels = { FULL: 'Nhận đủ', PARTIAL: 'Nhận một phần', REJECTED: 'Từ chối nhận' }
 const localTime = new Intl.DateTimeFormat('vi-VN', {
-  dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Ho_Chi_Minh',
 })
 const publicationFacts = new Set(['Phiên bản', 'Trạng thái phiên bản',
   'Phạm vi lịch sử', 'Số lần đính chính ghi nhận', 'Thời điểm xác nhận', 'Thời điểm xác nhận đính chính',
@@ -52,7 +48,7 @@ function kg(value) {
 }
 
 function time(value) {
-  return value && Number.isFinite(Date.parse(value)) ? localTime.format(new Date(value)) : null
+  return date(value) ? `${date(value)} ${localTime.format(new Date(value))}` : null
 }
 
 function movementDates(trip) {
@@ -78,23 +74,30 @@ function asksPrivateCorrectionReason(question) {
 }
 
 function requestedVersions(question) {
-  const matches = normalize(question).matchAll(/\b(?:phien ban|version)\s+(\d+)\b/g)
-  return [...new Set(Array.from(matches, match => Number(match[1])))]
+  const matches = normalizeQuestion(question).matchAll(/\b(?:phien ban|versions?)\s+(\d+(?:\s*(?:,|va|and|hoac|or)\s*\d+)*)\b/g)
+  return [...new Set(Array.from(matches).flatMap(([, numbers]) => numbers.match(/\d+/g).map(Number)))]
 }
 
 function questionEvidence(trace, question, evidenceVersions, { history = false, prefix = '', catalog = false,
   scope = resolveScope(question, trace, 'LOT') } = {}) {
-  const query = { ...questionQuery(question, trace),
-    period: scope.query.period, invalid: scope.query.invalid, includes: scope.query.includes }
+  const query = questionQuery(question, trace)
+  const { overview: sections, whole, period, invalid, includes, timeline, integrity } = scope.query
+  Object.assign(query, { overview: sections, whole, period, invalid, includes, timeline, integrity: query.integrity || integrity })
+  const overview = query.overview.length > 0
+  const asksTripCode = overview || /\bma chuyen\b/.test(query.words)
   const records = []
   const attributes = new Map()
   const checksBySection = new Map()
   const metadata = new Map()
   const requested = history ? requestedVersions(question) : []
   const found = new Set()
+  const timelineEntries = []
+  const eventAt = (section, label, value, source, verification) => {
+    if (query.timeline && value && query.includes(value)) timelineEntries.push({ section, label, value, source, verification })
+  }
   let nextId = 1
   function check(section, label, source, when, items) {
-    if (!query.integrity && !query.whole) return
+    if (!query.integrity && !query.overview.length) return
     if (!checksBySection.has(section)) checksBySection.set(section, [])
     for (const [scope, result, fallback] of items) {
       if (result || fallback) checksBySection.get(section).push({
@@ -103,7 +106,8 @@ function questionEvidence(trace, question, evidenceVersions, { history = false, 
     }
   }
   function add(section, label, fields, source = trace, meta = {}) {
-    const attribute = field => `${section}: ${field.replace(/ trong khoảng \d{4}-\d{2}-\d{2}.*$/, '')}`
+    const attribute = field => field === 'Sự kiện theo thời gian nghiệp vụ' ? `verification: ${field}`
+      : `${section}: ${field.replace(/ trong khoảng \d{4}-\d{2}-\d{2}.*$/, '')}`
     for (const field of Object.keys(fields)) {
       const key = attribute(field)
       if (!attributes.has(key)) attributes.set(key, { present: false, withheld: false })
@@ -111,11 +115,18 @@ function questionEvidence(trace, question, evidenceVersions, { history = false, 
     }
     const checks = meta.summary ? [] : [source.integrity, ...(meta.checks ?? [])].filter(Boolean)
     const verification = meta.verification ?? state(...checks.map(item => item.verificationStatus))
-    const mismatch = verification === 'MISMATCH' && !meta.summary
-    if (mismatch) fields = Object.fromEntries(Object.entries(fields).filter(([key]) =>
-      publicationFacts.has(key) || key.startsWith('Đối soát') || key === 'Kết quả đối soát'))
-    if ((checks.length || meta.verification) && verification !== 'MATCH' && !mismatch && !meta.summary && section !== 'verification') {
-      fields = { ...fields, 'Tình trạng dữ liệu': unverified }
+    const verificationFor = key => meta.fieldVerification?.[key] ?? verification
+    if (!meta.summary) fields = Object.fromEntries(Object.entries(fields).filter(([key, value]) => {
+      if (verificationFor(key) !== 'MISMATCH') return true
+      const retained = publicationFacts.has(key) || key.startsWith('Đối soát') || key === 'Kết quả đối soát'
+      if (!retained && value != null && value !== '') withhold(section, key)
+      return retained
+    }))
+    const fieldNotes = new Set(meta.fieldNotes)
+    if ((checks.length || meta.verification) && !meta.summary && section !== 'verification') {
+      for (const key of Object.keys(fields)) {
+        if (!key.startsWith('Đối soát') && !publicationFacts.has(key) && !['MATCH', 'MISMATCH'].includes(verificationFor(key))) fieldNotes.add(key)
+      }
     }
     const entries = Object.entries(fields)
       .filter(([, value]) => Number.isFinite(value) || (typeof value === 'string' && value.trim()))
@@ -123,8 +134,9 @@ function questionEvidence(trace, question, evidenceVersions, { history = false, 
     const facts = entries.map(([key, value]) => `${key}: ${value.length > 250 ? value.slice(0, 250) + '…' : value}`)
     if (!facts.length) return
     const id = `${prefix}E${nextId++}`
-    const scopes = checks.map(item => ({ scope: item.scope.kind, fields: item.scope.fields, status: item.verificationStatus }))
-    metadata.set(id, { ...meta, entries, source, attribute, identity: evidenceVersions.get(source), prefix })
+    const scopes = checks.map(item => ({ scope: item.scope.kind, status: item.verificationStatus }))
+    metadata.set(id, { ...meta, entries, fields, fieldNotes, note: unverified, source, attribute,
+      identity: evidenceVersions.get(source), prefix })
     records.push({ id, section, label, facts, ...(meta.summary && { calculated: true }), ...(scopes.length && { integrity: scopes }),
       ...(meta.summaryIntegrity && { integrity: meta.summaryIntegrity }) })
   }
@@ -134,13 +146,25 @@ function questionEvidence(trace, question, evidenceVersions, { history = false, 
     const status = attributes.get(key) ?? { present: false, withheld: false }
     attributes.set(key, { ...status, withheld: true })
   }
-  function aggregate(section, label, fields, contributors) {
-    const anchor = contributors.find(row => row.sourceKey) ?? trace
+  function inputKeys(inputs) {
+    return inputs.map(({ row, value, status }) => [
+      JSON.stringify(evidenceVersions.get(row) ?? row.rowKey ?? row.sourceKey ?? [row.type, row.date, row.code]),
+      value, status,
+    ]).sort((a, b) => a[0].localeCompare(b[0]))
+  }
+  function aggregate(section, label, fields, contributors, { inputs, inventory } = {}) {
+    const anchor = (inputs?.find(({ row, status }) => row.sourceKey && status !== 'MISMATCH' && status === 'MATCH')
+      ?? inputs?.find(({ row, status }) => row.sourceKey && status !== 'MISMATCH'))?.row
+      ?? contributors.find(row => row.sourceKey) ?? trace
     add(section, label, fields, anchor, { summary: true, contributors: contributors.map(row =>
-      row.sourceKey ?? JSON.stringify([evidenceVersions.get(row), integrityKey(row)])).sort() })
+      row.sourceKey ?? JSON.stringify([evidenceVersions.get(row), integrityKey(row)])).sort(),
+    ...(inputs && { inputs: inputKeys(inputs) }),
+    ...(inventory && { inputs: inputKeys(contributors.map(row => ({ row, value: null }))) }) })
   }
 
   const batchStatus = trace.batchIntegrity?.verificationStatus
+  eventAt('origin', 'Thả giống', trace.batch.stockingDate, trace, state(trace.originIntegrity?.verificationStatus, batchStatus))
+  eventAt('lot-title', 'Thu hoạch', trace.harvestDate, trace, state(trace.harvestIntegrity?.verificationStatus, trace.harvestCurrentIntegrity?.verificationStatus))
   if (batchStatus === 'MISMATCH') {
     for (const field of ['Mã vụ', 'Nguồn giống', 'Ngày thả giống']) withhold('origin', field)
   }
@@ -176,19 +200,20 @@ function questionEvidence(trace, question, evidenceVersions, { history = false, 
   const logs = trace.logs.filter(log => query.includes(log.date))
   const corrections = []
   for (const log of [...trace.logs].reverse()) {
-    const label = logLabels[log.type] ?? 'Nhật ký nuôi'
+    const label = journalTypes[log.type] ?? 'Nhật ký nuôi'
     const day = date(log.date)
     const base = day ? `${label} · ${day}` : label
     const ordinal = (journalLabels.get(base) ?? 0) + 1
     journalLabels.set(base, ordinal)
     const journal = ordinal === 1 ? base : `${base} · Nhật ký ${ordinal}`
-    if (query.includes(log.date)) add('journal', journal, {
+    if (!requested.length) eventAt('journal', journal, log.date, log, logState(log))
+    if (!requested.length && query.includes(log.date)) add('journal', journal, {
       ...Object.fromEntries(Object.entries(logFields).map(([key, field]) => [field, log.details[key]])),
       'Loại nhật ký': label, 'Ngày ghi trong hồ sơ': time(log.date),
       'Ảnh nhật ký': log.imageUrl ? 'Có ảnh trong hồ sơ QR' : null,
       'Ghi Blockchain': recordingLabels[log.blockchainStatus],
-      'Đối soát nhật ký hiện hành': proofLabels[log.verificationStatus],
-      'Đối soát dòng nhật ký hiện tại': log.currentIntegrity?.verificationStatus !== log.verificationStatus
+      'Đối soát nhật ký hiện hành': proofLabels[log.integrity?.verificationStatus ?? log.verificationStatus],
+      'Đối soát dòng nhật ký hiện tại': log.currentIntegrity?.verificationStatus !== (log.integrity?.verificationStatus ?? log.verificationStatus)
         ? proofLabels[log.currentIntegrity?.verificationStatus] : null,
     }, log, { journal: log, checks: [log.currentIntegrity], verification: logState(log) })
     if (query.includes(log.date)) check('journal', journal, log, time(log.date), [
@@ -205,6 +230,8 @@ function questionEvidence(trace, question, evidenceVersions, { history = false, 
       ])
       if (requested.length && !requested.includes(version.number)) continue
       found.add(version.number)
+      if (version.number > 1 && inConfirmation) eventAt('journal', `${journal} · Xác nhận đính chính phiên bản ${version.number}`,
+        version.confirmedAt, version, version.integrity?.verificationStatus ?? version.verificationStatus)
       const numeric = value => value === null ? 'Chưa ghi nhận' : String(value)
       add('journal', `${journal} · Phiên bản ${version.number}`, {
         'Phiên bản': version.number,
@@ -246,6 +273,9 @@ function questionEvidence(trace, question, evidenceVersions, { history = false, 
     const receiptMatches = trip.receiptIntegrity?.verificationStatus === 'MATCH'
     const { sentAt, receivedAt, statusAt, receipt } = dates.get(trip)
     const inTrip = trips.has(trip), inDispatch = dispatches.has(trip), inReceipt = receipts.has(trip)
+    const sentWeight = inDispatch && (!query.period || ['IN_TRANSIT', 'DELIVERED', 'REJECTED'].includes(trip.status))
+      ? numeric(trip.quantity) : null
+    const receivedWeight = inReceipt && receiptMatches ? numeric(trip.receivedQuantity) : null
     const inStatus = terminal ? inReceipt && confirmationMatches : trip.status === 'IN_TRANSIT' ? inDispatch : query.includes(statusAt)
     if (terminal && (inReceipt || !receivedAt) && (!receiptMatches || !inReceipt)) {
       if (numeric(trip.receivedQuantity) !== null) withhold('journey', 'Khối lượng nhận')
@@ -254,15 +284,19 @@ function questionEvidence(trace, question, evidenceVersions, { history = false, 
     if (query.period && !sentAt && ['IN_TRANSIT', 'DELIVERED', 'REJECTED'].includes(trip.status) &&
       numeric(trip.quantity) !== null) withhold('journey', 'Khối lượng gửi')
     if (inTrip || inDispatch || inReceipt || inStatus) add('journey', label, {
+      ...(asksTripCode && { 'Mã chuyến': trip.code }),
       'Ngày vận chuyển': inTrip ? date(trip.date) : null,
       'Thời điểm xuất hàng': inDispatch ? time(sentAt) : null,
       'Trạng thái': inStatus ? transportLabels[trip.status] : null,
       'Ngày ghi trong hồ sơ': inTrip && trip.currentIntegrity?.verificationStatus === 'MISMATCH' ? date(trip.date) : null,
-      'Khối lượng gửi': inDispatch && (!query.period || ['IN_TRANSIT', 'DELIVERED', 'REJECTED'].includes(trip.status)) ? kg(trip.quantity) : null,
+      'Khối lượng gửi': kg(sentWeight),
       'Đơn vị nhận': !query.period || (inReceipt && confirmationMatches) ? trip.recipientName : null,
       'Đơn vị nhận dự kiến': query.period && (inTrip || inDispatch) && !inReceipt ? trip.recipientName : null,
       'Kết quả nhận hàng': inReceipt && receiptMatches ? receiptLabels[trip.receiptOutcome] : null,
-      'Khối lượng nhận': inReceipt && receiptMatches ? kg(trip.receivedQuantity) : null,
+      'Khối lượng nhận': kg(receivedWeight),
+      ...(overview && {
+        'Chênh lệch (thực nhận trừ gửi)': sentWeight !== null && receivedWeight !== null ? kg(receivedWeight - sentWeight) : null,
+      }),
       'Đối soát chuỗi vận chuyển': inTrip ? proofLabels[trip.chainIntegrity?.verificationStatus] : null,
       'Đối soát dữ liệu chuyến hiện tại': inTrip ? proofLabels[trip.currentIntegrity?.verificationStatus] : null,
       'Đối soát thực nhận': inReceipt ? proofLabels[trip.receiptIntegrity?.verificationStatus ?? 'UNAVAILABLE'] : null,
@@ -270,7 +304,12 @@ function questionEvidence(trace, question, evidenceVersions, { history = false, 
         ? proofLabels[trip.receiptConfirmationIntegrity.verificationStatus] : null,
     }, trip, { trip, tripLabel: label,
       checks: [trip.currentIntegrity, trip.chainIntegrity, trip.receiptIntegrity, trip.receiptConfirmationIntegrity],
-      verification: trip.currentIntegrity?.verificationStatus })
+      verification: trip.currentIntegrity?.verificationStatus,
+      fieldVerification: {
+        'Khối lượng nhận': trip.receiptIntegrity?.verificationStatus,
+        'Kết quả nhận hàng': trip.receiptIntegrity?.verificationStatus,
+        ...(terminal && { 'Trạng thái': trip.receiptConfirmationIntegrity?.verificationStatus }),
+      } })
     if (inTrip) check('journey', label, trip, date(trip.date), [
       ['dữ liệu chuyến hiện tại', trip.currentIntegrity, 'UNAVAILABLE'],
       ['toàn chuỗi vận chuyển', trip.chainIntegrity, 'UNAVAILABLE'],
@@ -281,7 +320,9 @@ function questionEvidence(trace, question, evidenceVersions, { history = false, 
         ? trip.receiptConfirmationIntegrity : null],
     ])
     const timeline = []
-    for (const [eventIndex, event] of [...trip.events.entries()].reverse()) {
+    const indexedEvents = [...trip.events.entries()]
+    if (!query.overview.includes('journey')) indexedEvents.reverse()
+    for (const [eventIndex, event] of indexedEvents) {
       const inEvent = query.includes(event.date)
       const inConfirmation = event === receipt && inReceipt &&
         event.receiptConfirmedAt && query.includes(event.receiptConfirmedAt)
@@ -290,6 +331,9 @@ function questionEvidence(trace, question, evidenceVersions, { history = false, 
       const when = time(inEvent ? event.date : event.receiptConfirmedAt)
       const eventLabel = `${label} · Mốc ${eventIndex + 1}${when ? ` · ${when}` : ''}`
       const mismatched = event.integrity?.verificationStatus === 'MISMATCH'
+      const confirmed = event === receipt && confirmationMatches && event.receiptConfirmedAt
+      eventAt('journey', `${label} · ${transportLabels[event.trackingStatus ?? event.type] ?? 'Mốc vận chuyển'}`,
+        confirmed || event.date, event, event.integrity?.verificationStatus ?? 'UNAVAILABLE')
       if (inEvent) timeline.push({ event, when, mismatched, eventIndex })
       add('journey', eventLabel, {
         'Mốc vận chuyển': inEvent ? transportLabels[event.type] ?? event.type : null,
@@ -307,7 +351,7 @@ function questionEvidence(trace, question, evidenceVersions, { history = false, 
       ])
     }
     if (timeline.length && (query.whole || /\b(?:hanh trinh|cac moc|toan bo moc|timeline)\b/.test(query.words))) {
-      const ordered = timeline.reverse()
+      const ordered = timeline.sort((a, b) => a.eventIndex - b.eventIndex)
       const displayed = ordered.length > 8 ? [...ordered.slice(0, 4), ...ordered.slice(-4)] : ordered
       aggregate('journey', `Trình tự vận chuyển · ${label}`, {
         'Các mốc theo trình tự trong hồ sơ': displayed.map(({ event, when, mismatched, eventIndex }) => {
@@ -322,12 +366,14 @@ function questionEvidence(trace, question, evidenceVersions, { history = false, 
     }
   }
 
-  if (!query.period) addQuestionTotals(trace, (section, label, fields, summaryIntegrity) => {
+  if (!query.period) addQuestionTotals(trace, (section, label, fields, summaryIntegrity, rows, classify) => {
     if ((named || lotWide) && ['journey', 'packaging-title'].includes(section)) return
     const summaryKeys = trace.summaryKeys?.[label]
-    add(section, label, Object.fromEntries(Object.entries(fields)
-      .filter(([field]) => summaryKeys?.[field]).map(([field, [value]]) => [field, value])),
-    {}, { summary: true, summaryKeys, summaryIntegrity })
+    const shown = Object.entries(fields).filter(([field]) => summaryKeys?.[field])
+    const inputsByField = Object.fromEntries(shown.flatMap(([field, [, , read]]) => typeof read === 'function' && section === 'journal'
+      ? [[field, inputKeys(rows.map(row => ({ row, value: read(row), status: classify(row) })))]] : []))
+    add(section, label, Object.fromEntries(shown.map(([field, [value]]) => [field, value])),
+      {}, { summary: true, summaryKeys, summaryIntegrity, inputsByField })
   })
   const tripCodes = new Set(tripRows.map(trip => trip.code))
   const packaging = trace.packaging.filter(item => !lotWide && (!named || tripCodes.has(item.transportCode)))
@@ -338,7 +384,10 @@ function questionEvidence(trace, question, evidenceVersions, { history = false, 
     if (!inPack && !inInspection) continue
     const label = item.transportCode && packageState(item) !== 'MISMATCH'
       ? `Đóng gói · ${item.transportCode}` : `Đóng gói ${index + 1}`
+    eventAt('packaging-title', label, item.packagedDate, item, packageState(item))
+    eventAt('packaging-title', 'Kiểm định', item.inspectionDate, item, packageState(item))
     add('packaging-title', label, {
+      ...(asksTripCode && { 'Mã chuyến': item.transportCode }),
       'Nhà phân phối': inPack ? item.distributorName : null, 'Ngày đóng gói': inPack ? date(item.packagedDate) : null,
       'Khối lượng đóng gói': inPack ? kg(item.quantity) : null, 'Quy cách': inPack ? item.specification : null,
       'Ngày kiểm định': inInspection ? date(item.inspectionDate) : null, 'Đơn vị kiểm định': inInspection ? item.inspectionUnit : null,
@@ -354,9 +403,29 @@ function questionEvidence(trace, question, evidenceVersions, { history = false, 
     ])
   }
 
-  addQueryTotals(trace, query, { logs, trips: [...trips], dispatches: [...dispatches], receipts: [...receipts],
+  if (!query.timeline) addQueryTotals(trace, query, { logs, trips: [...trips], dispatches: [...dispatches], receipts: [...receipts],
     events, packaging: packed, inspections: inspected }, aggregate, catalog)
-  if (history && !requested.length && (asksRevisionHistory(question) || query.whole)) {
+  if (history && !requested.length && asksRevisionHistory(question)) {
+    const versions = logs.flatMap(log => log.history?.versions ?? [])
+    aggregate('journal', 'Phiên bản nhật ký công khai', {
+      'Số phiên bản công khai': versions.length,
+      ...(logs.some(log => !log.history?.complete) && { 'Phạm vi đối soát': 'Chỉ tính các phiên bản có trong lịch sử công khai.' }),
+    }, versions)
+  }
+  for (const { section, label, value, source, verification } of timelineEntries.sort((a, b) => Date.parse(a.value) - Date.parse(b.value))) {
+    const status = verification === 'MISMATCH' ? ' · Có sai lệch Blockchain'
+      : verification === 'MATCH' ? '' : ' · Chưa xác thực'
+    const when = /^\d{4}-\d{2}-\d{2}$/.test(value) ? date(value) : time(value)
+    const eventLabel = verification === 'MISMATCH' ? 'Bản ghi có sai lệch' : label
+    add(section, eventLabel, { 'Sự kiện theo thời gian nghiệp vụ': `${when}: ${eventLabel}${status}` },
+      source, { summary: true, eventAt: value })
+  }
+  if (query.integrity) {
+    add('verification', 'Giới hạn của Blockchain', {
+      'Giới hạn xác thực Blockchain': 'Không. Blockchain giúp kiểm tra tính toàn vẹn trong phạm vi bằng chứng đã ghi. Đối soát khớp không chứng minh dữ liệu nhập ban đầu hoàn toàn chính xác và không thay thế kiểm định chất lượng hoặc an toàn thực phẩm.',
+    }, trace, { summary: true })
+  }
+  if (history && !requested.length && (asksRevisionHistory(question) || query.overview.includes('journal'))) {
     const labels = corrections.slice(0, 8).map(({ journal, version }) => query.period
       ? `${journal} (xác nhận đính chính phiên bản ${version.number} lúc ${time(version.confirmedAt)})`
       : `${journal} (đang công bố phiên bản ${version.number})`)
@@ -421,7 +490,7 @@ function questionEvidence(trace, question, evidenceVersions, { history = false, 
   }
   const evidence = rankEvidence(records, query, 12_500)
   return {
-    evidence, records, attributes, metadata, query, prefix,
+    evidence, records, attributes, metadata, query, prefix, requested,
     missingVersions: [...new Set(requested.filter(number => !found.has(number)))],
   }
 }

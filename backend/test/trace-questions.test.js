@@ -96,7 +96,8 @@ function fixture({ provider, initial = {}, timeoutMs, matched = false, mismatche
           details: { feedType: 'PRIVATE_OLD_TEXT', feedAmount: 1 }, correction_reason: 'PRIVATE_REASON',
         } }]
         if (journal.corrected) {
-          row.previousVersions.push({ version: { ...version, status: 'SUPERSEDED' } })
+          row.previousVersions.push({ version: { ...version, status: 'SUPERSEDED',
+            details: { ...version.details, feedAmount: journal.priorAmount ?? version.details.feedAmount } } })
           row.current_version_id = 'PRIVATE_NEW_HEAD'
           row.version = { ...version, id: row.current_version_id, version_number: 3, supersedes_version_id: version.id }
         }
@@ -137,7 +138,8 @@ function fixture({ provider, initial = {}, timeoutMs, matched = false, mismatche
         }
         const head = log.version
         Object.assign(log, { current_version: head.version_number, log_type: head.log_type, log_date: head.log_date,
-          details: primary && journal.currentDrift ? { ...head.details, feedType: 'Different feed' } : head.details,
+          details: primary && journal.currentDrift ? { ...head.details, feedType: 'Different feed' }
+            : primary && journal.driftAmount != null ? { ...head.details, feedAmount: journal.driftAmount } : head.details,
           data_hash: head.data_hash })
       }
       return rows
@@ -147,6 +149,7 @@ function fixture({ provider, initial = {}, timeoutMs, matched = false, mismatche
     async readProofs(ids) { return new Map(ids.map(id => [id, proofs.get(id)])) },
   }, { read: async id => {
     if (id.startsWith('FARMING_LOG_RECORDED:')) {
+      if (journal.rpcDelay) await require('node:timers/promises').setTimeout(journal.rpcDelay)
       if (journal.rpcUnavailable) return null
       if (journal.rpcMismatch) return 'f'.repeat(64)
     }
@@ -377,7 +380,7 @@ test('sums current journal values over the complete public dossier and revalidat
   context.journal.extraFeed = [3, ...Array(20).fill(0), null]
   const question = { question: 'Tổng lượng thức ăn ghi nhận trong toàn bộ hồ sơ là bao nhiêu?' }
   const result = await context.ask(code, question)
-  assert.match(result.answer, /Tổng lượng thức ăn ghi nhận là 5 kg \(có số liệu ở 22\/23 mục\)/)
+  assert.match(result.answer, /Tổng lượng thức ăn ghi nhận: 5 kg \(có số liệu ở 22\/23 mục\)/)
   assert.match(result.references[0].text, /Số nhật ký cho ăn: 23/)
   assert.equal(result.references.length, 1)
   assert.ok(Buffer.byteLength(JSON.stringify(context.inputs[0])) < 14_000)
@@ -386,6 +389,53 @@ test('sums current journal values over the complete public dossier and revalidat
   assert.equal(changed.outcome, 'PARTIAL_EVIDENCE')
   assert.doesNotMatch(changed.answer, /5 kg/)
   assert.match(changed.answer, /23.*chưa xác nhận lại được/i)
+})
+
+test('AI-02 and AI-04 use the published revision, preserve exact history and reject an absent revision', async () => {
+  const context = fixture({ matched: true, withHistory: true, provider: input => JSON.stringify({
+    parts: input.clauses.flatMap((_, i) => planFields(input, ['Lượng thức ăn (kg)'], i).parts), references: [],
+  }) })
+  const ask = question => context.ask(code, { question })
+  context.journal.feedAmount = 6
+  const original = await ask('Lượng thức ăn hiện hành là bao nhiêu?')
+  assert.match(original.answer, /6 kg/)
+  Object.assign(context.journal, { corrected: true, priorAmount: 6, feedAmount: 8 })
+  const { trace } = await context.trace.publicTrace(code)
+  const log = trace.logs[0]
+  assert.equal(log.integrity.verificationStatus, 'MATCH')
+  assert.equal(log.currentIntegrity.verificationStatus, 'MATCH')
+  for (const delay of [15, 0, 6]) {
+    context.journal.rpcDelay = delay
+    const current = await ask('Lượng thức ăn hiện hành là bao nhiêu?')
+    assert.equal(current.outcome, 'ANSWERED', current.answer)
+    assert.match(current.answer, /8 kg/)
+    assert.doesNotMatch(current.answer, /6 kg/)
+    assert.deepEqual(current.references[0].sourceKeys, [log.sourceKey])
+  }
+  const historical = await ask('Phiên bản 2 và phiên bản 99 ghi lượng thức ăn bao nhiêu?')
+  assert.equal(historical.outcome, 'PARTIAL_EVIDENCE', historical.answer)
+  assert.match(historical.answer, /phiên bản 2/i)
+  assert.match(historical.answer, /\b6\b/)
+  assert.match(historical.answer, /chưa có thông tin về phiên bản 99/i)
+  assert.doesNotMatch(historical.answer, /phiên bản 3|8 kg/i)
+  assert.deepEqual(historical.references[0].sourceKeys, [log.history.versions.find(version => version.number === 2).sourceKey])
+  const absent = await ask('Phiên bản 99 ghi lượng thức ăn bao nhiêu?')
+  assert.equal(absent.outcome, 'INSUFFICIENT_EVIDENCE')
+  assert.deepEqual(absent.references, [])
+  assert.match(absent.answer, /chưa có thông tin về phiên bản 99/i)
+})
+
+test('AI-10 excludes an edited row with a stale hash from a total of current records', async () => {
+  const context = fixture({ matched: true, withHistory: true, provider: input => JSON.stringify(planFields(input, ['Tổng lượng thức ăn ghi nhận'])) })
+  Object.assign(context.journal, { feedAmount: 6, driftAmount: 83, extraFeed: [5, 7] })
+  const { trace } = await context.trace.publicTrace(code)
+  assert.deepEqual(trace.logs.map(log => log.currentIntegrity.verificationStatus), ['MATCH', 'MATCH', 'MISMATCH'])
+  assert.equal(trace.logs.at(-1).integrity.verificationStatus, 'MATCH')
+  const result = await context.ask(code, { question: 'Tổng lượng thức ăn đã ghi nhận trong hồ sơ?' })
+  assert.match(result.answer, /12 kg/)
+  assert.match(result.answer, /loại 1 mục/i)
+  assert.doesNotMatch(result.answer, /83 kg/)
+  assert.ok(result.references[0].sourceKeys?.length)
 })
 
 test('AI excludes a changed current journal even when its published version matches', async () => {
@@ -480,8 +530,8 @@ test('partial answers group journal versions, cite their publication states, and
     question: 'Phiên bản 1, phiên bản 2 và phiên bản 99 có gì? Vì sao nhật ký đã đính chính?',
   })
   assert.equal(result.outcome, 'PARTIAL_EVIDENCE')
-  assert.match(result.answer, /phiên bản 2 đang công bố.*khớp bằng chứng Blockchain/i)
-  assert.match(result.answer, /Phiên bản 1 đã được thay thế qua đính chính/)
+  assert.match(result.answer, /Phiên bản 2\n.*Trạng thái phiên bản: Đang công bố.*Khớp bằng chứng Blockchain/s)
+  assert.match(result.answer, /Phiên bản 1\n.*Trạng thái phiên bản: Đã được thay thế qua đính chính/s)
   assert.match(result.answer, /chưa có thông tin về phiên bản 99/)
   assert.match(result.answer, /chưa nêu lý do đính chính/)
   assert.equal(result.references.length, 2)
@@ -495,9 +545,22 @@ test('partial responses work across normal business sections', async () => {
   } })
   const result = await context.ask(code, { question: 'Chuyến đã giao cho ai và hàng được nhận lúc mấy giờ?' })
   assert.equal(result.outcome, 'PARTIAL_EVIDENCE')
-  assert.match(result.answer, /đã xác nhận nhận hàng, đơn vị nhận là Recipient A/)
+  assert.match(result.answer, /^• Trạng thái: Đã xác nhận nhận hàng$/m)
+  assert.match(result.answer, /^• Đơn vị nhận: Recipient A$/m)
   assert.match(result.answer, /chưa ghi nhận thời điểm xác nhận nhận hàng/)
   assert.equal(result.references.length, 1)
+  assert.equal(result.references[0].target, undefined)
+})
+
+test('a receipt-only AI source targets the harvest receipt for the scoped trip', async () => {
+  const context = fixture({ provider(input) {
+    const trip = input.evidence.find(row => row.label === 'Chuyến trip-a')
+    return JSON.stringify({ outcome: 'ANSWERED', references: references(trip, 'Đơn vị nhận') })
+  } })
+  const result = await context.ask(code, { question: 'Đơn vị nhận là ai?' })
+  const { trace } = await context.trace.publicTrace(code)
+  assert.equal(result.references[0].target, 'harvest-receipt')
+  assert.deepEqual(result.references[0].sourceKeys, [trace.transports[0].sourceKey])
 })
 
 test('fills delivery status when the model only plans the recipient field', async () => {
@@ -510,7 +573,7 @@ test('fills delivery status when the model only plans the recipient field', asyn
   const body = { question: 'Lô hàng đã giao chưa và đơn vị nào nhận?' }
   const partial = await context.ask(code, body)
   assert.equal(partial.outcome, 'ANSWERED')
-  assert.match(partial.answer, /đã xác nhận nhận hàng/)
+  assert.match(partial.answer, /^• Trạng thái: Đã xác nhận nhận hàng$/m)
   includeStatus = true
   assert.equal((await context.ask(code, body)).outcome, 'ANSWERED')
 })
@@ -599,7 +662,7 @@ test('answers receipt time only from the matching recipient confirmation event',
     const result = await context.ask(code, { question: 'Nhận hàng lúc mấy giờ?' })
     assert.equal(result.outcome, expected ? 'ANSWERED' : 'INSUFFICIENT_EVIDENCE')
     if (expected) {
-      assert.match(result.answer, /xác nhận nhận hàng lúc 10:15/)
+      assert.match(result.answer, /xác nhận nhận hàng lúc 02\/12\/2026 10:15/)
       const { trace } = await context.trace.publicTrace(code)
       assert.deepEqual(result.references[0].sourceKeys, [trace.transports[0].events[0].sourceKey])
     }

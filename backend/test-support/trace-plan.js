@@ -1,5 +1,5 @@
-const sections = { origin: 'Nguồn gốc nuôi', 'lot-title': 'Lô thu hoạch', journal: 'Nhật ký nuôi',
-  journey: 'Vận chuyển và thực nhận', 'packaging-title': 'Đóng gói và kiểm định', verification: 'Blockchain' }
+const sections = { origin: 'Vùng nuôi', 'lot-title': 'Thu hoạch', journal: 'Nhật ký',
+  journey: 'Giao nhận', 'packaging-title': 'Đóng gói', verification: 'Blockchain' }
 
 function planFromReferences(input, selection) {
   if (!selection || !['ANSWERED', 'PARTIAL_EVIDENCE', 'INSUFFICIENT_EVIDENCE'].includes(selection.outcome) ||

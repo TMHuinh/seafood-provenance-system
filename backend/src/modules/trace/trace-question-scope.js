@@ -19,7 +19,7 @@ function tripCodes(text, prefixes = new Set()) {
 function recipients(text) {
   const named = [...text.matchAll(/(?:^|[^\p{L}\p{N}])(?:phân phối|phan phoi|đơn vị nhận|don vi nhan|distributor)\s+(?:["“]([^"”]+)["”]|([\p{Lu}\d][\p{L}\d-]*(?:\s+[\p{Lu}\d][\p{L}\d-]*){0,4}))/gu)]
     .map(([, quoted, name]) => normalize(quoted ?? name))
-  const subjects = [...normalize(text).matchAll(/\b(?:nha phan phoi|don vi nhan|distributor)\s+([a-z0-9 -]+?)\s+(?=(?:(?:da|dang|se)\s+)?(?:thuc nhan|nhan|gui|dong goi)\b)/g)]
+  const subjects = [...normalize(text).matchAll(/\b(?:nha phan phoi|don vi nhan|distributor)\s+(?!(?:(?:da|dang|se)\s+)?(?:thuc nhan|nhan|gui|dong goi)\b)([a-z0-9 -]+?)\s+(?=(?:(?:da|dang|se)\s+)?(?:thuc nhan|nhan|gui|dong goi)\b)/g)]
     .map(([, name]) => name)
     .filter(name => !/^(?:nay|nao|khac|cua|theo|cho|co|da|dang|se|hien tai|ben nao)\b/.test(name))
   return [...new Set([...named, ...subjects])]
@@ -65,6 +65,7 @@ function resolveScope(text, trace, qrScope) {
 function transportSlot(slot) {
   return ['journey', 'packaging-title'].includes(slot.section) ||
     (slot.section === 'verification' && slot.field !== 'Ghi Blockchain' &&
+      slot.field !== 'Giới hạn xác thực Blockchain' &&
       slot.field !== 'Kết quả đối soát' && slot.field !== 'Đối soát dữ liệu thu hoạch hiện tại')
 }
 

@@ -744,6 +744,13 @@ async function main() {
   assert.equal(trace.trace.proof.status, 'MATCH')
   assert.equal(trace.trace.logs.length, 1)
   assert.equal(trace.trace.logs[0].verificationStatus, 'MATCH')
+  assert.equal(trace.trace.logs[0].currentIntegrity.verificationStatus, 'MATCH')
+  assert.deepEqual(trace.trace.logs[0].history.versions.map(row => [row.number, row.verificationStatus]), [[2, 'MATCH'], [1, 'MATCH']])
+  const { createTraceRepository } = require('../src/modules/trace/trace.repository')
+  const [journal] = await createTraceRepository(db).logs(batch.id, '2026-02-04T00:00:00+07:00')
+  assert.deepEqual(journal.version.predecessor, {
+    id: journal.version.supersedes_version_id, farming_log_id: correctedLog.id, version_number: 1,
+  })
   assert.equal(trace.trace.transports[0].recipientName, distributor.user.organization.name)
   assert.equal(Number(trace.trace.transports[0].quantity), 6)
   assert.equal(Number(trace.trace.transports[0].receivedQuantity), 5.5)
@@ -1605,6 +1612,8 @@ async function main() {
   pass('authenticated users can only edit their own name and phone across all account roles')
 
   await page.goto(webUrl + '/profile')
+  // The farmer route remounts when the workspace resolves its active organization.
+  await page.getByRole('region', { name: 'Nơi làm việc hiện tại' }).waitFor()
   const profile = page.getByRole('region', { name: 'Thông tin tài khoản' })
   await profile.getByRole('button', { name: 'Chỉnh sửa', exact: true }).click()
   await profile.getByLabel('Họ và tên').fill('Chủ cơ sở đã cập nhật')
@@ -1617,6 +1626,10 @@ async function main() {
   pass('personal profile saves edits, updates the workspace header and survives reload')
 
   console.log(`\n${checks.length} system checks passed (real local PostgreSQL/Auth/PostgREST/EVM/browser).`)
+  if (process.env.E2E_TRACE_AI === '1') {
+    const { checkTraceAi } = require('./trace-ai-checks')
+    await checkTraceAi({ api, sql, retry, farmer, farm, browser, apiUrl, webUrl, rpcProxy })
+  }
 }
 let runFinished = false
 process.once('beforeExit', () => {

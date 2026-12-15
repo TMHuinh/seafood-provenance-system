@@ -1,5 +1,5 @@
 const QR_FIELDS = 'lot_id,trace_code,status,created_at,revoked_at,revocation_reason,issuer_organization_id,issuer:organizations!issuer_organization_id(name)'
-const VERSION_FIELDS = 'id,farming_log_id,version_number,status,log_type,log_date,details,data_hash,blockchain_event_id,confirmed_at,supersedes_version_id,predecessor:farming_log_versions!supersedes_version_id(id,farming_log_id,version_number)'
+const VERSION_FIELDS = 'id,farming_log_id,version_number,status,log_type,log_date,details,data_hash,blockchain_event_id,confirmed_at,supersedes_version_id,predecessor:supersedes_version_id(id,farming_log_id,version_number)'
 const { productionScope } = require('../ponds/pond-access')
 const { readProofs } = require('../blockchain/integrity.repository')
 const { createSupplyRepository } = require('../blockchain/supply-integrity.repository')

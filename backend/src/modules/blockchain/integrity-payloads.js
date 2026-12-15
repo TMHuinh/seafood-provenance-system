@@ -63,9 +63,12 @@ function journalVersionSource(log, version, predecessorId) {
   const source = journalProof(log, version, 'LOG_VERSION', journalEventId(log.id, version.version_number))
   if (!Number.isInteger(version.version_number) || version.version_number < 1 ||
       version.farming_log_id !== log.id || version.blockchain_event_id !== source.expected.event_id ||
-      (version.version_number > 1 && (!predecessorId || version.supersedes_version_id !== predecessorId)) ||
+      (version.version_number > 1 && (!version.supersedes_version_id ||
+        (predecessorId !== undefined && version.supersedes_version_id !== predecessorId))) ||
       (version.version_number === 1 && version.supersedes_version_id != null)) {
     source.invalid = 'VERSION_LINK_MISMATCH'
+  } else if (version.version_number > 1 && predecessorId === undefined) {
+    source.unavailable = 'VERSION_PREDECESSOR_UNAVAILABLE'
   }
   return source
 }

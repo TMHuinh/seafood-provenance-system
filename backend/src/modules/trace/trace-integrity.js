@@ -82,8 +82,10 @@ function createTraceIntegrity(repo, read = readIntegrityHash, timeoutMs = 2500, 
     const currentLogs = new Map()
     const journal = (log, version, predecessorId) => {
       const linked = version.predecessor
-      const prior = linked?.farming_log_id === log.id && linked?.version_number === version.version_number - 1
-        ? linked.id : predecessorId
+      const complete = typeof linked?.id === 'string' && typeof linked.farming_log_id === 'string' &&
+        Number.isInteger(linked.version_number)
+      const prior = !complete ? predecessorId
+        : linked.farming_log_id === log.id && linked.version_number === version.version_number - 1 ? linked.id : null
       logVersions.set(version.id, add(journalVersionSource(log, version, prior), 4))
     }
     for (const [i, log] of logs.entries()) {

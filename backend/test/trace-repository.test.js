@@ -29,6 +29,7 @@ test('public log history reads the parent and bounded predecessor rows in a sing
   const repo = createTraceRepository({ from(table) { calls.push(table); return query } })
   assert.deepEqual(await repo.logs('batch-a', 'cutoff', { history: true }), [])
   assert.match(calls[1][1], /current_version_id_fkey!inner.*previousVersions:farming_log_versions!farming_log_versions_farming_log_id_fkey/)
+  assert.match(calls[1][1], /predecessor:supersedes_version_id\(id,farming_log_id,version_number\)/)
   assert.deepEqual(calls.filter(call => Array.isArray(call) && ['eq', 'lt', 'not', 'limit'].includes(call[0])), [
     ['eq', 'batch_id', 'batch-a'], ['eq', 'lifecycle_status', 'CONFIRMED'], ['lt', 'version.log_date', 'cutoff'],
     ['eq', 'previousVersions.status', 'SUPERSEDED'], ['lt', 'previousVersions.log_date', 'cutoff'],

@@ -1,15 +1,15 @@
-const { day } = require('./trace-question-query')
+const { day, formatPeriod, journalTypes } = require('./trace-question-query')
 const format = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 6 })
 
 function integrityKey(row) {
   return ['integrity', 'currentIntegrity', 'receiptIntegrity', 'receiptConfirmationIntegrity', 'chainIntegrity']
-    .flatMap(key => row[key] ? [[key, row[key].verificationStatus, row[key].scope, row[key].reason]] : [])
+    .flatMap(key => row[key] ? [[key, row[key].verificationStatus, row[key].scope]] : [])
     .concat([row.verificationStatus ?? null, row.changeVerificationStatus ?? null])
 }
 
 const state = (...checks) => ['MISMATCH', 'UNAVAILABLE', 'VERIFYING', 'PENDING'].find(status => checks.includes(status))
   ?? (checks.includes('MATCH') ? 'MATCH' : 'UNAVAILABLE')
-const logState = row => state(row.verificationStatus, row.currentIntegrity?.verificationStatus)
+const logState = row => state(row.integrity?.verificationStatus ?? row.verificationStatus, row.currentIntegrity?.verificationStatus)
 const packageState = row => state(row.verificationStatus, row.receiptIntegrity?.verificationStatus)
 
 function numeric(value) {
@@ -38,17 +38,23 @@ function range(records, field, unit) {
 function addQuestionTotals(trace, add) {
   function summary(section, label, records, fields, classification, { omitted = 0 } = {}) {
     if (!records.length) return
-    const excluded = records.filter(row => classification(row) === 'MISMATCH').length
+    const mismatches = records.filter(row => classification(row) === 'MISMATCH')
+    const excluded = mismatches.length
     const unchecked = records.filter(row => !['MATCH', 'MISMATCH'].includes(classification(row))).length
     const notes = [
       excluded && `Đã loại ${excluded} mục có dữ liệu không khớp Blockchain khỏi số liệu tổng hợp`,
       unchecked && `${unchecked} mục mới là dữ liệu ghi nhận, chưa xác thực`,
       omitted && `Có ${omitted} chuyến thiếu bằng chứng thực nhận đủ điều kiện`,
     ].filter(Boolean)
+    if (excluded && section === 'journal') {
+      const dates = [...new Set(mismatches.map(row => day(row.date)).filter(date => date !== null))]
+      if (dates.length) notes.push(`Ngày ghi của nhật ký bị loại: ${dates.slice(0, 6).map(date =>
+        formatPeriod(new Date(date * 86_400_000).toISOString().slice(0, 10))).join(', ')}${dates.length > 6 ? '…' : ''}`)
+    }
     if (excluded || omitted) notes.push('Tổng chỉ dựa trên các nguồn đủ điều kiện và có thể chưa đầy đủ')
     if (notes.length) fields['Phạm vi đối soát'] = [notes.join('. '), records]
     const statuses = [...new Set(records.map(classification))]
-    add(section, label, fields, { scope: 'SUMMARY_INPUTS', statuses, excluded, unchecked, omitted })
+    add(section, label, fields, { scope: 'SUMMARY_INPUTS', statuses, excluded, unchecked, omitted }, records, classification)
   }
 
   const journalGroups = [
@@ -103,24 +109,28 @@ const metrics = {
 function addQueryTotals(trace, query, { logs, trips, dispatches, receipts, events, packaging, inspections }, add, catalog = false) {
   const { words, operations, period, whole, tripScope } = query
   const window = period ? ` trong khoảng ${period}` : ''
-  function summary(section, label, fields, rows, classification, missing = 0) {
+  function summary(section, label, fields, rows, classification, missing = 0, metadata) {
     if (!Object.keys(fields).length) return
     const statuses = rows.map(classification)
     const excluded = statuses.filter(value => value === 'MISMATCH').length
-    const unchecked = statuses.filter(value => value === 'PENDING' || value === 'UNAVAILABLE').length
+    const unchecked = statuses.filter(value => !['MATCH', 'MISMATCH'].includes(value)).length
     const scope = [
       period && `Phạm vi ngày: ${period}`,
       section === 'journey' && tripScope && `Chuyến trong phạm vi: ${tripScope}`,
-      excluded && `${excluded} mục không khớp Blockchain; đã loại nội dung các mục này khỏi phép tính`,
+      excluded && (metadata?.inventory ? `${excluded} mục công khai có dữ liệu không khớp Blockchain`
+        : `${excluded} mục không khớp Blockchain; đã loại nội dung các mục này khỏi phép tính`),
       unchecked && `${unchecked} mục chưa xác thực; giá trị được trình bày theo hồ sơ`,
       missing && `${missing} mục thiếu số liệu đủ điều kiện; kết quả có thể chưa đầy đủ`,
+      metadata?.coverage,
     ].filter(Boolean).join('. ')
-    add(section, label, { ...fields, ...(scope && { 'Phạm vi đối soát': scope }) }, rows)
+    add(section, label, { ...fields, ...(scope && { 'Phạm vi đối soát': scope }) }, rows, metadata)
   }
 
   function stats(section, label, rows, classification, name, unit, read) {
     const usable = rows.filter(row => classification(row) !== 'MISMATCH')
-    const values = usable.map(row => numeric(read(row))).filter(value => value !== null)
+    const inputs = rows.map(row => ({ row, value: numeric(read(row)), status: classification(row) }))
+    const values = inputs.filter(({ status }) => status !== 'MISMATCH').map(({ value }) => value).filter(value => value !== null)
+    const verified = inputs.filter(({ status, value }) => status === 'MATCH' && value !== null)
     const fields = {}
     if (values.length) {
       const total = values.reduce((result, value) => result + value, 0)
@@ -137,7 +147,8 @@ function addQueryTotals(trace, query, { logs, trips, dispatches, receipts, event
     } else {
       fields[`Số liệu ${name}${window}`] = 'Chưa có giá trị đủ điều kiện để tính'
     }
-    summary(section, label, fields, rows, classification, usable.length - values.length)
+    summary(section, label, fields, rows, classification, usable.length - values.length,
+      { inputs, coverage: verified.length < values.length && `${verified.length}/${values.length} giá trị dùng trong phép tính đã đối soát khớp` })
   }
 
   const tripCheck = row => state(row.currentIntegrity?.verificationStatus)
@@ -166,7 +177,7 @@ function addQueryTotals(trace, query, { logs, trips, dispatches, receipts, event
   }
 
   const sent = new Set(dispatches.filter(row => ['IN_TRANSIT', 'DELIVERED', 'REJECTED'].includes(row.status)))
-  const receiptCheck = row => state(row.currentIntegrity?.verificationStatus, row.receiptIntegrity?.verificationStatus)
+  const receiptCheck = row => state(row.receiptIntegrity?.verificationStatus)
   const received = receipts.filter(row => row.receiptConfirmed && receiptCheck(row) !== 'MISMATCH' &&
     row.receiptIntegrity?.verificationStatus === 'MATCH')
   const delivered = receipts.filter(row => row.status === 'DELIVERED')
@@ -181,7 +192,7 @@ function addQueryTotals(trace, query, { logs, trips, dispatches, receipts, event
       row => received.includes(row) ? row.receivedQuantity : null)
   }
   if ((catalog && delivered.length) || ((operations.difference || operations.ratio) && /khoi luong|\bkg\b|\bgui\b|thuc nhan|weight/.test(words))) {
-    const paired = new Set(received.filter(row => (!period || sent.has(row)) &&
+    const paired = new Set(received.filter(row => tripCheck(row) !== 'MISMATCH' && (!period || sent.has(row)) &&
       numeric(row.quantity) !== null && numeric(row.receivedQuantity) !== null))
     function compare(label, rows) {
       const pairs = rows.filter(row => paired.has(row))
@@ -205,21 +216,19 @@ function addQueryTotals(trace, query, { logs, trips, dispatches, receipts, event
     }
   }
 
-  const types = {
-    FEEDING: 'cho ăn', MEDICINE: 'thuốc và hóa chất', CARE: 'chăm sóc', WATER_QUALITY: 'chất lượng nước',
-    ENVIRONMENT: 'môi trường', MORTALITY: 'hao hụt', OTHER: 'hoạt động khác',
-  }
   if (catalog || operations.count || whole) {
-    const fields = Object.fromEntries(Object.entries(types).map(([key, label]) =>
-      [`Số nhật ký ${label}${window}`, logs.filter(row => row.type === key).length]))
-    summary('journal', 'Số lượng nhật ký công khai', { [`Số nhật ký công khai${window}`]: logs.length, ...fields }, logs, logState)
+    const fields = Object.fromEntries(Object.entries(journalTypes).map(([key, label]) =>
+      [`Số nhật ký ${label.toLowerCase()}${window}`, logs.filter(row => row.type === key).length]))
+    summary('journal', 'Số lượng nhật ký công khai', { [`Số nhật ký công khai${window}`]: logs.length, ...fields }, logs, logState, 0, { inventory: true })
     summary('journey', 'Số lượng chuyến và mốc công khai', {
       [`Số chuyến công khai${window}`]: trips.length, [`Số mốc vận chuyển công khai${window}`]: events.length,
+      [`Số trạng thái hành trình khác nhau${window}`]: new Set(events.filter(event => eventCheck(event) !== 'MISMATCH')
+        .map(event => event.trackingStatus ?? event.type).filter(Boolean)).size,
       [`Số chuyến xác nhận nhận hàng${window}`]: receipts.filter(row => row.receiptConfirmed && tripCheck(row) !== 'MISMATCH' &&
         row.receiptConfirmationIntegrity?.verificationStatus === 'MATCH').length,
-    }, [...new Set([...trips, ...receipts, ...events])], row => row.events ? tripCheck(row) : eventCheck(row))
+    }, [...new Set([...trips, ...receipts, ...events])], row => row.events ? tripCheck(row) : eventCheck(row), 0, { inventory: true })
     summary('packaging-title', 'Số lượng hồ sơ đóng gói', { [`Số hồ sơ đóng gói công khai${window}`]: packaging.length },
-      packaging, packageState)
+      packaging, packageState, 0, { inventory: true })
   }
   if (catalog || whole || /thuoc|hoa chat|medicine|chemicals/.test(words)) {
     const medicine = logs.filter(row => row.type === 'MEDICINE')

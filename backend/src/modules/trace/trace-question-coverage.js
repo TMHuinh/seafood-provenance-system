@@ -34,9 +34,12 @@ function questionTopics(question) {
   return topics.filter(([pattern]) => pattern.test(words))
 }
 
-function queryTopics({ words, period, integrity, recording, operations }) {
+function queryTopics({ words, period, integrity, recording, operations, journalCounts }) {
   const needed = []
   const requireFact = (label, section, ...fields) => needed.push([null, label, section, fields])
+  for (const field of journalCounts) {
+    requireFact(field.toLowerCase(), 'journal', new RegExp('^' + field + '(?: trong khoảng |$)'))
+  }
   if (period && operations.sum && /thuc an|cho an|feed/.test(words)) {
     requireFact('tổng lượng thức ăn trong phạm vi ngày', 'journal', /^Tổng lượng thức ăn trong khoảng/)
   }
@@ -81,7 +84,7 @@ function queryTopics({ words, period, integrity, recording, operations }) {
       requireFact('số phạm vi theo kết quả đối soát', null, /^Số phạm vi đối soát/)
     }
   }
-  if (integrity && /sai lech|khong khop|mismatch/.test(words) && /o dau|tai dau|vi tri|muc nao|moc nao|where/.test(words)) {
+  if (integrity && /sai lech|lech du lieu|khong khop|mismatch/.test(words) && /o dau|tai dau|vi tri|muc nao|moc nao|where/.test(words)) {
     if (/moc nao|moc van chuyen/.test(words)) {
       requireFact('vị trí sai lệch từng mốc vận chuyển', 'journey', 'Vị trí sai lệch từng mốc vận chuyển')
     } else {

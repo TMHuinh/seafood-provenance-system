@@ -9,6 +9,7 @@ const sections = {
 const overview = /\b(?:tom tat|tong hop|tong quan|toan bo|tat ca|day du|chi tiet|tong the|overview|summari[sz]e|summary|all)\b/
 const detail = /\b(?:co (?:nhung |cac )?(?:thong tin )?gi|gom (?:nhung |cac )?gi|what (?:is included|details))$/
 const sectionPatterns = Object.entries(sections).map(([id, [, pattern]]) => [id, new RegExp(`^(?:${pattern})(?= |$)`)])
+const overviewVerification = /^(?:neu|cho biet|liet ke|kem|va)?\s*(?:(?:cac )?(?:tinh hinh|ket qua|trang thai) )?(?:doi soat|xac thuc)(?: blockchain)?[.!?]?$/
 const filler = /^(?:(?:vui long|xin|toi (?:muon|can)|ban co the|cho (?:toi|minh|em|xem|biet)|hay|giup (?:toi|minh)|xem|liet ke|mo ta|trinh bay|thong tin|du lieu|noi dung|cong khai|ve|cua|muc|phan|cac|ho so|tom tat|tong hop|tong quan|toan bo|tat ca|day du|chi tiet|tong the|overview|summari[sz]e|summary|all)\b\s*)+/
 
 function overviewSections(words) {
@@ -34,8 +35,16 @@ function overviewSections(words) {
   if (!summary) return []
   const dossier = /^(?:(?:tren )?(?:ma )?qr|lo(?: hang)?|san pham|tung muc|hanh trinh san pham|trang (?:truy xuat|qr)|truy xuat(?: nguon goc)?)(?: (?:nay|dang mo|cua.*))?$/
   const subject = target.split(/\s+(?:va|and)\s+/)
-  const allStages = /^tu tha giong den dong goi\b/.test(target) ||
-    (subject[0] === 'nuoi' && subject.slice(1).every(value => sectionPatterns.some(([, pattern]) => value.replace(pattern, '') === '')))
+  const stageRange = /^tu (.+?) (?:den|toi|qua) (.+)$/.exec(target)
+  if (stageRange) {
+    const stages = Object.keys(sections)
+    const stage = value => /^(?:tha giong|nuoi)$/.test(value) ? 'origin'
+      : sectionPatterns.find(([, pattern]) => pattern.test(value) && !value.replace(pattern, '').trim())?.[0]
+    const first = stages.indexOf(stage(stageRange[1])), last = stages.indexOf(stage(stageRange[2]))
+    if (first >= 0 && last >= first) return stages.slice(first, last + 1)
+  }
+  const allStages = subject[0] === 'nuoi' &&
+    subject.slice(1).every(value => sectionPatterns.some(([, pattern]) => value.replace(pattern, '') === ''))
   return !target || dossier.test(target) || allStages ? Object.keys(sections) : []
 }
 
@@ -55,6 +64,8 @@ function sectionFacts(dataset, query, lotWide) {
     if (summary && !overviewSummaries.has(label) && !(query.whole && label === 'Tổng hợp đối soát Blockchain')) return []
     return entries.flatMap(([field], fact) => {
       if (contextFields.has(field)) return []
+      if (query.whole && query.integrity && !summary &&
+          (field.startsWith('Đối soát') || field === 'Kết quả đối soát' || field === 'Ghi Blockchain')) return []
       const group = section === 'verification' && !summary ? 'lot-title'
         : section === 'journey' && trip && source === trip && receiptFields.has(field) && requested.has('lot-title') ? 'lot-title'
         : section
@@ -63,4 +74,4 @@ function sectionFacts(dataset, query, lotWide) {
   })
 }
 
-module.exports = { sections, overviewSections, receiptFields, sectionFacts, contextFields }
+module.exports = { sections, overviewSections, overviewVerification, receiptFields, sectionFacts, contextFields }

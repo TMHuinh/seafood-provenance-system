@@ -1,11 +1,24 @@
 const { sections, overviewSections } = require('./trace-question-sections')
 
 const DAY = 86_400_000
-const vietnamDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', dateStyle: 'short' })
+const vietnamDay = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit',
+})
 
 function normalize(value) {
   return value.toLowerCase().normalize('NFKD').replace(/\p{M}/gu, '').replace(/đ/g, 'd')
 }
+
+const journalTypes = {
+  FEEDING: 'Cho ăn', MEDICINE: 'Thuốc và hóa chất', CARE: 'Chăm sóc', WATER_QUALITY: 'Chất lượng nước',
+  ENVIRONMENT: 'Môi trường', MORTALITY: 'Hao hụt', OTHER: 'Hoạt động khác',
+}
+const journalCategories = Object.values(journalTypes).map(label => [
+  new RegExp('\\bnhat ky (?:ve |loai )?' + normalize(label).replace(' va hoa chat', '(?: va hoa chat)?') + '\\b'),
+  'Số nhật ký ' + label.toLowerCase(),
+])
+
+const formatPeriod = value => value.replace(/\b(\d{4})-(\d{2})-(\d{2})\b/g, '$3/$2/$1')
 
 const operationPhrases = [
   'thuc an', 'nhiet do', 'khoi luong', 'van chuyen', 'thu hoach', 'kiem dinh',
@@ -27,7 +40,8 @@ function normalizeQuestion(value) {
 function day(value) {
   if (value == null || !Number.isFinite(Date.parse(value))) return null
   // Date-only values and timestamps both use the calendar shown on the QR page.
-  return Math.floor(Date.parse(vietnamDay.format(new Date(value))) / DAY)
+  const parts = Object.fromEntries(vietnamDay.formatToParts(new Date(value)).map(({ type, value }) => [type, value]))
+  return calendarDay(Number(parts.year), Number(parts.month), Number(parts.day))
 }
 
 const datePattern = /\b(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}\/\d{1,2}(?:\/\d{2,4})?|\d{1,2}\.\d{1,2}\.\d{2,4})\b/g
@@ -70,12 +84,12 @@ function questionQuery(question, trace) {
       : last === Infinity ? `từ ${showDate(first)}` : `${showDate(first)} đến ${showDate(last)}`).join(', ')
   const overview = overviewSections(words)
   const whole = overview.length === Object.keys(sections).length
-  const integrity = /\b(?:blockchain|doi soat|toan ven|xac thuc|khong khop|mismatch|pending|unavailable|match|integrity|verification)\b/.test(words) ||
-    (/\bsai lech\b/.test(words) && !/\b(?:khoi luong|can nang)\b/.test(words))
+  const integrity = /\b(?:blockchain|doi soat|toan ven|xac thuc|khong khop|chuoi khop|mismatch|pending|unavailable|match|integrity|verification)\b/.test(words) ||
+    (/\b(?:sai lech|lech du lieu)\b/.test(words) && !/\b(?:khoi luong|can nang)\b/.test(words))
   const recording = integrity && /\b(?:ghi blockchain|ghi len|da ghi|chua ghi|giao dich ghi|recording|success|failed)\b/.test(words)
   const operations = {
     count: /\b(?:dem|so luong|so (?:chuyen|moc|nhat ky|ban ghi|ho so|lan|pham vi|phien ban)|count|how many)\b/.test(words) ||
-      (/\b(?:bao nhieu|may)\b/.test(words) && /\b(?:chuyen|moc|nhat ky|ban ghi|ho so|lan|pham vi|phien ban)\b/.test(words)),
+      (/\b(?:bao nhieu|may)\b/.test(words) && /\b(?:chuyen|moc|chuoi|nhat ky|ban ghi|ho so|lan|pham vi|phien ban)\b/.test(words)),
     sum: /\b(?:tong|cong lai|tong cong|tong hop|total|sum)\b/.test(words),
     average: /\b(?:trung binh|binh quan|average|mean)\b/.test(words),
     min: /\b(?:thap nhat|nho nhat|it nhat|toi thieu|min|minimum|lowest)\b/.test(words),
@@ -87,6 +101,9 @@ function questionQuery(question, trace) {
   }
   return {
     words, period, invalid, overview, whole, integrity, recording, operations,
+    journalCounts: operations.count && !integrity ? journalCategories.filter(([pattern]) => pattern.test(words)).map(([, field]) => field) : [],
+    timeline: Boolean(period) && /\b(?:su kien|dien ra|xay ra|timeline|events?)\b/.test(words) &&
+      !Object.values(operations).some(Boolean),
     includes(value) {
       if (invalid) return false
       if (!bounds.length) return true
@@ -127,7 +144,7 @@ function near(a, b) {
   return short.slice(i) === long.slice(i + 1)
 }
 
-function rankEvidence(records, query, bytes) {
+function rankEvidence(records, query, bytes, preferred = new Set()) {
   const terms = tokens(query.words)
   const requested = concepts.filter(pattern => pattern.test(query.words))
   const needsCalculations = query.whole || Object.values(query.operations).some(Boolean)
@@ -141,7 +158,7 @@ function rankEvidence(records, query, bytes) {
       terms.reduce((sum, word) => sum + (labelWords.has(word) ? 5 : words.has(word) ? 3
         : allWords.some(value => near(word, value)) ? 1 : 0), 0) +
       (record.calculated && needsCalculations ? 6 : 0)
-    return { record, score }
+    return { record, score: score + (preferred.has(record.id) ? 100 : 0) }
   }).sort((a, b) => b.score - a.score)
   // Keep both source details and calculated evidence accessible under a shared budget.
   const sections = new Set()
@@ -152,7 +169,7 @@ function rankEvidence(records, query, bytes) {
     return true
   })
   const selected = new Set()
-  for (const { record } of [...lead, ...ranked]) {
+  for (const { record } of [...ranked.filter(({ record }) => preferred.has(record.id)), ...lead, ...ranked]) {
     if (selected.has(record)) continue
     const size = Buffer.byteLength(JSON.stringify(record)) + 1
     if (size > bytes) continue
@@ -162,4 +179,4 @@ function rankEvidence(records, query, bytes) {
   return [...selected]
 }
 
-module.exports = { day, normalize, normalizeQuestion, questionQuery, rankEvidence }
+module.exports = { day, formatPeriod, journalTypes, normalize, normalizeQuestion, questionQuery, rankEvidence }

@@ -29,6 +29,10 @@ imports['./integrity-status'] = new URL('../src/components/integrity-status.ts',
 imports['../utils/vietnam-date'] = new URL('../src/utils/vietnam-date.ts', import.meta.url).href
 imports['./IntegrityStatus.vue'] = await compileIntegrityComponent('IntegrityStatus.vue')
 imports['../../components/BlockchainIntegrity.vue'] = await compileIntegrityComponent('BlockchainIntegrity.vue')
+imports['./BlockchainIntegrity.vue'] = imports['../../components/BlockchainIntegrity.vue']
+imports['../types'] = new URL('../src/types/index.ts', import.meta.url).href
+imports['../utils/trace-weight'] = imports['../../utils/trace-weight'] = new URL('../src/utils/trace-weight.ts', import.meta.url).href
+imports['../../components/TraceReceiptDetails.vue'] = await compileIntegrityComponent('TraceReceiptDetails.vue')
 const source = await readFile(new URL('../src/pages/lots/LotReportPage.vue', import.meta.url), 'utf8')
 const compiled = compileScript(parse(source).descriptor, { id: 'report-test', inlineTemplate: true })
 const js = transpile(compiled.content).replace(/import ['"]\.\/report-print\.css['"];?/, '')
@@ -53,7 +57,7 @@ const settle = async () => { await new Promise(resolve => setImmediate(resolve))
 function fixture() {
   return { generatedAt: '2026-11-22T01:00:00Z', qrStatus: null,
     history: [{ version_number: 2, correction_reason: 'Đính chính nguồn giống', created_at: '2026-10-01' }],
-    trace: { lotCode: 'LO-A', species: 'SHRIMP', quantity: 12.5, harvestDate: '2026-11-21',
+    trace: { lotCode: 'LO-A', species: 'SHRIMP', quantity: 25, harvestDate: '2026-11-21',
       farm: { name: 'Cơ sở A', address: 'Cà Mau' }, pond: { name: 'Ao A', code: 'AO-1' },
       batch: { code: 'VU-A', seedSource: 'Giống A', stockingDate: '2026-01-01' },
       proof: { status: 'UNAVAILABLE', recordedStatus: 'SUCCESS', transactionHash: '0xabc', checkedAt: null },
@@ -89,8 +93,13 @@ test('private report renders origin, histories and honest unavailable proof; pri
     assert.match(text(view.root), /Không thể đối soát Blockchain/)
     assert.match(text(view.root), /Phân phối A/); assert.match(text(view.root), /Thức ăn A/)
     assert.match(text(view.root), /Cảm quan đạt/)
-    assert.match(text(view.root), /Khối lượng gửi\s+12,5 kg/)
-    assert.match(text(view.root), /Khối lượng thực nhận\s+10 kg.*Nhận một phần/)
+    assert.match(text(view.root), /Khối lượng gửi\s*12,5 kg/)
+    assert.match(text(view.root), /Khối lượng thực nhận\s*10 kg.*Nhận một phần/)
+    const sections = nodes(view.root).filter(item => item.type === 'section').map(item => item.props.id)
+    assert.deepEqual(sections.slice(0, 4), ['report-origin', 'report-logs', 'report-harvest', 'report-transport'])
+    const harvest = nodes(view.root).find(item => item.props.id === 'report-harvest')
+    assert.match(text(harvest), /Khối lượng thu hoạch\s*25 kg/)
+    assert.match(text(harvest), /Chênh lệch \(thực nhận trừ gửi\)\s*-2,5 kg/)
     assert.equal(document.title, 'Bao-cao-truy-xuat-LO-A')
     assert.equal(printButton(view.root).props.disabled, false)
     printButton(view.root).props.onClick()
@@ -106,6 +115,7 @@ test('farmer report restores allowed filters and section navigation does not rel
     const back = nodes(view.root).find(item => item.type === 'a' && text(item).includes('Danh sách lô hàng'))
     assert.deepEqual(back.props.to.query, { farmId: 'farm-a', search: 'tôm', status: 'CREATED', page: '2' })
     assert.ok(nodes(view.root).some(item => item.type === 'nav' && item.props.class === 'report-sections no-print'))
+    assert.ok(nodes(view.root).some(item => item.props.href === '#report-harvest' && text(item) === 'Thu hoạch'))
     assert.match(text(view.root), /Báo cáo kết quả truy xuất/)
     assert.match(text(view.root), /Đính chính nguồn giống/)
     view.route.fullPath += '#report-logs'

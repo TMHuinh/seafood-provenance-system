@@ -6,10 +6,21 @@ export type TraceReference = {
   text: string
   sourceKeys?: string[]
   sectionSummary?: true
+  target?: 'harvest-receipt'
 }
 
 export function traceSourceId(key: string | undefined) {
   return key ? `source-${key}` : undefined
+}
+
+export function traceReceiptId(key: string | undefined) {
+  return key ? `harvest-receipt-${key}` : undefined
+}
+
+export function traceSourceAnchor(source: TraceReference) {
+  if (source.section === 'lot-title' || source.section === 'verification') return 'harvest'
+  if (source.target === 'harvest-receipt') return traceReceiptId(source.sourceKeys?.[0]) ?? 'harvest'
+  return source.section
 }
 
 export function traceSourceTarget(
@@ -17,7 +28,7 @@ export function traceSourceTarget(
   source: TraceReference,
 ): { id: string; log?: PublicTrace['logs'][number] } | undefined {
   const { section, sourceKeys } = source
-  if (section === 'origin' || section === 'lot-title' || section === 'verification') return { id: section }
+  if (section === 'origin' || section === 'lot-title' || section === 'verification') return { id: traceSourceAnchor(source) }
   if (source.sectionSummary) {
     const keys = Object.values(trace.summaryKeys?.[source.label] ?? {})
     if (sourceKeys?.every(key => keys.includes(key))) {
@@ -37,6 +48,11 @@ export function traceSourceTarget(
     const trip = trace.transports.find(item =>
       sourceKeys.every(key => item.sourceKey === key || item.events.some(event => event.sourceKey === key)),
     )
+    if (source.target === 'harvest-receipt') {
+      const id = traceReceiptId(trip?.sourceKey)
+      if (id && sourceKeys.every(key => key === trip?.sourceKey)) return { id }
+      return
+    }
     const id = traceSourceId(sourceKeys[0])
     if (trip && id) return { id }
   } else {

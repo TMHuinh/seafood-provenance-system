@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { api, ApiError } from '../../api/client'
-import { notify } from '../../components/feedback'
+import { abbreviateDialogCode, notify } from '../../components/feedback'
+import IntegrityStatus from '../../components/IntegrityStatus.vue'
 import type { unavailableQrLabels } from '../../types/trace'
-import type { TraceReference } from './trace-sources'
+import { traceSourceAnchor, type TraceReference } from './trace-sources'
 import TraceIcon from './TraceIcon.vue'
+import TraceAnswerText from './TraceAnswerText.vue'
+import { answerBlocks, answerTextParts } from './trace-answer-format'
 
 type UnavailableStatus = keyof typeof unavailableQrLabels
 type Answer = {
@@ -29,6 +32,10 @@ const question = ref('')
 const submitted = ref('')
 const loading = ref(false)
 const answer = ref<Answer | null>(null)
+const blocks = computed(() => answerBlocks(answer.value?.answer ?? ''))
+const sources = computed(() => (answer.value?.references ?? []).map((source, index) => ({
+  source, index, label: answerTextParts(source.label).map(part => part.code ? abbreviateDialogCode(part.text) : part.text).join(''),
+})))
 let mounted = true
 onBeforeUnmount(() => {
   mounted = false
@@ -101,15 +108,35 @@ async function ask(text: string) {
         {{ answer.answer || 'Chưa tìm được bằng chứng phù hợp trong hồ sơ công khai của mã QR này.' }}
       </p>
       <template v-else>
-        <p v-if="answer.answer">{{ answer.answer }}</p>
-        <ul class="sources" aria-label="Thông tin và nguồn trong hồ sơ">
-          <li v-for="(source, index) in answer.references" :key="index">
-            <p v-if="!answer.answer">{{ source.text }}</p>
-            <a :href="'#' + source.section" @click.prevent="emit('source', source)"
-              >{{ source.label }} <TraceIcon name="external"
-            /></a>
-          </li>
-        </ul>
+        <div v-if="blocks.length" class="answer-body">
+          <template v-for="(block, index) in blocks" :key="index">
+            <section v-if="block.kind === 'fields'" class="answer-group">
+              <h4><TraceAnswerText :text="block.title" /></h4>
+              <dl>
+                <div v-for="row in block.rows" :key="row.label + row.value" class="answer-row">
+                  <dt><TraceAnswerText :text="row.label" /></dt>
+                  <dd>
+                    <IntegrityStatus v-if="row.status" :status="row.status" />
+                    <TraceAnswerText v-else :text="row.value" :code-field="row.label === 'Mã lô' || row.label === 'Mã chuyến'" />
+                  </dd>
+                </div>
+              </dl>
+            </section>
+            <p v-else><TraceAnswerText :text="block.text" /></p>
+          </template>
+        </div>
+        <div v-if="sources.length" class="answer-sources">
+          <p>Nguồn tham chiếu</p>
+          <ul class="sources" aria-label="Nguồn tham chiếu">
+            <li v-for="{ source, index, label } in sources" :key="index">
+              <p v-if="!answer.answer"><TraceAnswerText :text="source.text" /></p>
+              <a :href="'#' + traceSourceAnchor(source)" :title="label !== source.label ? source.label : undefined"
+                :aria-label="label !== source.label ? source.label : undefined" @click.prevent="emit('source', source)">
+                {{ label }} <TraceIcon name="external" />
+              </a>
+            </li>
+          </ul>
+        </div>
       </template>
     </div>
     <p class="disclaimer">Câu trả lời tham khảo. Xem nguồn trong hồ sơ để kiểm tra.</p>
@@ -257,24 +284,34 @@ form label {
 }
 .answer h3 {
   font-size: 14px;
-  margin-bottom: 5px;
+  margin-bottom: 8px;
 }
-.submitted-question {
+.submitted-question,
+.answer p {
   white-space: pre-wrap;
 }
+.answer-body { display: grid; gap: 10px; }
+.answer-group, .answer-sources { border-top: 1px solid var(--app-line); padding-top: 10px; }
+.answer-group h4 { margin: 0 0 7px; color: var(--app-primary-dark); font: inherit; font-weight: 700; }
+.answer-group dl { display: grid; gap: 5px; margin: 0; }
+.answer-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 4px 12px; }
+.answer-row dd { margin: 0; text-align: end; font-weight: 600; }
+.answer-sources { margin-top: 10px; }
+.answer-sources > p { color: var(--app-muted); font-size: 12px; }
 .sources {
   flex-direction: column;
-  gap: 4px;
-  margin-top: 8px;
+  gap: 0;
+  margin-top: 2px;
 }
 .sources a {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 44px;
+  min-height: 32px;
   color: var(--app-primary-dark);
   text-decoration: underline;
 }
+.sources svg { flex: none; }
 :is(a, button, input):focus-visible {
   outline: 2px solid var(--app-primary-dark);
   outline-offset: 2px;

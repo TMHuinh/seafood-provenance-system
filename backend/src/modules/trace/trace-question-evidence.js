@@ -3,7 +3,7 @@ const { normalize, normalizeQuestion, questionQuery, rankEvidence } = require('.
 const { resolveScope } = require('./trace-question-scope')
 
 const localDate = new Intl.DateTimeFormat('vi-VN', {
-  dateStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh',
+  day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Asia/Ho_Chi_Minh',
 })
 const quantityFormat = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 })
 const unverified = 'Dữ liệu ghi nhận chưa được xác thực.'
@@ -85,7 +85,10 @@ function requestedVersions(question) {
 function questionEvidence(trace, question, evidenceVersions, { history = false, prefix = '', catalog = false,
   scope = resolveScope(question, trace, 'LOT') } = {}) {
   const query = { ...questionQuery(question, trace),
+    overview: scope.query.overview, whole: scope.query.whole,
     period: scope.query.period, invalid: scope.query.invalid, includes: scope.query.includes }
+  const overview = query.overview.length > 0
+  const asksTripCode = overview || /\bma chuyen\b/.test(query.words)
   const records = []
   const attributes = new Map()
   const checksBySection = new Map()
@@ -94,7 +97,7 @@ function questionEvidence(trace, question, evidenceVersions, { history = false, 
   const found = new Set()
   let nextId = 1
   function check(section, label, source, when, items) {
-    if (!query.integrity && !query.whole) return
+    if (!query.integrity && !query.overview.length) return
     if (!checksBySection.has(section)) checksBySection.set(section, [])
     for (const [scope, result, fallback] of items) {
       if (result || fallback) checksBySection.get(section).push({
@@ -246,6 +249,9 @@ function questionEvidence(trace, question, evidenceVersions, { history = false, 
     const receiptMatches = trip.receiptIntegrity?.verificationStatus === 'MATCH'
     const { sentAt, receivedAt, statusAt, receipt } = dates.get(trip)
     const inTrip = trips.has(trip), inDispatch = dispatches.has(trip), inReceipt = receipts.has(trip)
+    const sentWeight = inDispatch && (!query.period || ['IN_TRANSIT', 'DELIVERED', 'REJECTED'].includes(trip.status))
+      ? numeric(trip.quantity) : null
+    const receivedWeight = inReceipt && receiptMatches ? numeric(trip.receivedQuantity) : null
     const inStatus = terminal ? inReceipt && confirmationMatches : trip.status === 'IN_TRANSIT' ? inDispatch : query.includes(statusAt)
     if (terminal && (inReceipt || !receivedAt) && (!receiptMatches || !inReceipt)) {
       if (numeric(trip.receivedQuantity) !== null) withhold('journey', 'Khối lượng nhận')
@@ -254,15 +260,19 @@ function questionEvidence(trace, question, evidenceVersions, { history = false, 
     if (query.period && !sentAt && ['IN_TRANSIT', 'DELIVERED', 'REJECTED'].includes(trip.status) &&
       numeric(trip.quantity) !== null) withhold('journey', 'Khối lượng gửi')
     if (inTrip || inDispatch || inReceipt || inStatus) add('journey', label, {
+      ...(asksTripCode && { 'Mã chuyến': trip.code }),
       'Ngày vận chuyển': inTrip ? date(trip.date) : null,
       'Thời điểm xuất hàng': inDispatch ? time(sentAt) : null,
       'Trạng thái': inStatus ? transportLabels[trip.status] : null,
       'Ngày ghi trong hồ sơ': inTrip && trip.currentIntegrity?.verificationStatus === 'MISMATCH' ? date(trip.date) : null,
-      'Khối lượng gửi': inDispatch && (!query.period || ['IN_TRANSIT', 'DELIVERED', 'REJECTED'].includes(trip.status)) ? kg(trip.quantity) : null,
+      'Khối lượng gửi': kg(sentWeight),
       'Đơn vị nhận': !query.period || (inReceipt && confirmationMatches) ? trip.recipientName : null,
       'Đơn vị nhận dự kiến': query.period && (inTrip || inDispatch) && !inReceipt ? trip.recipientName : null,
       'Kết quả nhận hàng': inReceipt && receiptMatches ? receiptLabels[trip.receiptOutcome] : null,
-      'Khối lượng nhận': inReceipt && receiptMatches ? kg(trip.receivedQuantity) : null,
+      'Khối lượng nhận': kg(receivedWeight),
+      ...(overview && {
+        'Chênh lệch (thực nhận trừ gửi)': sentWeight !== null && receivedWeight !== null ? kg(receivedWeight - sentWeight) : null,
+      }),
       'Đối soát chuỗi vận chuyển': inTrip ? proofLabels[trip.chainIntegrity?.verificationStatus] : null,
       'Đối soát dữ liệu chuyến hiện tại': inTrip ? proofLabels[trip.currentIntegrity?.verificationStatus] : null,
       'Đối soát thực nhận': inReceipt ? proofLabels[trip.receiptIntegrity?.verificationStatus ?? 'UNAVAILABLE'] : null,
@@ -281,7 +291,9 @@ function questionEvidence(trace, question, evidenceVersions, { history = false, 
         ? trip.receiptConfirmationIntegrity : null],
     ])
     const timeline = []
-    for (const [eventIndex, event] of [...trip.events.entries()].reverse()) {
+    const indexedEvents = [...trip.events.entries()]
+    if (!query.overview.includes('journey')) indexedEvents.reverse()
+    for (const [eventIndex, event] of indexedEvents) {
       const inEvent = query.includes(event.date)
       const inConfirmation = event === receipt && inReceipt &&
         event.receiptConfirmedAt && query.includes(event.receiptConfirmedAt)
@@ -307,7 +319,7 @@ function questionEvidence(trace, question, evidenceVersions, { history = false, 
       ])
     }
     if (timeline.length && (query.whole || /\b(?:hanh trinh|cac moc|toan bo moc|timeline)\b/.test(query.words))) {
-      const ordered = timeline.reverse()
+      const ordered = timeline.sort((a, b) => a.eventIndex - b.eventIndex)
       const displayed = ordered.length > 8 ? [...ordered.slice(0, 4), ...ordered.slice(-4)] : ordered
       aggregate('journey', `Trình tự vận chuyển · ${label}`, {
         'Các mốc theo trình tự trong hồ sơ': displayed.map(({ event, when, mismatched, eventIndex }) => {
@@ -339,6 +351,7 @@ function questionEvidence(trace, question, evidenceVersions, { history = false, 
     const label = item.transportCode && packageState(item) !== 'MISMATCH'
       ? `Đóng gói · ${item.transportCode}` : `Đóng gói ${index + 1}`
     add('packaging-title', label, {
+      ...(asksTripCode && { 'Mã chuyến': item.transportCode }),
       'Nhà phân phối': inPack ? item.distributorName : null, 'Ngày đóng gói': inPack ? date(item.packagedDate) : null,
       'Khối lượng đóng gói': inPack ? kg(item.quantity) : null, 'Quy cách': inPack ? item.specification : null,
       'Ngày kiểm định': inInspection ? date(item.inspectionDate) : null, 'Đơn vị kiểm định': inInspection ? item.inspectionUnit : null,
@@ -356,7 +369,7 @@ function questionEvidence(trace, question, evidenceVersions, { history = false, 
 
   addQueryTotals(trace, query, { logs, trips: [...trips], dispatches: [...dispatches], receipts: [...receipts],
     events, packaging: packed, inspections: inspected }, aggregate, catalog)
-  if (history && !requested.length && (asksRevisionHistory(question) || query.whole)) {
+  if (history && !requested.length && (asksRevisionHistory(question) || query.overview.includes('journal'))) {
     const labels = corrections.slice(0, 8).map(({ journal, version }) => query.period
       ? `${journal} (xác nhận đính chính phiên bản ${version.number} lúc ${time(version.confirmedAt)})`
       : `${journal} (đang công bố phiên bản ${version.number})`)

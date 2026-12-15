@@ -1,3 +1,5 @@
+const { sections, overviewSections } = require('./trace-question-sections')
+
 const DAY = 86_400_000
 const vietnamDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', dateStyle: 'short' })
 
@@ -66,8 +68,8 @@ function questionQuery(question, trace) {
   const period = invalid ? '' : bounds.map(([first, last]) =>
     first === last ? showDate(first) : first === -Infinity ? `đến ${showDate(last)}`
       : last === Infinity ? `từ ${showDate(first)}` : `${showDate(first)} đến ${showDate(last)}`).join(', ')
-  const whole = /\b(?:tom tat|tong quan|hanh trinh.{0,30}dong goi|tu tha giong den dong goi|overview|summari[sz]e)\b/.test(words) ||
-    /\b(?:cho xem|xem|mo ta|trinh bay) toan bo ho so\b/.test(words)
+  const overview = overviewSections(words)
+  const whole = overview.length === Object.keys(sections).length
   const integrity = /\b(?:blockchain|doi soat|toan ven|xac thuc|khong khop|mismatch|pending|unavailable|match|integrity|verification)\b/.test(words) ||
     (/\bsai lech\b/.test(words) && !/\b(?:khoi luong|can nang)\b/.test(words))
   const recording = integrity && /\b(?:ghi blockchain|ghi len|da ghi|chua ghi|giao dich ghi|recording|success|failed)\b/.test(words)
@@ -84,7 +86,7 @@ function questionQuery(question, trace) {
     duration: /\b(?:bao nhieu ngay|may ngay|mat (?:may|bao nhieu) (?:gio|phut)|bao lau|thoi gian (?:nuoi|giao nhan|van chuyen|tu)|how long|duration)\b/.test(words),
   }
   return {
-    words, period, invalid, whole, integrity, recording, operations,
+    words, period, invalid, overview, whole, integrity, recording, operations,
     includes(value) {
       if (invalid) return false
       if (!bounds.length) return true

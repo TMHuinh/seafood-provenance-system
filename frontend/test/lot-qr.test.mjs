@@ -22,6 +22,7 @@ const overlay = dataModule(ts.transpileModule(overlaySource, { compilerOptions: 
 const stubs = {
   '../utils/vietnam-date': new URL('../src/utils/vietnam-date.ts', import.meta.url).href,
   './integrity-status': new URL('../src/components/integrity-status.ts', import.meta.url).href,
+  './trace-answer-format': new URL('../src/pages/trace/trace-answer-format.ts', import.meta.url).href,
   '../../utils/vietnam-date': new URL('../src/utils/vietnam-date.ts', import.meta.url).href,
   '../../components/VietnamDateField.vue': dataModule(`import {h} from '${vueUrl}'; export default { setup(_, {attrs}) { return () => h('input',{...attrs,type:'date'}) }}`),
   './feedback': feedbackUrl,
@@ -85,11 +86,13 @@ const button = (root, label) => nodes(root).find(n => n.type === 'button' && tex
 test('public assistant waits for a question, then displays evidence or one error toast', async () => {
   const Assistant = await loadSfc('../src/pages/trace/TraceAssistant.vue', {
     '../../api/client': stubs['../api/client'],
+    './trace-sources': new URL('../src/pages/trace/trace-sources.ts', import.meta.url).href,
   })
   const calls = []
+  const emittedSources = []
   let finish
   const root = node('root')
-  const app = renderer.createApp({ render: () => h(Assistant, { traceCode: 'public-code' }) })
+  const app = renderer.createApp({ render: () => h(Assistant, { traceCode: 'public-code', onSource: source => emittedSources.push(source) }) })
   const previousDocument = globalThis.Document
   const previousShadowRoot = globalThis.ShadowRoot
   globalThis.Document ??= class {}
@@ -108,12 +111,33 @@ test('public assistant waits for a question, then displays evidence or one error
     await nextTick()
     assert.deepEqual(calls, [['/public/trace/public-code/questions', { question: suggestion }, false]])
     assert.match(text(root), /Đang tìm thông tin/)
+    const lot = 'LO-01AB23CD-4567-890A-BCD1-23456789ABCD'
+    const trip = 'VC-01AB23CD4567890ABCD123456789ABCD'
+    const receiptSource = { section: 'journey', target: 'harvest-receipt', sourceKeys: ['receipt-key'],
+      label: `Chuyến ${trip}`, text: 'Khối lượng gửi: 50 kg' }
     finish.resolve({ status: 'ACTIVE', outcome: 'ANSWERED',
-      references: [{ section: 'origin', label: 'Nguồn gốc nuôi', text: 'Cơ sở: Farm A' }] })
+      answer: `Vùng nuôi\n• Cơ sở: <img src="seafood.png">\n\nThông tin thu hoạch\n• Mã lô: ${lot}\n\nXác thực Blockchain\n• Hồ sơ thu hoạch: Khớp bằng chứng Blockchain trong phạm vi đã đối soát.`,
+      references: [{ section: 'origin', label: 'Nguồn gốc nuôi', text: 'Cơ sở: Farm A' },
+        { section: 'lot-title', label: 'Lô thu hoạch', text: 'Lô A' }, receiptSource] })
     await pending
     await settle()
-    assert.match(text(root), /Cơ sở: Farm A/)
+    assert.ok(nodes(root).some(n => n.type === 'dt' && text(n) === 'Cơ sở'))
+    assert.ok(nodes(root).some(n => n.type === 'dd' && text(n) === '<img src="seafood.png">'))
+    assert.equal(nodes(root).some(n => n.type === 'img' || n.props.innerHTML), false)
+    assert.match(text(root), /Khớp dữ liệu/)
+    const codeButton = nodes(root).find(n => n.type === 'button' && n.props.title === lot)
+    assert.match(text(codeButton), /…/)
+    codeButton.props.onClick()
+    await settle()
+    assert.equal(text(codeButton), lot)
+    assert.equal(codeButton.props['aria-expanded'], true)
     assert.ok(nodes(root).some(n => n.type === 'a' && n.props.href === '#origin'))
+    assert.ok(nodes(root).some(n => n.type === 'a' && n.props.href === '#harvest'))
+    const receiptLink = nodes(root).find(n => n.type === 'a' && n.props.href === '#harvest-receipt-receipt-key')
+    assert.match(text(receiptLink), /…/)
+    assert.equal(receiptLink.props.title, receiptSource.label)
+    receiptLink.props.onClick({ preventDefault() {} })
+    assert.deepEqual(emittedSources, [receiptSource])
     const entered = '  Vitamin  c là gì?  '
     nodes(root).find(n => n.props.id === 'trace-question').props['onUpdate:modelValue'](entered)
     const submission = nodes(root).find(n => n.type === 'form').props.onSubmit({ preventDefault() {} })

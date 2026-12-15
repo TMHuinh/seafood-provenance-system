@@ -2,6 +2,7 @@ const { normalizeQuestion, questionQuery, rankEvidence } = require('./trace-ques
 const { questionTopics, queryTopics, matchesTopic } = require('./trace-question-coverage')
 const { asksRevisionHistory } = require('./trace-question-evidence')
 const { OUT_OF_SCOPE, LOT_TRANSPORT_SCOPE, hasScopeQualifier, transportSlot } = require('./trace-question-scope')
+const { contextFields } = require('./trace-question-sections')
 
 const sectionNames = {
   origin: 'Nguồn gốc nuôi', 'lot-title': 'Lô thu hoạch', journal: 'Nhật ký nuôi',
@@ -50,8 +51,6 @@ const definitions = [
   [pack, 'Đơn vị kiểm định', 'đơn vị kiểm định'],
   [pack, 'Kết quả kiểm định ghi trong hồ sơ', 'kết quả kiểm định'],
 ]
-const contextFields = new Set(['Tình trạng dữ liệu', 'Phạm vi đối soát', 'Phạm vi lịch sử'])
-
 function questionParts(question) {
   const interrogative = /\b(?:gi|nao|bao nhieu|may|o dau|ra sao|khi nao|what|where|how many)\b/
   function describe(text) {
@@ -178,7 +177,8 @@ function planParts(parts, slots, selection, snapshot) {
       [...requested.filter(index => index > 0), ...lexical, ...existing].some(index => !permits(index)) ||
       (!accepted.length && !anchored.size))
     return { text, slots: [...new Set([...accepted, ...anchored])], lotWide, outsideLotScope,
-      unresolved: !outsideLotScope && ((requested.includes(0) && requested.length > 1) || (!accepted.length && !anchored.size)) }
+      unresolved: !outsideLotScope && !scope.query.overview.length &&
+        ((requested.includes(0) && requested.length > 1) || (!accepted.length && !anchored.size)) }
   })
 }
 
@@ -190,8 +190,8 @@ function calculatedSlots(slots, snapshot, chosen, query) {
       return fieldFacts(snapshot, slot).some(({ field }) => matchesTopic(topic, { section: slot.section, field })) ? [index + 1] : []
     })
     const planned = chosen.find(id => matches.includes(id))
-    if (planned) return query.whole ? [planned] : []
-    return matches.length === 1 || (!topic[4] && matches.length) ? [matches[0]] : []
+    if (planned) return query.overview.length ? [planned] : []
+    return matches.length === 1 ? matches : []
   })
 }
 

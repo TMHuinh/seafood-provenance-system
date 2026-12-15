@@ -25,10 +25,11 @@ function recipients(text) {
   return [...new Set([...named, ...subjects])]
 }
 
-function lotTransportScope({ words, operations }) {
+function lotTransportScope({ words, operations, overview }) {
+  const deliveryOverview = overview.includes('journey') || overview.includes('packaging-title') || /\bgiao nhan\b/.test(words)
   return /\b(?:ca lo|toan(?: bo)? lo|entire lot|whole lot)\b/.test(words) ||
     /\b(?:tat ca|toan bo|moi|all)\s+(?:cac\s+)?(?:chuyen(?: hang)?|shipments?|trips?)\b.{0,35}\b(?:lo|lot)\b/.test(words) ||
-    ((operations.sum || /\b(?:bao nhieu|may|so) chuyen\b/.test(words)) &&
+    (((operations.sum && (!overview.length || deliveryOverview)) || /\b(?:bao nhieu|may|so) chuyen\b/.test(words)) &&
       /\b(?:cua|thuoc|trong) lo\b/.test(words) && !/\bqr\b/.test(words))
 }
 

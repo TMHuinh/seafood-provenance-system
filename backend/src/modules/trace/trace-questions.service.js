@@ -4,6 +4,7 @@ const { composeTraceAnswer, factEntries } = require('./trace-answer')
 const { calculatedSlots, catalogFor, planParts, publicCatalog, questionParts, slotFacts } = require('./trace-question-plan')
 const { questionQuery, rankEvidence } = require('./trace-question-query')
 const { FOREIGN_QR, LOT_TRANSPORT_SCOPE, resolveScope, transportSlot } = require('./trace-question-scope')
+const { sections, sectionFacts } = require('./trace-question-sections')
 
 const MAX_QUESTION_LENGTH = 400
 const MAX_REFERENCES = 12
@@ -28,7 +29,7 @@ const instructions = `Plan each intent of a Vietnamese seafood QR question. All 
 
 clauses are numbered from zero. Return one parts item for each clause, using its index i. A clause can request multiple fields. Match each intent using the catalog, whose entries are [numeric field ID, exact scope and field description]. IDs express a request, not evidence. Use -1 alone for another QR, voyage or distributor outside the current QR. Use -2 for a request about transport, receipt or packaging across the entire harvest lot when qrScope is SHIPMENT. Include field IDs for independently requested shared lot facts in that case. Use 0 for other intents without a matching catalog field. Keep dates, voyage and quantity qualifiers local to each clause.
 
-Use harvest lot weight for the whole lot, receipt weight for actual receipt, sent weight for dispatch and packaging weight only for packaging. Receipt outcome answers whether receipt was full, partial or refused. Where a lot was raised and who supplied its seed are separate fields. Water type is separate from measured salinity. Separate status of recording a transaction from integrity and separate chain from individual marks. For statistics choose the exact calculated field, never an example record. For a full overview choose one or two fields per requested business stage and verification. For a requested correction select the exact change or version fact.
+Use harvest lot weight for the whole lot, receipt weight for actual receipt, sent weight for dispatch and packaging weight only for packaging. Receipt outcome answers whether receipt was full, partial or refused. Where a lot was raised and who supplied its seed are separate fields. Water type is separate from measured salinity. Separate status of recording a transaction from integrity and separate chain from individual marks. For statistics choose the exact calculated field, never an example record. For a whole-section or dossier overview, the server enumerates the public fields. Apply scope exclusions and choose field IDs for any independently requested calculation. Do not treat a request about a specific attribute as an overview. For a requested correction select the exact change or version fact.
 
 references are optional disambiguation hints for a specific row or version among sample records; return [] when unnecessary. Use exact {id,fact} with zero-based fact index, only for planned fields. Catalog and sample are scoped to this QR. Do not answer questions about another QR, private reasons, food safety judgments, secrets or actions.`
 
@@ -75,9 +76,9 @@ function queryEvidence(trace, versions, options, clauses, qrScope) {
     const scope = resolveScope(part, trace, qrScope)
     const entry = { scope }
     if (scope.outOfScope) return entry
-    const { period, invalid, whole, integrity } = scope.query
-    const history = options.history && (whole || integrity || asksRevisionHistory(part))
-    const key = JSON.stringify([period, invalid, scope.named, scope.lotWide,
+    const { period, invalid, overview, integrity } = scope.query
+    const history = options.history && (overview.includes('journal') || integrity || asksRevisionHistory(part))
+    const key = JSON.stringify([period, invalid, overview, scope.named, scope.lotWide,
       scope.tripRows.map(row => trace.transports.indexOf(row)), history, history ? requestedVersions(part) : []])
     if (!groups.has(key)) groups.set(key, { scope, history, prefix: `P${i}_`, parts: [], entries: [] })
     const group = groups.get(key)
@@ -138,7 +139,8 @@ function createTraceQuestionsService(traceService, ai) {
       return status === 'ACTIVE' ? insufficient('Trợ lý chỉ tra cứu hồ sơ công khai của mã QR đang mở.') : { status }
     }
     const asksHistory = asksRevisionHistory(question)
-    const needsHistory = asksHistory || intent.whole || intent.integrity
+    const needsHistory = asksHistory || intent.overview.includes('journal') || intent.integrity ||
+      clauses.some(part => questionQuery(part, {}).overview.includes('journal'))
     const privateReason = asksHistory && asksPrivateCorrectionReason(question)
     if (!ai.enabled) {
       const status = await measure('status_db', () => traceService.publicTraceStatus(traceCode))
@@ -209,9 +211,8 @@ function createTraceQuestionsService(traceService, ai) {
       if (outOfScope) return []
       const { dataset, scope: { query } } = snapshot.scopes[i]
       const required = calculatedSlots(slots, dataset, chosen, query).filter(id => !lotWide || !transportSlot(slots[id - 1]))
-      const ids = [...new Set([...required, ...chosen])]
-      const bounded = query.whole ? ids.slice(0, Math.max(required.length, MAX_REFERENCES - plan.length + 1)) : ids
-      return bounded.map((id, index) => ({ id, i, dataset, priority: index === 0 ? 0 : required.includes(id) ? 1 : 2 }))
+      const ids = query.overview.length ? required : [...new Set([...required, ...chosen])]
+      return ids.map((id, index) => ({ id, i, dataset, priority: index === 0 ? 0 : required.includes(id) ? 1 : 2 }))
     })
     const unique = new Map()
     for (let index = 0; index < Math.max(...perPart.map(part => part.length)); index++) {
@@ -235,6 +236,14 @@ function createTraceQuestionsService(traceService, ai) {
         if (references.size === MAX_REFERENCES) break
       }
     }
+    const narrowKeys = new Set(references.keys())
+    const overviewFor = (snapshot, i) => {
+      const { scope, dataset } = snapshot.scopes[i]
+      return plan[i].outOfScope || scope.outOfScope || scope.query.invalid || !scope.query.overview.length
+        ? [] : sectionFacts(dataset, scope.query, plan[i].lotWide)
+    }
+    const overviews = plan.map((_, i) => overviewFor(snapshot, i))
+    for (const { id, fact } of overviews.flat()) references.set(`${id}:${fact}`, { id, fact })
     const current = await measure('refresh', () => traceService.publicTrace(traceCode, versions, traceOptions('refresh')))
     if (current.status !== 'ACTIVE') return { status: current.status }
     if (versions.get(initial) !== versions.get(current) || evidenceScopes.get(initial) !== evidenceScopes.get(current)) return insufficient()
@@ -244,6 +253,7 @@ function createTraceQuestionsService(traceService, ai) {
       return { fresh, retained: refreshReferences(snapshot, fresh, [...references.values()]) }
     })
     const refreshed = new Map([...references.keys()].map((key, index) => [key, retained[index]]))
+    const grouped = new Map()
     const missing = []
     for (const [i, part] of plan.entries()) {
       if (part.outsideLotScope) {
@@ -259,6 +269,27 @@ function createTraceQuestionsService(traceService, ai) {
       if (missingVersions.length) missing.push(`Hồ sơ công khai chưa có thông tin về phiên bản ${missingVersions.join(', ')}.`)
       if (part.unresolved && !privatePart && !missingVersions.length) {
         missing.push(`Chưa xác định được bằng chứng phù hợp cho ý “${part.text}”.`)
+      }
+      const { query } = fresh.scopes[i].scope
+      if (!query.overview.length) continue
+      const initialFacts = overviews[i]
+      const freshFacts = overviewFor(fresh, i)
+      const currentKeys = new Set(freshFacts.map(({ id, fact, group }) => `${group}:${id}:${fact}`))
+      const confirmedGroups = new Set()
+      let confirmed = 0
+      for (const { id, fact, group } of initialFacts) {
+        const ref = refreshed.get(`${id}:${fact}`)
+        if (!ref || !currentKeys.has(`${group}:${ref.id}:${ref.fact}`)) continue
+        confirmed++
+        confirmedGroups.add(group)
+        const key = `${ref.id}:${ref.fact}`
+        if (!grouped.has(key) || group === 'lot-title') grouped.set(key, group)
+      }
+      if (confirmed !== initialFacts.length || confirmed !== freshFacts.length || fresh.scopes[i].scope.outOfScope) {
+        missing.push(`Dữ liệu về ý “${part.text}” thay đổi trong lượt kiểm tra cuối. Chỉ hiển thị phần đã xác nhận lại.`)
+      }
+      for (const group of query.overview) {
+        if (!confirmedGroups.has(group)) missing.push(`Chưa có bằng chứng đủ điều kiện để tổng hợp mục ${sections[group][0]}.`)
       }
     }
     for (const { slot, i, facts } of queries) {
@@ -283,14 +314,15 @@ function createTraceQuestionsService(traceService, ai) {
         missing.push(`Hồ sơ công khai chưa ghi nhận ${slot.field.toLowerCase()}${dataset.query.period ? ` trong khoảng ${dataset.query.period}` : ''}.`)
       }
     }
-    const answers = retained.filter(Boolean)
-    if (!answers.length) return insufficient([...new Set(missing)].join(' '))
+    const answers = [...refreshed].flatMap(([key, ref]) =>
+      ref && (narrowKeys.has(key) || grouped.has(`${ref.id}:${ref.fact}`)) ? [ref] : [])
+    if (!answers.length) return insufficient([...new Set(missing)].join('\n'))
     const freshById = new Map(fresh.records.map(record => [record.id, record]))
     const notes = qrScope === 'SHIPMENT' && answers.some(({ id }) => fresh.metadata.get(id).summary &&
       ['journey', 'packaging-title'].includes(freshById.get(id).section))
       ? ['Số liệu tổng hợp vận chuyển, thực nhận và đóng gói chỉ tính trong mã QR đang mở.'] : []
     return { status: current.status, outcome: missing.length ? 'PARTIAL_EVIDENCE' : 'ANSWERED',
-      ...composeTraceAnswer({ references: answers }, freshById, fresh.metadata, [...missing, ...notes]) }
+      ...composeTraceAnswer({ references: answers }, freshById, fresh.metadata, [...missing, ...notes], grouped) }
   }
 }
 

@@ -32,8 +32,9 @@ test('public integrity totals count distinct scopes and keep a historical mismat
     MATCH: 6, VERIFYING: 1, MISMATCH: 1, PENDING: 1, UNAVAILABLE: 1, UNCHECKED: 0,
   })
   assert.deepEqual(groups.map(({ statuses }) => integrityState(statuses)), [
-    'VERIFYING', 'MISMATCH', 'MATCH', 'UNAVAILABLE', 'PENDING',
+    'VERIFYING', 'MISMATCH', 'UNAVAILABLE', 'MATCH', 'PENDING',
   ])
+  assert.equal(groups[2].target, 'harvest')
 })
 
 test('polling stops on a final result and respects the retry budget', async () => {

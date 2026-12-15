@@ -34,9 +34,9 @@ function questionTopics(question) {
   return topics.filter(([pattern]) => pattern.test(words))
 }
 
-function queryTopics({ words, period, whole, integrity, recording, operations }) {
+function queryTopics({ words, period, integrity, recording, operations }) {
   const needed = []
-  const requireFact = (label, section, ...fields) => needed.push([null, label, section, fields, !whole])
+  const requireFact = (label, section, ...fields) => needed.push([null, label, section, fields])
   if (period && operations.sum && /thuc an|cho an|feed/.test(words)) {
     requireFact('tổng lượng thức ăn trong phạm vi ngày', 'journal', /^Tổng lượng thức ăn trong khoảng/)
   }
@@ -87,15 +87,6 @@ function queryTopics({ words, period, whole, integrity, recording, operations })
     } else {
       requireFact('vị trí sai lệch trong hồ sơ', 'verification', 'Vị trí sai lệch trong hồ sơ')
     }
-  }
-  if (whole) {
-    requireFact('nguồn gốc nuôi', 'origin', 'Cơ sở', 'Ao nuôi', 'Ngày thả giống', 'Thời gian nuôi (từ thả giống đến thu hoạch)')
-    requireFact('thu hoạch', 'lot-title', 'Ngày thu hoạch', 'Khối lượng thu hoạch')
-    requireFact('nhật ký nuôi', 'journal', /^Số nhật ký công khai/)
-    requireFact('vận chuyển', 'journey', /^Số chuyến công khai/, 'Trạng thái', 'Các mốc theo trình tự trong hồ sơ')
-    requireFact('thực nhận', 'journey', /^Số chuyến xác nhận nhận hàng/, 'Kết quả nhận hàng', 'Khối lượng nhận')
-    requireFact('đóng gói hoặc kiểm định', 'packaging-title', /^Số hồ sơ đóng gói/, 'Ngày đóng gói', 'Kết quả kiểm định ghi trong hồ sơ')
-    requireFact('đối soát Blockchain', 'verification', 'Số phạm vi đối soát trong hồ sơ')
   }
   return needed
 }

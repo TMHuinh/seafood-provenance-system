@@ -146,7 +146,8 @@ test('retrieves journal categories and packaging fields, and keeps counts distin
       'Số phạm vi đối soát trong hồ sơ', 'Quy cách',
   ]))
   const result = await context.ask('Tóm tắt toàn bộ hồ sơ: nuôi bao nhiêu ngày, thuốc gì và quy cách, kết quả kiểm định?')
-  assert.match(result.answer, /29 ngày.*Vitamin C/)
+  assert.match(result.answer, /29 ngày/)
+  assert.match(result.answer, /Vitamin C/)
   assert.match(result.answer, /0,5 kg\/gói/)
   assert.match(result.answer, /Đạt chỉ tiêu ghi trong phiếu/)
   assert.match(result.answer, /xác nhận nhận hàng|kết quả nhận hàng/i)
@@ -163,13 +164,95 @@ test('overview retains each stage when the provider requests many secondary chec
   assert.match(sources, /Ngày đóng gói:/)
 })
 
+test('section summaries enumerate eligible public facts independently of planner hints', async () => {
+  const trace = dossier()
+  trace.logs[0].details.feedType = 'Viên nổi A'
+  for (let index = 0; index < 15; index++) trace.logs.push({ ...trace.logs[0], sourceKey: `additional-${index}`,
+    details: { feedType: `Thức ăn ${index}`, feedAmount: index } })
+  trace.logs[0].history = { complete: true, versions: [{ number: 1, status: 'SUPERSEDED',
+    logDate: trace.logs[0].date, confirmedAt: trace.logs[0].date, verificationStatus: 'MATCH',
+    integrity: match, blockchainStatus: 'SUCCESS', measurements: { feedAmount: 2 }, changes: [], sourceKey: 'older-feeding' }] }
+  trace.transports[0].events[1].imageUrl = 'https://example.test/delivery.jpg'
+  const context = setup(trace, () => ({ parts: [], references: [] }))
+  const cases = [
+    ['Bạn có thể tóm tắt phần Vùng nuôi được không?', 'Vùng nuôi', 'origin',
+      ['Cơ sở', 'Địa chỉ', 'Ao nuôi', 'Mã ao', 'Mã vụ', 'Nguồn giống', 'Ngày thả giống', 'Đối soát vụ nuôi']],
+    ['Cho mình xem đầy đủ mục Chăm sóc & nhật ký', 'Chăm sóc & nhật ký', 'journal',
+      ['Thức ăn', 'Liều ghi nhận', 'pH', 'Nhiệt độ (°C)', 'Độ mặn (‰)', 'Oxy hòa tan (mg/L)', 'Số con chết', 'Loại nhật ký', 'Trạng thái phiên bản']],
+    ['Mục Thu hoạch có những thông tin gì?', 'Thông tin thu hoạch', null,
+      ['Mã lô', 'Loài', 'Ngày thu hoạch', 'Khối lượng thu hoạch', 'Khối lượng gửi', 'Khối lượng nhận',
+        'Chênh lệch (thực nhận trừ gửi)', 'Đơn vị nhận', 'Kết quả nhận hàng', 'Dữ liệu hiện tại']],
+    ['Tổng hợp chi tiết phần Vận chuyển', 'Vận chuyển', 'journey',
+      ['Mã chuyến', 'Ngày vận chuyển', 'Trạng thái', 'Mốc vận chuyển', 'Trạng thái hành trình',
+        'Nhiệt độ ghi nhận khi vận chuyển (°C)', 'Ảnh giao hàng', 'Đối soát chuỗi vận chuyển', 'Đối soát mốc vận chuyển']],
+    ['Liệt kê toàn bộ dữ liệu Đóng gói và kiểm định', 'Đóng gói & kiểm định', 'packaging-title',
+      ['Mã chuyến', 'Nhà phân phối', 'Ngày đóng gói', 'Khối lượng đóng gói', 'Quy cách', 'Ngày kiểm định',
+        'Đơn vị kiểm định', 'Kết quả kiểm định ghi trong hồ sơ', 'Đối soát với phiếu thực nhận']],
+  ]
+  for (const [question, title, section, fields] of cases) {
+    const result = await context.ask(question)
+    assert.equal(result.outcome, 'ANSWERED', result.answer)
+    assert.ok(result.answer.startsWith(title + '\n• '), result.answer)
+    if (section) assert.ok(result.references.every(reference => reference.section === section))
+    for (const field of fields) assert.ok(result.answer.includes(`${field}: `), field)
+    assert.doesNotMatch(result.answer, /99 °C|\b500 kg\b|https:\/\/example\.test/)
+    if (section === 'journal') assert.equal(result.references.filter(reference => /Thức ăn: Thức ăn \d+\b/.test(reference.text)).length, 15)
+    if (title === 'Thông tin thu hoạch') {
+      assert.match(result.answer, /Chênh lệch \(thực nhận trừ gửi\): -10 kg/)
+      assert.match(result.answer, /Ngày thu hoạch: 30\/11\/2026/)
+      assert.ok(result.references.some(reference => reference.target === 'harvest-receipt' && reference.sourceKeys.includes('test-trip-A')))
+      assert.doesNotMatch(result.answer, /Mốc vận chuyển: /)
+      assert.equal(result.answer.match(/^• Dữ liệu hiện tại: /gm)?.length, 1)
+      assert.equal(result.answer.match(/^• Hồ sơ thu hoạch: /gm)?.length, 1)
+      assert.equal(result.answer.match(/^• Thông tin thực nhận · Chuyến /gm)?.length, 2)
+    }
+  }
+  assert.ok(context.samples.every(size => size < 14_000))
+})
+
+test('specific questions with summary wording stay narrow, and overview rechecks scope and changing receipts', async () => {
+  const trace = dossier()
+  trace.transports.splice(1)
+  const narrow = setup(trace, (_, input) => planFields(input, ['Ngày thu hoạch']))
+  const date = await narrow.ask('Tóm tắt ngày thu hoạch của lô này giúp tôi')
+  assert.match(date.answer, /30\/11\/2026/)
+  assert.doesNotMatch(date.answer, /Cà Mau|Khối lượng thu hoạch|Đơn vị nhận|90 kg/)
+  const weight = setup(trace, (_, input) => planFields(input, ['Khối lượng thu hoạch']))
+  const quantity = await weight.ask('Tóm tắt thu hoạch của lô này được bao nhiêu kg?')
+  assert.match(quantity.answer, /140 kg/)
+  assert.doesNotMatch(quantity.answer, /30\/11\/2026|Đơn vị nhận|90 kg/)
+
+  const scoped = setup(trace, () => ({ parts: [], references: [] }), 'SHIPMENT')
+  const all = await scoped.ask('Cho tôi xem toàn bộ thông tin công khai của mã QR này')
+  for (const title of ['Vùng nuôi', 'Chăm sóc & nhật ký', 'Thông tin thu hoạch', 'Vận chuyển', 'Đóng gói & kiểm định']) {
+    assert.ok(all.answer.includes(title + '\n• '), title)
+  }
+  assert.doesNotMatch(all.answer, /Nhà phân phối B/)
+  assert.equal((await scoped.ask('Tổng hợp vận chuyển của chuyến B')).outcome, 'INSUFFICIENT_EVIDENCE')
+  const lotWide = await scoped.ask('Tổng hợp vận chuyển của lô này')
+  assert.equal(lotWide.outcome, 'INSUFFICIENT_EVIDENCE')
+  assert.match(lotWide.answer, /không đủ để tính số liệu.*toàn lô/)
+  assert.match((await scoped.ask('Tổng hợp Thu hoạch của lô này')).answer, /Khối lượng nhận: 90 kg/)
+
+  const changed = setup(trace, () => {
+    trace.transports[0].receivedQuantity = 91
+    return { parts: [], references: [] }
+  }, 'SHIPMENT')
+  const result = await changed.ask('Tổng hợp mục Thu hoạch')
+  assert.equal(changed.reads(), 2)
+  assert.equal(result.outcome, 'PARTIAL_EVIDENCE')
+  assert.match(result.answer, /140 kg/)
+  assert.match(result.answer, /thay đổi trong lượt kiểm tra cuối/)
+  assert.doesNotMatch(result.answer, /90 kg|91 kg|-10 kg|-9 kg/)
+})
+
 test('distinguishes zero, no measurements, invalid dates and incomplete comparisons', async () => {
   const trace = dossier()
   trace.transports[0].quantity = 0
   trace.transports[1].receiptIntegrity = check('UNAVAILABLE', 'TRANSPORT_RECEIPT')
   const empty = setup(trace, evidence => ({ outcome: 'ANSWERED', references: findFacts(evidence,
     'Số nhật ký công khai trong khoảng 2026-11-28', 'Số liệu lượng thức ăn trong khoảng 2026-11-28') }))
-  assert.match((await empty.ask('Đếm nhật ký và tổng lượng thức ăn ngày 28/11/2026')).answer, /là 0.*Chưa có giá trị/i)
+  assert.match((await empty.ask('Đếm nhật ký và tổng lượng thức ăn ngày 28/11/2026')).answer, /2026-11-28: 0\n.*Chưa có giá trị/is)
   assert.match((await empty.ask('Tổng lượng thức ăn ngày 31/11/2026')).answer, /khoảng thời gian hợp lệ/)
   assert.equal(empty.samples.length, 1)
   const received = setup(trace, evidence => ({ outcome: 'ANSWERED', references: findFacts(evidence,
@@ -225,14 +308,16 @@ test('recovers omitted fields and rejects a different kind of weight or water me
     references: [],
   }))
   const weights = await setupPlan.ask('Khối lượng của lô hàng này là bao nhiêu. Đơn vị phân phối nhận bao nhiêu?')
-  assert.match(weights.answer, /140 kg.*90 kg/)
+  assert.match(weights.answer, /Khối lượng thu hoạch: 140 kg\n\nThông tin giao nhận[^\n]*\n• Khối lượng nhận: 90 kg/)
   assert.doesNotMatch(weights.answer, /khối lượng đóng gói/i)
   const origin = setup(trace, (_, { catalog }) => ({
     parts: [{ i: 0, fields: [catalog.find(([, label]) => label.includes(' · Loài ('))[0]] }],
     references: [],
   }))
   const result = await origin.ask('Lô hàng này là sản phẩm gì, được nuôi ở đâu, môi trường nước gì, nguồn giống từ đâu?')
-  assert.match(result.answer, /cua.*Cà Mau.*Lạc Anh/i)
+  assert.match(result.answer, /Loài: Cua/)
+  assert.match(result.answer, /Địa chỉ: Cà Mau/)
+  assert.match(result.answer, /Nguồn giống: Lạc Anh/)
   assert.match(result.answer, /chưa ghi nhận loại môi trường nước/i)
   assert.doesNotMatch(result.answer, /chưa ghi nhận nguồn giống|\bpH\b/i)
   const alone = await setup(trace, () => ({ parts: [], references: [] })).ask('Nguồn giống của lô hàng này')
@@ -246,7 +331,7 @@ test('uses one targeted plan for a clause that was omitted and has no clear fiel
   const result = await context.ask('Đây là loại hải sản nào? Bên làm giấy kiểm nghiệm là ai?')
   assert.equal(context.samples.length, 2)
   assert.equal(result.outcome, 'ANSWERED')
-  assert.match(result.answer, /tôm.*Đơn vị A/i)
+  assert.match(result.answer, /tôm.*Đơn vị A/is)
 })
 
 test('runs separate calculations when two clauses name different dates', async () => {
@@ -255,7 +340,7 @@ test('runs separate calculations when two clauses name different dates', async (
     return { ...plan, parts: input.clauses.map((_, i) => ({ ...plan.parts[0], i })) }
   })
   const result = await context.ask('Tổng thức ăn ngày 3/11/2026? Tổng thức ăn ngày 6/11/2026?')
-  assert.match(result.answer, /2026-11-03 là 0 kg.*2026-11-06 là 12 kg/)
+  assert.match(result.answer, /2026-11-03: 0 kg.*2026-11-06: 12 kg/s)
   assert.equal(result.references.length, 2)
   assert.notDeepEqual(result.references[0].sourceKeys, result.references[1].sourceKeys)
 })

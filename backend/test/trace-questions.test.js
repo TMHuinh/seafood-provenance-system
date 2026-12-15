@@ -377,7 +377,7 @@ test('sums current journal values over the complete public dossier and revalidat
   context.journal.extraFeed = [3, ...Array(20).fill(0), null]
   const question = { question: 'Tổng lượng thức ăn ghi nhận trong toàn bộ hồ sơ là bao nhiêu?' }
   const result = await context.ask(code, question)
-  assert.match(result.answer, /Tổng lượng thức ăn ghi nhận là 5 kg \(có số liệu ở 22\/23 mục\)/)
+  assert.match(result.answer, /Tổng lượng thức ăn ghi nhận: 5 kg \(có số liệu ở 22\/23 mục\)/)
   assert.match(result.references[0].text, /Số nhật ký cho ăn: 23/)
   assert.equal(result.references.length, 1)
   assert.ok(Buffer.byteLength(JSON.stringify(context.inputs[0])) < 14_000)
@@ -480,8 +480,8 @@ test('partial answers group journal versions, cite their publication states, and
     question: 'Phiên bản 1, phiên bản 2 và phiên bản 99 có gì? Vì sao nhật ký đã đính chính?',
   })
   assert.equal(result.outcome, 'PARTIAL_EVIDENCE')
-  assert.match(result.answer, /phiên bản 2 đang công bố.*khớp bằng chứng Blockchain/i)
-  assert.match(result.answer, /Phiên bản 1 đã được thay thế qua đính chính/)
+  assert.match(result.answer, /Phiên bản 2\n.*Trạng thái phiên bản: Đang công bố.*Khớp bằng chứng Blockchain/s)
+  assert.match(result.answer, /Phiên bản 1\n.*Trạng thái phiên bản: Đã được thay thế qua đính chính/s)
   assert.match(result.answer, /chưa có thông tin về phiên bản 99/)
   assert.match(result.answer, /chưa nêu lý do đính chính/)
   assert.equal(result.references.length, 2)
@@ -495,9 +495,22 @@ test('partial responses work across normal business sections', async () => {
   } })
   const result = await context.ask(code, { question: 'Chuyến đã giao cho ai và hàng được nhận lúc mấy giờ?' })
   assert.equal(result.outcome, 'PARTIAL_EVIDENCE')
-  assert.match(result.answer, /đã xác nhận nhận hàng, đơn vị nhận là Recipient A/)
+  assert.match(result.answer, /^• Trạng thái: Đã xác nhận nhận hàng$/m)
+  assert.match(result.answer, /^• Đơn vị nhận: Recipient A$/m)
   assert.match(result.answer, /chưa ghi nhận thời điểm xác nhận nhận hàng/)
   assert.equal(result.references.length, 1)
+  assert.equal(result.references[0].target, undefined)
+})
+
+test('a receipt-only AI source targets the harvest receipt for the scoped trip', async () => {
+  const context = fixture({ provider(input) {
+    const trip = input.evidence.find(row => row.label === 'Chuyến trip-a')
+    return JSON.stringify({ outcome: 'ANSWERED', references: references(trip, 'Đơn vị nhận') })
+  } })
+  const result = await context.ask(code, { question: 'Đơn vị nhận là ai?' })
+  const { trace } = await context.trace.publicTrace(code)
+  assert.equal(result.references[0].target, 'harvest-receipt')
+  assert.deepEqual(result.references[0].sourceKeys, [trace.transports[0].sourceKey])
 })
 
 test('fills delivery status when the model only plans the recipient field', async () => {
@@ -510,7 +523,7 @@ test('fills delivery status when the model only plans the recipient field', asyn
   const body = { question: 'Lô hàng đã giao chưa và đơn vị nào nhận?' }
   const partial = await context.ask(code, body)
   assert.equal(partial.outcome, 'ANSWERED')
-  assert.match(partial.answer, /đã xác nhận nhận hàng/)
+  assert.match(partial.answer, /^• Trạng thái: Đã xác nhận nhận hàng$/m)
   includeStatus = true
   assert.equal((await context.ask(code, body)).outcome, 'ANSWERED')
 })

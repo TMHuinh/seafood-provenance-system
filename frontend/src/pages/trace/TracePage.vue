@@ -9,6 +9,8 @@ import LotPackagingDetails from '../../components/LotPackagingDetails.vue'
 import BlockchainIntegrity from '../../components/BlockchainIntegrity.vue'
 import IntegrityStatus from '../../components/IntegrityStatus.vue'
 import IntegritySummary from '../../components/IntegritySummary.vue'
+import TraceReceiptDetails from '../../components/TraceReceiptDetails.vue'
+import { traceWeight } from '../../utils/trace-weight'
 import { integrityState } from '../../components/integrity-status'
 import { api, ApiError } from '../../api/client'
 import { FARMING_LOG_TYPE_LABELS, SPECIES_LABELS } from '../../types'
@@ -18,7 +20,7 @@ import TraceAssistant from './TraceAssistant.vue'
 import TraceIcon from './TraceIcon.vue'
 import TraceHeroArt from './TraceHeroArt.vue'
 import TraceLogVersions from './TraceLogVersions.vue'
-import { traceSourceId, traceSourceTarget, type TraceReference } from './trace-sources'
+import { traceReceiptId, traceSourceId, traceSourceTarget, type TraceReference } from './trace-sources'
 import CollectionToolbar from '../../components/CollectionToolbar.vue'
 import { summarizeLogs, filterLogs } from './trace-logs'
 import { finishVerification, refreshVerification } from './trace-verification'
@@ -115,13 +117,6 @@ const proofLabels = {
   PENDING: 'Thông tin thu hoạch chưa ghi Blockchain.',
   VERIFYING: 'Đang đối soát thông tin thu hoạch.',
   UNAVAILABLE: 'Tạm thời chưa thể kiểm tra thông tin thu hoạch. Vui lòng thử lại sau.',
-}
-const proofSummaries = {
-  MATCH: 'Thông tin thu hoạch khớp hồ sơ đã lưu',
-  MISMATCH: 'Thông tin thu hoạch có sai lệch',
-  PENDING: 'Thông tin thu hoạch chưa ghi Blockchain',
-  VERIFYING: 'Đang đối soát thông tin thu hoạch',
-  UNAVAILABLE: 'Tạm thời chưa thể đối soát thu hoạch',
 }
 function transportLabel(trip: NonNullable<typeof trace.value>['transports'][number]) {
   if (trip.status === 'DELIVERED' && trip.receiptConfirmed === false) {
@@ -325,6 +320,13 @@ async function reveal(id: string, stillCurrent = () => true) {
   target.scrollIntoView({ block: 'start' })
   return true
 }
+watch([() => Boolean(trace.value), () => route.hash], ([active, hash]) => {
+  if (!active) return
+  if (hash === '#harvest' || hash === '#verification') void reveal('harvest')
+  else if (hash.startsWith('#harvest-receipt-') && trace.value?.transports.some(trip => traceReceiptId(trip.sourceKey) === hash.slice(1))) {
+    void reveal(hash.slice(1))
+  }
+}, { flush: 'post' })
 async function copyLot() {
   if (!trace.value?.lotCode) return
   try {
@@ -678,6 +680,46 @@ onBeforeUnmount(() => {
             </details>
 
             <details
+              id="harvest"
+              class="trace-item"
+              data-section
+              tabindex="-1"
+              @toggle="syncExpanded"
+            >
+              <summary>
+                <span class="item-icon"><TraceIcon name="box" /></span>
+                <span class="item-title">
+                  <b>Thu hoạch</b>
+                  <small>{{ traceWeight(trace.quantity) }} · {{ compactDate(trace.harvestDate) }}</small>
+                </span>
+                <TraceIcon class="chevron" name="chevron" />
+              </summary>
+              <div class="trace-body harvest">
+                <dl class="facts">
+                  <div><dt>Mã lô</dt><dd>{{ trace.lotCode || 'Chưa ghi nhận' }}</dd></div>
+                  <div><dt>Loài thủy sản</dt><dd>{{ labels[trace.species] || trace.species || 'Chưa ghi nhận' }}</dd></div>
+                  <div><dt>Ngày thu hoạch</dt><dd>{{ compactDate(trace.harvestDate) }}</dd></div>
+                  <div><dt>Khối lượng thu hoạch</dt><dd>{{ traceWeight(trace.quantity) }}</dd></div>
+                </dl>
+                <div>
+                  <p v-if="!trace.harvestIntegrity || trace.proof.status === 'MISMATCH'" class="muted">{{ proofLabels[trace.proof.status] }}</p>
+                  <BlockchainIntegrity v-if="trace.harvestIntegrity" :check="trace.harvestIntegrity" show-scope show-recording />
+                  <BlockchainIntegrity v-if="trace.harvestCurrentIntegrity" :check="trace.harvestCurrentIntegrity" show-scope />
+                  <p v-else-if="trace.proof.checkedAt">Thời điểm kiểm tra: {{ time(trace.proof.checkedAt) }}</p>
+                </div>
+                <section aria-labelledby="harvest-receipts-title">
+                  <h3 id="harvest-receipts-title">Thông tin giao nhận</h3>
+                  <article v-for="(trip, index) in trace.transports" :id="traceReceiptId(trip.sourceKey)"
+                    :key="trip.sourceKey ?? index" class="trip" tabindex="-1">
+                    <h4 v-if="trip.code">{{ trip.code }}</h4>
+                    <TraceReceiptDetails :trip="trip" />
+                  </article>
+                  <p v-if="!trace.transports.length" class="muted">Chưa có thông tin giao nhận công khai.</p>
+                </section>
+              </div>
+            </details>
+
+            <details
               id="journey"
               class="trace-item"
               data-section
@@ -787,31 +829,6 @@ onBeforeUnmount(() => {
               </div>
             </details>
 
-            <details
-              id="verification"
-              class="trace-item"
-              data-section
-              tabindex="-1"
-              @toggle="syncExpanded"
-            >
-              <summary>
-                <span class="item-icon"><TraceIcon name="shield" /></span>
-                <span class="item-title"
-                  ><b>Đối soát thu hoạch</b
-                  ><small>{{ trace.harvestCurrentIntegrity?.verificationStatus === 'MISMATCH'
-                    ? 'Dữ liệu hiện tại có sai lệch' : proofSummaries[trace.proof.status] }}</small></span
-                >
-                <TraceIcon class="chevron" name="chevron" />
-              </summary>
-              <div class="trace-body">
-                <p v-if="!trace.harvestIntegrity || trace.proof.status === 'MISMATCH'" class="muted">{{ proofLabels[trace.proof.status] }}</p>
-                <BlockchainIntegrity v-if="trace.harvestIntegrity" :check="trace.harvestIntegrity" show-scope show-recording />
-                <BlockchainIntegrity v-if="trace.harvestCurrentIntegrity" :check="trace.harvestCurrentIntegrity" show-scope />
-                <p v-else-if="trace.proof.checkedAt">
-                  Thời điểm kiểm tra: {{ time(trace.proof.checkedAt) }}
-                </p>
-              </div>
-            </details>
           </div>
           <aside class="trace-sidebar">
             <Teleport to="#trace-ai-content" :disabled="!mobile">

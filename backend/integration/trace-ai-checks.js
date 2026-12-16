@@ -74,7 +74,15 @@ async function checkTraceAi({ api, sql, retry, farmer, farm, browser, apiUrl, we
   await check('AI-04 sau đính chính, cache nóng và RPC chậm khi cache lạnh', async () => {
     assert.equal(head.integrity.verificationStatus, 'MATCH')
     assert.equal(head.currentIntegrity.verificationStatus, 'MATCH')
-    const warm = await ask('AI-04', currentQuestion)
+    const qr = await api('GET', `${endpoint}?verification=progressive`, null)
+    assert.equal(qr.trace.logs.find(item => item.sourceKey === head.sourceKey)?.integrity.verificationStatus, 'MATCH')
+    let warmRequests = 0
+    const countRequests = () => { warmRequests++ }
+    rpcProxy.on('request', countRequests)
+    let warm
+    try { warm = await ask('AI-04', currentQuestion) }
+    finally { rpcProxy.off('request', countRequests) }
+    assert.equal(warmRequests, 0)
     assert.match(warm.answer, /8 kg/)
     assert.doesNotMatch(warm.answer, /6 kg/)
     assert.ok(warm.references.some(ref => ref.sourceKeys?.includes(head.sourceKey)))
@@ -137,6 +145,27 @@ async function checkTraceAi({ api, sql, retry, farmer, farm, browser, apiUrl, we
       assert.doesNotMatch(result.answer, /83 kg/)
       assert.ok(result.references.some(ref => ref.sourceKeys?.length))
     } finally { setAmount(8) }
+  })
+
+  await check('QR đối chiếu dữ liệu và hash DB đã sửa với Blockchain', async () => {
+    const eventId = `FARMING_LOG_RECORDED:${log.id}:v2`
+    const oldHash = sql(`SELECT data_hash FROM public.blockchain_records WHERE event_id = '${eventId}'`).trim()
+    assert.match(oldHash, /^[a-f0-9]{64}$/)
+    const { hashData } = require('../src/modules/blockchain/blockchain.service')
+    const editedHash = hashData({ batchId: batch.id, logType: input.logType,
+      logDate: new Date(input.logDate).toISOString(), details: { ...input.details, feedAmount: 83 } })
+    const rewrite = (amount, hash) => sql(`BEGIN;
+      UPDATE public.farming_logs SET details = jsonb_set(details,'{feedAmount}','${amount}'), data_hash = '${hash}'
+        WHERE id = '${log.id}';
+      UPDATE public.blockchain_records SET data_hash = '${hash}' WHERE event_id = '${eventId}';
+      COMMIT;`)
+    rewrite(83, editedHash)
+    try {
+      const { trace } = await api('GET', endpoint, null)
+      const edited = trace.logs.find(item => item.details.feedAmount === 8)
+      assert.equal(edited.currentIntegrity.reason, 'RECORD_CHAIN_MISMATCH')
+      assert.equal(edited.currentIntegrity.verificationStatus, 'MISMATCH')
+    } finally { rewrite(8, oldHash) }
   })
   await correct(2, 3)
   await check('AI-11', async () => {

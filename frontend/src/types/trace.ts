@@ -56,6 +56,7 @@ export interface LotPackaging {
 
 export interface PublicTrace {
   verificationPending?: boolean
+  verificationCheckedAt?: string
   harvestIntegrity?: IntegrityResult
   harvestCurrentIntegrity?: IntegrityResult
   originIntegrity?: IntegrityResult
@@ -74,6 +75,7 @@ export interface PublicTrace {
     history?: { complete: boolean; versions: PublicLogVersion[] } }[]
   transports: {
     sourceKey?: string
+    rowKey?: string
     code: string; date: string; status: string; quantity: number; recipientName: string | null
     receivedQuantity?: number | string | null
     receiptOutcome?: 'FULL' | 'PARTIAL' | 'REJECTED' | null

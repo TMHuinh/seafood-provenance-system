@@ -1164,6 +1164,7 @@ async function main() {
   assert.match(Buffer.concat(chunks).toString('utf8'), /"Tổng sản lượng \(kg\)","20"/)
   await page.setViewportSize({ width: 390, height: 844 })
   const publicPage = await browser.newPage({ viewport: { width: 390, height: 844 } })
+  await publicPage.clock.install()
   watchBrowser(publicPage)
   const harvest = publicPage.locator('#harvest')
   const harvestSnapshot = harvest.locator('.integrity-row').filter({
@@ -1223,6 +1224,127 @@ async function main() {
   }
   await publicTrip.locator('.timeline').waitFor()
   pass('browser login → lot search → private report/PDF → production; public report URL redirects on mobile')
+
+  const visibility = hidden => publicPage.evaluate(value => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }, hidden)
+  const nextQr = () => publicPage.waitForResponse(response => response.url() === coldQr)
+  const prompt = publicPage.getByRole('textbox', { name: 'Câu hỏi của bạn' })
+  await publicPage.route(`${apiUrl}/public/trace/${code}/questions`, route => route.fulfill({ json: {
+    status: 'ACTIVE', outcome: 'ANSWERED', answer: 'Câu trả lời kiểm thử.', references: [],
+  } }))
+  await publicPage.getByRole('button', { name: 'Hỏi AI về sản phẩm' }).click()
+  await prompt.fill('Lô này nặng bao nhiêu?')
+  const afterAnswer = nextQr()
+  await publicPage.getByRole('button', { name: 'Gửi câu hỏi' }).click()
+  await afterAnswer
+  await publicPage.getByText('Câu trả lời kiểm thử.').waitFor()
+  await prompt.fill('Câu hỏi đang nhập')
+  await publicPage.getByRole('button', { name: 'Đóng trợ lý AI' }).click()
+  const lastCheck = publicPage.locator('#integrity-overview > summary time')
+  const checkedAt = await lastCheck.getAttribute('datetime')
+  assert.ok(checkedAt)
+
+  publicPage.on('request', countReads)
+  await visibility(true)
+  const hiddenReads = qrReads
+  await publicPage.clock.fastForward(30_000)
+  assert.equal(qrReads, hiddenReads)
+  const visible = nextQr()
+  await visibility(false)
+  const visibleResponse = await visible
+  assert.equal(visibleResponse.ok(), true)
+  const visibleCheck = (await visibleResponse.json()).trace.verificationCheckedAt
+  await publicPage.waitForFunction(value => document.querySelector('#integrity-overview > summary time')?.dateTime === value, visibleCheck)
+  publicPage.off('request', countReads)
+  await publicPage.route(coldQr, route => route.abort('connectionfailed'), { times: 1 })
+  const failed = publicPage.waitForEvent('requestfailed', request => request.url() === coldQr)
+  await visibility(false)
+  assert.equal((await failed).failure().errorText, 'net::ERR_CONNECTION_FAILED')
+  await publicPage.getByText('Cập nhật chưa hoàn tất. Đang hiển thị kết quả cũ.').waitFor()
+  const staleTime = await lastCheck.getAttribute('datetime')
+  assert.equal(staleTime, visibleCheck)
+
+  sql(`UPDATE public.harvest_lots SET quantity = quantity + 1 WHERE id = '${finalLot.id}'`)
+  try {
+    await publicJourney.evaluate(element => element.scrollIntoView({ behavior: 'instant' }))
+    const before = await publicJourney.evaluate(element => element.getBoundingClientRect().top)
+    const updated = nextQr()
+    const settled = publicPage.waitForResponse(async response => {
+      if (response.url() !== coldQr || !response.ok()) return false
+      const { trace } = await response.json()
+      return Boolean(trace?.verificationCheckedAt)
+    })
+    await publicPage.clock.fastForward(30_000)
+    const { trace: firstUpdate } = await (await updated).json()
+    assert.equal(firstUpdate.harvestCurrentIntegrity.verificationStatus, 'MISMATCH')
+    const { trace: refreshed } = await (await settled).json()
+    assert.equal(refreshed.harvestCurrentIntegrity.verificationStatus, 'MISMATCH')
+    await publicPage.waitForFunction(value => document.querySelector('#integrity-overview > summary time')?.dateTime === value, refreshed.verificationCheckedAt)
+    assert.notEqual(await lastCheck.getAttribute('datetime'), staleTime)
+    assert.equal(await publicJourney.getAttribute('open'), '')
+    assert.equal(await publicPackaging.getAttribute('open'), '')
+    const after = await publicJourney.evaluate(element => element.getBoundingClientRect().top)
+    assert.ok(Math.abs(after - before) <= 1, `Journey moved from ${before} to ${after}`)
+    await publicPage.getByRole('button', { name: 'Hỏi AI về sản phẩm' }).click()
+    assert.equal(await prompt.inputValue(), 'Câu hỏi đang nhập')
+    await publicPage.getByText('Câu trả lời kiểm thử.').waitFor()
+    await publicPage.getByRole('button', { name: 'Đóng trợ lý AI' }).click()
+  } finally {
+    sql(`UPDATE public.harvest_lots SET quantity = quantity - 1 WHERE id = '${finalLot.id}'`)
+  }
+  updatedPublication = await publication('CLOSE')
+  publicationVersion = updatedPublication.qr.publication_version
+  try {
+    await visibility(false)
+    await publicPage.getByRole('heading', { name: 'QR đã được đóng' }).waitFor()
+    assert.equal(await publicPage.locator('#harvest').count(), 0)
+    assert.equal(await publicPage.getByRole('button', { name: 'Hỏi AI về sản phẩm' }).count(), 0)
+  } finally {
+    updatedPublication = await publication('REOPEN')
+    publicationVersion = updatedPublication.qr.publication_version
+  }
+  const reopened = nextQr()
+  await publicPage.clock.fastForward(30_000)
+  assert.equal((await (await reopened).json()).status, 'ACTIVE')
+  await publicPage.getByRole('heading', { name: 'Hành trình của sản phẩm' }).waitFor()
+  await publicPage.getByRole('button', { name: 'Hỏi AI về sản phẩm' }).waitFor()
+  await publicPage.unroute(`${apiUrl}/public/trace/${code}/questions`)
+  pass('QR background refresh preserves context, detects a live DB change, retains stale timestamps and stops on closure')
+
+  const expiryPage = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+  await expiryPage.clock.install()
+  await expiryPage.clock.pauseAt(new Date(await expiryPage.evaluate(() => Date.now()) + 1000))
+  const activeQr = await api('GET', `/public/trace/${code}`, null)
+  const expiresAt = new Date(await expiryPage.evaluate(() => Date.now()) + 10_000).toISOString()
+  const releaseExpiry = Promise.withResolvers()
+  let expiryReads = 0
+  await expiryPage.route(coldQr, async route => {
+    if (++expiryReads === 1) return route.fulfill({ json: { ...activeQr, expiresAt } })
+    await releaseExpiry.promise
+    return route.continue()
+  })
+  try {
+    await expiryPage.goto(`${webUrl}/trace/${code}`)
+    await expiryPage.locator('#harvest').waitFor()
+    await expiryPage.locator('.trace-assistant').waitFor()
+    const pendingExpiry = expiryPage.waitForRequest(request => request.url() === coldQr)
+    await expiryPage.clock.fastForward(10_000)
+    await pendingExpiry
+    await expiryPage.getByRole('heading', { name: 'QR đã hết hạn công khai' }).waitFor()
+    assert.equal(await expiryPage.locator('#harvest, .trace-assistant').count(), 0)
+    assert.equal(expiryReads, 2)
+    const renewed = expiryPage.waitForResponse(response => response.url() === coldQr)
+    releaseExpiry.resolve()
+    assert.equal((await (await renewed).json()).status, 'ACTIVE')
+    await expiryPage.locator('#harvest').waitFor()
+    await expiryPage.locator('.trace-assistant').waitFor()
+  } finally {
+    releaseExpiry.resolve()
+    await expiryPage.close()
+  }
+  pass('QR hides its dossier and assistant at expiry while the server decides whether to show a renewed publication')
 
   const distributorPage = await browser.newPage({ viewport: { width: 1440, height: 900 } })
   watchBrowser(distributorPage)
@@ -1495,6 +1617,13 @@ async function main() {
   await publicPage.getByRole('heading', { name: 'QR đã được thu hồi' }).waitFor()
   assert.equal(await publicPage.locator('.trace-item, .report-document').count(), 0)
   assert.equal(await publicPage.getByRole('button', { name: /In \/ Lưu PDF/ }).count(), 0)
+  const revokedReads = qrReads
+  publicPage.on('request', countReads)
+  await visibility(false)
+  await publicPage.clock.fastForward(30_000)
+  publicPage.off('request', countReads)
+  assert.equal(qrReads, revokedReads)
+  assert.equal(await publicPage.locator('#harvest, .trace-assistant').count(), 0)
   assert.deepEqual(errors, [])
   pass('QR revoke authorization; same public URL stops returning dossier and has no PDF controls')
   await api('POST', `/transports/${trip.id}/qr/reissue`, distributor.token, { traceCode: randomUUID() }, 409)

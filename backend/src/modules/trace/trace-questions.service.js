@@ -129,21 +129,21 @@ function confirmsFact(initial, fact, fresh, next) {
 
 function refreshReferences(initial, fresh, references, audit) {
   const records = new Map(initial.records.map(record => [record.id, record]))
-  const current = new Map()
+  const keys = references.map(({ id, fact }) => evidenceIdentity(records.get(id), initial.metadata.get(id), fact))
+  const current = new Map(keys.map(key => [key, []]))
   for (const record of fresh.records) {
     const meta = fresh.metadata.get(record.id)
     for (let fact = 0; fact < meta.entries.length; fact++) {
       const key = evidenceIdentity(record, meta, fact)
-      if (!current.has(key)) current.set(key, [])
-      current.get(key).push({ id: record.id, fact })
+      current.get(key)?.push({ id: record.id, fact })
     }
   }
   const dropped = { SOURCE_NO_LONGER_ELIGIBLE: 0, FACT_OR_INPUT_CHANGED: 0 }
-  const retained = references.map(({ id, fact }) => {
+  const retained = references.map(({ id, fact }, index) => {
     const meta = initial.metadata.get(id)
-    const candidates = current.get(evidenceIdentity(records.get(id), meta, fact))
-    const confirmed = candidates?.find(ref => confirmsFact(meta, fact, fresh.metadata.get(ref.id), ref.fact))
-    if (!confirmed) dropped[candidates ? 'FACT_OR_INPUT_CHANGED' : 'SOURCE_NO_LONGER_ELIGIBLE']++
+    const candidates = current.get(keys[index])
+    const confirmed = candidates.find(ref => confirmsFact(meta, fact, fresh.metadata.get(ref.id), ref.fact))
+    if (!confirmed) dropped[candidates.length ? 'FACT_OR_INPUT_CHANGED' : 'SOURCE_NO_LONGER_ELIGIBLE']++
     return confirmed
   })
   for (const [code, count] of Object.entries(dropped)) {
@@ -183,8 +183,9 @@ function createTraceQuestionsService(traceService, ai) {
     }
     const versions = new WeakMap()
     const evidenceScopes = new WeakMap()
-    const traceOptions = stage => ({
+    const traceOptions = (stage, expectedPublication) => ({
       history: needsHistory, evidenceScopes, progressive: stage === 'refresh' ? 'recheck' : 'wait',
+      expectedPublication,
       measure: (step, work) => measure(`${stage}.${step}`, work),
     })
     const initial = await measure('initial', () => traceService.publicTrace(traceCode, versions, traceOptions('initial')))
@@ -305,9 +306,10 @@ function createTraceQuestionsService(traceService, ai) {
     }
     const overviews = plan.map((_, i) => overviewFor(snapshot, i))
     for (const { id, fact } of overviews.flat()) references.set(`${id}:${fact}`, { id, fact })
-    const current = await measure('refresh', () => traceService.publicTrace(traceCode, versions, traceOptions('refresh')))
+    const publication = versions.get(initial)
+    const current = await measure('refresh', () => traceService.publicTrace(traceCode, versions, traceOptions('refresh', publication)))
     if (current.status !== 'ACTIVE') return { status: current.status }
-    if (versions.get(initial) !== versions.get(current) || evidenceScopes.get(initial) !== evidenceScopes.get(current)) {
+    if (current.publicationChanged || publication !== versions.get(current) || evidenceScopes.get(initial) !== evidenceScopes.get(current)) {
       audit?.log('revalidation_drop', 0, { code: 'PUBLICATION_CHANGED' })
       return insufficient()
     }

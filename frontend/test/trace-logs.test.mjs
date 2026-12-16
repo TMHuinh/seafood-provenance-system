@@ -49,6 +49,7 @@ test('polling stops on a final result and respects the retry budget', async () =
   await refreshVerification(async () => { calls++; throw new Error('offline') },
     assert.fail, new AbortController().signal, [0, 0, 0])
   assert.equal(calls, 3)
+  await refreshVerification(assert.fail, assert.fail, new AbortController().signal, [0], () => false)
   const unavailable = finishVerification({ verificationPending: true, proof: { status: 'VERIFYING' },
     logs: [{ verificationStatus: 'MISMATCH', currentIntegrity: {
       verificationStatus: 'VERIFYING', reason: 'VERIFICATION_IN_PROGRESS',

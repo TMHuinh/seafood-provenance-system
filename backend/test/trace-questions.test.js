@@ -9,6 +9,7 @@ const { createTraceService } = require('../src/modules/trace/trace.service')
 const { createPublicRouter } = require('../src/modules/trace/trace.public-routes')
 const { createTraceQuestionsService } = require('../src/modules/trace/trace-questions.service')
 const { hashData } = require('../src/modules/blockchain/blockchain.service')
+const { createIntegrityReader, RPC_CACHE_TTL_MS } = require('../src/modules/blockchain/integrity-reader')
 const { blockchainPayload } = require('../src/modules/farming-logs/farming-log-proof')
 const { eventEnvelope } = require('../src/modules/transports/transport-event-proof')
 const { planFromReferences, planFields } = require('../test-support/trace-plan')
@@ -29,8 +30,9 @@ function references(record, ...fields) {
 }
 
 function fixture({ provider, initial = {}, timeoutMs, matched = false, mismatched = false,
-  withHistory = false, tripEvents, tripOverrides = {}, shipments = {}, harvestQuantity = 12 } = {}) {
+  withHistory = false, tripEvents, tripOverrides = {}, shipments = {}, harvestQuantity = 12, cacheOptions } = {}) {
   const reads = []
+  const rpcCalls = []
   const inputs = []
   const qr = { lot_id: 'lot', issuance_transport_id: 'trip-a', status: 'ACTIVE', publication_version: 0, ...initial }
   const journal = { versionId: 'PRIVATE_LOG_VERSION_A', feedAmount: 2, revoked: false, duplicate: false }
@@ -66,6 +68,18 @@ function fixture({ provider, initial = {}, timeoutMs, matched = false, mismatche
     })
     return row
   }
+  const readHash = async id => {
+    rpcCalls.push(id)
+    if (id.startsWith('FARMING_LOG_RECORDED:')) {
+      if (journal.rpcDelay) await require('node:timers/promises').setTimeout(journal.rpcDelay)
+      if (journal.rpcUnavailable) return null
+      if (journal.rpcMismatch) return 'f'.repeat(64)
+    }
+    return proofs.get(id)?.record.data_hash
+  }
+  const read = cacheOptions ? createIntegrityReader(readHash, {
+    trustedAddresses: ['0x0000000000000000000000000000000000000001'], ...cacheOptions,
+  }) : readHash
   const trace = createTraceService({
     async findQr(value) {
       reads.push(value)
@@ -147,14 +161,7 @@ function fixture({ provider, initial = {}, timeoutMs, matched = false, mismatche
     async transports() { return [trip('trip-a'), trip('trip-b')] },
     async packaging() { return [] },
     async readProofs(ids) { return new Map(ids.map(id => [id, proofs.get(id)])) },
-  }, { read: async id => {
-    if (id.startsWith('FARMING_LOG_RECORDED:')) {
-      if (journal.rpcDelay) await require('node:timers/promises').setTimeout(journal.rpcDelay)
-      if (journal.rpcUnavailable) return null
-      if (journal.rpcMismatch) return 'f'.repeat(64)
-    }
-    return proofs.get(id)?.record.data_hash
-  } },
+  }, { read },
   { now: () => instant })
   const ai = createAiService({
     timeoutMs, provider: async request => {
@@ -166,7 +173,7 @@ function fixture({ provider, initial = {}, timeoutMs, matched = false, mismatche
       } catch { return output }
     },
   })
-  return { trace, ai, ask: createTraceQuestionsService(trace, ai), reads, inputs, journal }
+  return { trace, ai, ask: createTraceQuestionsService(trace, ai), reads, inputs, journal, rpcCalls }
 }
 
 async function withRouter({ trace, ask }, run, { trustProxy = false, logger = { info() {} } } = {}) {
@@ -470,7 +477,7 @@ test('AI annotates pending data and discards a selected summary when only integr
 })
 
 test('AI rechecks a settled missing chain proof and drops the citation when RPC recovery reveals a mismatch', async () => {
-  const context = fixture({ matched: true, provider(input) {
+  const context = fixture({ matched: true, cacheOptions: {}, provider(input) {
     assert.ok(input.evidence.some(row => row.facts.some(fact => /Tổng lượng thức ăn ghi nhận: 2 kg/.test(fact))))
     context.journal.rpcUnavailable = false
     context.journal.rpcMismatch = true
@@ -483,6 +490,61 @@ test('AI rechecks a settled missing chain proof and drops the citation when RPC 
   assert.doesNotMatch(result.answer, /2 kg/)
   const { trace } = await context.trace.publicTrace(code, undefined, { progressive: true })
   assert.equal(trace.logs[0].integrity.reason, 'RECORD_CHAIN_MISMATCH')
+})
+
+test('QR and AI share chain observations across dossier reads and revalidate edited DB hashes', async t => {
+  let now = 0
+  let editDuringPlanning = false
+  const context = fixture({ matched: true, cacheOptions: { now: () => now }, tripEvents: [
+    { event_type: 'TRACKING_UPDATE', payload: { temperature: 4 } },
+    { event_type: 'TRACKING_UPDATE', payload: { temperature: 8 } },
+    { event_type: 'TRACKING_UPDATE', payload: { temperature: 10 } },
+  ], provider(input) {
+    if (editDuringPlanning) context.journal.feedAmount = 83
+    return JSON.stringify(planFields(input, ['Lượng thức ăn']))
+  } })
+  context.journal.extraFeed = [5, 7]
+  context.journal.rpcDelay = 25
+  const getQr = (progressive = true) => context.trace.publicTrace(code, undefined, { progressive })
+  const ask = () => context.ask(code, { question: 'Lượng thức ăn hiện hành ghi trong nhật ký gần nhất là bao nhiêu?' })
+
+  for (const [phase, progressive] of [['cold', 'wait'], ['warm', true]]) {
+    const started = performance.now()
+    const before = context.rpcCalls.length
+    const { trace } = await getQr(progressive)
+    const qrMs = performance.now() - started
+    const beforeAsk = context.rpcCalls.length
+    const reply = await ask()
+    t.diagnostic(JSON.stringify({ phase, qrRpc: beforeAsk - before,
+      aiRpc: context.rpcCalls.length - beforeAsk, qrMs: +qrMs.toFixed(1),
+      aiMs: +(performance.now() - started - qrMs).toFixed(1) }))
+    assert.equal(trace.logs.length, 3)
+    assert.equal(trace.transports[0].events.length, 3)
+    assert.ok(trace.logs.every(log => log.integrity.verificationStatus === 'MATCH'))
+    assert.ok(trace.transports[0].events.every(event => event.integrity.verificationStatus === 'MATCH'))
+    assert.match(reply.answer, /2 kg/)
+    assert.ok(reply.references.some(ref => ref.sourceKeys?.includes(trace.logs.find(log => log.details.feedAmount === 2).sourceKey)))
+    assert.equal(beforeAsk - before, phase === 'cold' ? 7 : 0)
+    assert.equal(context.rpcCalls.length - beforeAsk, 0)
+  }
+
+  // The journal payload, version hash, current hash and proof record all change together.
+  editDuringPlanning = true
+  const changed = await ask()
+  assert.doesNotMatch(changed.answer ?? '', /83 kg|2 kg/)
+  const { trace: edited } = await getQr()
+  assert.equal(edited.logs.find(log => log.details.feedAmount === 83).integrity.reason, 'RECORD_CHAIN_MISMATCH')
+
+  // Only the chain reader knows the expiry. A settled QR job must not extend it.
+  now += RPC_CACHE_TTL_MS
+  context.journal.feedAmount = 2
+  context.journal.rpcUnavailable = true
+  const beforeExpiry = context.rpcCalls.length
+  const startExpiry = performance.now()
+  const { trace: expired } = await getQr('wait')
+  t.diagnostic(JSON.stringify({ phase: 'expired/offline', qrRpc: context.rpcCalls.length - beforeExpiry,
+    qrMs: +(performance.now() - startExpiry).toFixed(1), journalStatus: expired.logs[0].verificationStatus }))
+  assert.ok(expired.logs.every(log => log.verificationStatus === 'UNAVAILABLE'))
 })
 
 test('AI excludes terminal status, receipt time and weight when receipt quantity changes', async () => {

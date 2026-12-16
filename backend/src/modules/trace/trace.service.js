@@ -75,13 +75,19 @@ function createTraceService(repo, { read } = {}, { timeoutMs = 2500, now = Date.
     if (!qr) fail('Không tìm thấy mã truy xuất', 404)
     return publicStatus(qr, now())
   }
-  async function publicTrace(code, evidenceVersions, { measure = direct, history = true, evidenceScopes, progressive } = {}) {
+  async function publicTrace(code, evidenceVersions, {
+    measure = direct, history = true, evidenceScopes, progressive, expectedPublication,
+  } = {}) {
     validateTraceCode(code)
     const qr = await measure('qr_db', () => repo.findQr(code))
     if (!qr) fail('Không tìm thấy mã truy xuất', 404)
     const initial = publicStatus(qr, now())
     if (initial !== 'ACTIVE') return { status: initial }
     const { lot_id: lotId, issuance_transport_id: shipment, issuer_organization_id: issuer, publication_version: revision } = qr
+    const publicationKey = JSON.stringify([revision, lotId, shipment, issuer])
+    if (expectedPublication !== undefined && expectedPublication !== publicationKey) {
+      return { status: initial, publicationChanged: true }
+    }
     if (issuer && !shipment) fail('Thiếu chuyến vận chuyển của mã truy xuất', 503)
     const lot = await measure('lot_db', () => repo.findLot(lotId))
     if (!lot || lot.id !== lotId) fail('Không tìm thấy lô hàng', 404)
@@ -95,7 +101,7 @@ function createTraceService(repo, { read } = {}, { timeoutMs = 2500, now = Date.
       fail('Trạng thái công khai đã thay đổi trong lúc tải hồ sơ', 503)
     }
     const result = { status, trace, ...(last.public_expires_at ? { expiresAt: last.public_expires_at } : {}) }
-    evidenceVersions?.set(result, revision)
+    evidenceVersions?.set(result, publicationKey)
     evidenceScopes?.set(result, shipment ? 'SHIPMENT' : 'LOT')
     return result
   }
@@ -103,15 +109,15 @@ function createTraceService(repo, { read } = {}, { timeoutMs = 2500, now = Date.
     measure = direct, history = true, publication, issuer, progressive,
   } = {}) {
     const versions = evidenceVersions ?? (publication ? new WeakMap() : undefined)
-    function identify(projection, version, kind) {
+    function identify(projection, version, kind, rowId) {
       versions?.set(projection, version)
       if (publication && version && kind) {
         const { history: _history, events: _events, ...data } = projection
         projection.sourceKey = createHash('sha256')
           .update(JSON.stringify([publication, kind, version, data], (key, value) => key === 'checkedAt' ? undefined : value))
           .digest('hex')
-        if (kind === 'log') {
-          projection.rowKey = createHash('sha256').update(JSON.stringify([publication, kind, version])).digest('hex')
+        if (rowId) {
+          projection.rowKey = createHash('sha256').update(JSON.stringify([publication[0], kind, rowId])).digest('hex')
         }
       }
       return projection
@@ -171,7 +177,7 @@ function createTraceService(repo, { read } = {}, { timeoutMs = 2500, now = Date.
       return identify({ type: text(version.log_type), date: text(version.log_date), imageUrl: imageUrl(version.image_url), details,
         blockchainStatus: integrity.recordingStatus, verificationStatus: integrity.verificationStatus, integrity,
         currentIntegrity: checks.currentLogs.get(log.id), ...(versionHistory ? { history: versionHistory } : {}),
-      }, version.id, 'log')
+      }, version.id, 'log', log.id)
     })
     function receiverConfirmation(trip, event) {
       const confirmation = scopedPayload(event)?.receiverConfirmation
@@ -218,7 +224,7 @@ function createTraceService(repo, { read } = {}, { timeoutMs = 2500, now = Date.
             (trip.receipt_outcome == null && (trip.events ?? []).some(event => receiverConfirmation(trip, event)))) }),
         chainIntegrity: projected(check.chain), currentIntegrity: projected(check.current),
         receiptIntegrity, receiptConfirmationIntegrity, events,
-      }, trip.id, 'trip')
+      }, trip.id, 'trip', trip.id)
     })
     const packagingDetails = packages.map(row => {
       const snapshot = row.snapshot ?? {}
@@ -245,6 +251,7 @@ function createTraceService(repo, { read } = {}, { timeoutMs = 2500, now = Date.
       harvestIntegrity: checks.snapshot, harvestCurrentIntegrity: checks.current,
       originIntegrity: checks.origin, batchIntegrity: checks.historicalBatch,
       ...(checks.pending && { verificationPending: true }),
+      ...(isPublic && !checks.pending && checks.checkedAt && { verificationCheckedAt: checks.checkedAt }),
       ...(!isPublic && { batchVersions: checks.batchVersions }),
     }, lot.id)
     if (publication) {

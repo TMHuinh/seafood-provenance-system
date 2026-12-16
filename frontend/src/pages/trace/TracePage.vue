@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import VietnamDateField from '../../components/VietnamDateField.vue'
 import { formatVietnamDate } from '../../utils/vietnam-date'
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { VaAlert, VaButton } from 'vuestic-ui'
 import { notify } from '../../components/feedback'
@@ -27,13 +27,17 @@ import { finishVerification, refreshVerification } from './trace-verification'
 import { traceIntegritySummary, traceLogStatuses } from './trace-integrity-summary'
 
 const route = useRoute()
-const result = ref<PublicTraceResponse | null>(null)
+const result = shallowRef<PublicTraceResponse | null>(null)
 const loading = ref(false)
 const error = ref('')
+const lastCheckedAt = ref<string>()
+const refreshFailed = ref(false)
 let expiryTimer: ReturnType<typeof setTimeout> | undefined
+let refreshTimer: ReturnType<typeof setInterval> | undefined
 let traceRequest: AbortController | undefined
 let inFlight: Promise<PublicTraceResponse> | undefined
 let refreshing = false
+let refreshQueued = false
 const filters = reactive({ type: '', query: '', from: '', to: '' })
 const logPage = ref(1)
 const accordionRoot = ref<HTMLElement | null>(null)
@@ -162,55 +166,117 @@ function technicalDetails(details: Record<string, unknown> | null | undefined) {
 function resetSource() {
   sourceVersion++
 }
+function expiryReached(expiresAt?: string) {
+  return expiresAt !== undefined && Date.parse(expiresAt) <= Date.now()
+}
 function readTrace() {
   if (inFlight) return inFlight
+  const request = traceRequest
   const timeout = AbortSignal.timeout(8000)
-  const signal = traceRequest ? AbortSignal.any([traceRequest.signal, timeout]) : timeout
+  const signal = request ? AbortSignal.any([request.signal, timeout]) : timeout
   const tracked = api.get<PublicTraceResponse>(
     `/public/trace/${encodeURIComponent(String(route.params.traceCode ?? ''))}?verification=progressive`,
     false,
     signal,
-  ).finally(() => {
+  ).catch(failure => {
+    if (request?.signal.aborted || !result.value) throw failure
+    if (failure instanceof ApiError && failure.status === 404) {
+      stopTraceRequests()
+      resetSource()
+      sheet.value?.close()
+      result.value = null
+      error.value = 'Không tìm thấy mã truy xuất. Vui lòng kiểm tra lại QR hoặc đường dẫn.'
+    } else if (result.value.status === 'ACTIVE') {
+      if (expiryReached(result.value.expiresAt)) acceptTrace({ success: true, status: 'EXPIRED' })
+      else refreshFailed.value = true
+    }
+    throw failure
+  }).finally(() => {
     if (inFlight === tracked) inFlight = undefined
   })
   inFlight = tracked
   return tracked
 }
 function stopTraceRequests() {
+  clearTimeout(expiryTimer)
   traceRequest?.abort()
   traceRequest = undefined
   inFlight = undefined
   refreshing = false
+  refreshQueued = false
 }
 function acceptTrace(response: PublicTraceResponse) {
+  if (result.value === response || result.value?.status === 'REVOKED') return
+  if (response.status === 'ACTIVE' && expiryReached(response.expiresAt)) {
+    response = { success: true, status: 'EXPIRED' }
+  }
   clearTimeout(expiryTimer)
+  const scrolling = result.value?.status === 'ACTIVE' && response.status === 'ACTIVE' && window.scrollY > 0
+  const anchor = scrolling
+    ? sections().find(section => section.getBoundingClientRect().bottom > window.innerHeight / 4)
+    : undefined
+  const position = anchor?.getBoundingClientRect().top
   result.value = response
-  if (response.status === 'ACTIVE' && response.expiresAt) {
+  if (response.status !== 'ACTIVE') {
+    if (response.status === 'REVOKED') stopTraceRequests()
+    lastCheckedAt.value = undefined
+    resetSource()
+    sheet.value?.close()
+    return
+  }
+  refreshFailed.value = false
+  if (response.trace.verificationCheckedAt) lastCheckedAt.value = response.trace.verificationCheckedAt
+  // Keep the visible section in place when verification changes the height above it.
+  if (anchor && position !== undefined) void nextTick(() => {
+    if (result.value !== response || !anchor.isConnected) return
+    const offset = anchor.getBoundingClientRect().top - position
+    if (Math.abs(offset) >= 1) window.scrollBy({ top: offset, behavior: 'instant' })
+  })
+  if (response.expiresAt) {
     expiryTimer = setTimeout(
-      load,
-      Math.max(250, Math.min(Date.parse(response.expiresAt) - Date.now(), 2147483647)),
+      () => void refreshInPlace(true),
+      Math.min(Date.parse(response.expiresAt) - Date.now(), 2147483647),
     )
   }
-  if (response.status === 'ACTIVE' && response.trace.verificationPending && traceRequest && !refreshing) {
+  if (response.trace.verificationPending && traceRequest && !refreshing && !document.hidden) {
     const { signal } = traceRequest
     refreshing = true
-    void refreshVerification(readTrace, acceptTrace, signal).catch(() => {
-      if (signal.aborted) return
-      clearTimeout(expiryTimer)
-      result.value = null
-      error.value = 'Không tìm thấy mã truy xuất. Vui lòng kiểm tra lại QR hoặc đường dẫn.'
+    void refreshVerification(readTrace, acceptTrace, signal, undefined,
+      () => !document.hidden && result.value?.status === 'ACTIVE').catch(() => {
+      // readTrace handles a removed QR and keeps the last snapshot on temporary failures.
     }).finally(() => {
       if (signal.aborted) return
       const last = result.value
-      if (last?.status === 'ACTIVE' && last.trace.verificationPending) {
+      if (last?.status === 'ACTIVE' && last.trace.verificationPending && !document.hidden) {
+        refreshFailed.value = true
         result.value = { ...last, trace: finishVerification(last.trace) }
       }
       refreshing = false
     })
   }
 }
+async function refreshInPlace(afterCurrent = false) {
+  const signal = traceRequest?.signal
+  if (!result.value || !signal) return
+  if (result.value.status === 'ACTIVE' && expiryReached(result.value.expiresAt)) {
+    // Hide the dossier while the server confirms expiry or returns a renewed publication.
+    acceptTrace({ success: true, status: 'EXPIRED' })
+  }
+  if (afterCurrent && inFlight) {
+    if (refreshQueued) return
+    refreshQueued = true
+    await inFlight.catch(() => {})
+    if (signal.aborted) return
+    refreshQueued = false
+  }
+  try {
+    const response = await readTrace()
+    if (!signal.aborted) acceptTrace(response)
+  } catch {
+    // readTrace already marked the visible result stale or unavailable.
+  }
+}
 async function load() {
-  clearTimeout(expiryTimer)
   stopTraceRequests()
   traceRequest = new AbortController()
   resetSource()
@@ -219,6 +285,8 @@ async function load() {
   expanded.value = false
   copyLabel.value = 'Sao chép'
   result.value = null
+  lastCheckedAt.value = undefined
+  refreshFailed.value = false
   Object.assign(filters, { type: '', query: '', from: '', to: '' })
   logPage.value = 1
   error.value = ''
@@ -237,18 +305,17 @@ async function load() {
   }
 }
 function closeAssistantTrace(status: keyof typeof unavailableQrLabels) {
-  requestVersion++
+  // The AI status takes precedence over a dossier request started before that answer.
   stopTraceRequests()
-  resetSource()
-  sheet.value?.close()
+  if (status !== 'REVOKED') traceRequest = new AbortController()
   acceptTrace({ success: true, status })
 }
 watch(() => route.params.traceCode, load, { immediate: true, flush: 'sync' })
 function checkVisibility() {
-  if (!document.hidden && !loading.value && !refreshing) void load()
+  if (!document.hidden) void refreshInPlace(true)
 }
 function restore(event: PageTransitionEvent) {
-  if (event.persisted) void load()
+  if (event.persisted) checkVisibility()
 }
 function sections() {
   return [
@@ -294,12 +361,8 @@ async function showSource(source: TraceReference) {
       logPage.value = Math.floor(filteredLogs.value.indexOf(target.log) / 20) + 1
     }
     if ((!target || !(await reveal(target.id, stillCurrent))) && stillCurrent()) notify('warning', unavailable)
-  } catch (failure) {
+  } catch {
     if (!stillCurrent()) return
-    if (failure instanceof ApiError && failure.status === 404) {
-      void load()
-      return
-    }
     notify('error', 'Chưa thể kiểm tra nguồn tham chiếu. Vui lòng thử lại.')
   }
 }
@@ -349,13 +412,16 @@ onMounted(() => {
   viewport.addEventListener('change', updateViewport)
   document.addEventListener('visibilitychange', checkVisibility)
   window.addEventListener('pageshow', restore)
+  refreshTimer = setInterval(() => {
+    if (!document.hidden) void refreshInPlace()
+  }, 30_000)
 })
 onBeforeUnmount(() => {
   requestVersion++
   sourceVersion++
   stopTraceRequests()
   viewport?.removeEventListener('change', updateViewport)
-  clearTimeout(expiryTimer)
+  clearInterval(refreshTimer)
   document.removeEventListener('visibilitychange', checkVisibility)
   window.removeEventListener('pageshow', restore)
 })
@@ -450,7 +516,12 @@ onBeforeUnmount(() => {
         <details v-if="traceChecks" id="integrity-overview" class="trust-summary" tabindex="-1" open>
           <summary>
             <span class="trust-icon"><TraceIcon name="shield" /></span>
-            <span><b>Đối soát Blockchain</b><small>Kiểm tra tính toàn vẹn của hồ sơ sản phẩm</small></span>
+            <span>
+              <b>Đối soát Blockchain</b>
+              <small v-if="lastCheckedAt">Đối soát gần nhất <time :datetime="lastCheckedAt">{{ time(lastCheckedAt) }}</time></small>
+              <small v-else>Chưa có thời điểm đối soát</small>
+              <small v-if="refreshFailed" role="status">Cập nhật chưa hoàn tất. Đang hiển thị kết quả cũ.</small>
+            </span>
             <TraceIcon class="chevron" name="chevron" />
           </summary>
           <div class="trust-body">
@@ -710,7 +781,7 @@ onBeforeUnmount(() => {
                 <section aria-labelledby="harvest-receipts-title">
                   <h3 id="harvest-receipts-title">Thông tin giao nhận</h3>
                   <article v-for="(trip, index) in trace.transports" :id="traceReceiptId(trip.sourceKey)"
-                    :key="trip.sourceKey ?? index" class="trip" tabindex="-1">
+                    :key="trip.rowKey ?? index" class="trip" tabindex="-1">
                     <h4 v-if="trip.code">{{ trip.code }}</h4>
                     <TraceReceiptDetails :trip="trip" />
                   </article>
@@ -737,7 +808,7 @@ onBeforeUnmount(() => {
                 <article
                   v-for="(trip, index) in trace.transports"
                   :id="traceSourceId(trip.sourceKey)"
-                  :key="index"
+                  :key="trip.rowKey ?? index"
                   tabindex="-1"
                   class="trip"
                 >
@@ -836,6 +907,7 @@ onBeforeUnmount(() => {
                 :key="String(route.params.traceCode)"
                 :trace-code="String(route.params.traceCode)"
                 @asking="resetSource"
+                @settled="refreshInPlace(true)"
                 @unavailable="closeAssistantTrace"
                 @source="showSource"
               />

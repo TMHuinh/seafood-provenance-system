@@ -22,6 +22,7 @@ const emit = defineEmits<{
   unavailable: [status: UnavailableStatus]
   source: [reference: TraceReference]
   asking: []
+  settled: []
 }>()
 const suggestions = [
   'Lô này được nuôi ở đâu?',
@@ -62,7 +63,10 @@ async function ask(text: string) {
     if (!mounted) return
     notify('error', failure instanceof ApiError ? failure.message : 'Tạm thời chưa thể trả lời. Vui lòng thử lại.')
   } finally {
-    if (mounted) loading.value = false
+    if (mounted) {
+      loading.value = false
+      emit('settled')
+    }
   }
 }
 </script>

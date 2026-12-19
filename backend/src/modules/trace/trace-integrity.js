@@ -16,7 +16,8 @@ async function boundedVerification(tasks, loadProofs, read, timeoutMs, progressi
   const unavailable = Object.assign(new Error('Dossier verification deadline'), { integrityReason: 'DOSSIER_DEADLINE' })
   async function readBeforeDeadline(...args) {
     if (progressive) return read(...args, { signal, deadlineAt,
-      waitUntil: progressive === true ? undefined : deadline, recheck: progressive === 'recheck' })
+      waitUntil: ['wait', 'recheck'].includes(progressive) ? deadline : undefined,
+      recheck: progressive === 'recheck', poll: progressive === 'poll', restart: progressive === true })
     if (deadlineExpired(signal, deadlineAt)) throw unavailable
     const value = await Promise.race([read(...args, { signal, deadlineAt }), deadline])
     if (value === expired || deadlineExpired(signal, deadlineAt)) throw unavailable
@@ -56,7 +57,7 @@ function missing(kind, fields, reason = 'PAYLOAD_UNAVAILABLE') {
 }
 
 function createTraceIntegrity(repo, read = readIntegrityHash, timeoutMs = 2500, progressiveOptions) {
-  const snapshotReader = createProgressiveReader(read, progressiveOptions)
+  const progressiveReader = createProgressiveReader(read, progressiveOptions)
   return async function verify({ lot, harvest, logs, histories, trips, packaging, versions, historicalLots, registry }, progressive) {
     const origin = lot.provenance ?? {}
     const tasks = []
@@ -106,7 +107,10 @@ function createTraceIntegrity(repo, read = readIntegrityHash, timeoutMs = 2500, 
     })
     const proofs = await boundedVerification(tasks.sort((a, b) => a.priority - b.priority),
       () => repo.readProofs?.([...new Set(tasks.map(task => task.id).filter(Boolean))]) ?? new Map(),
-      progressive ? snapshotReader() : read, timeoutMs, progressive)
+      progressive ? progressiveReader : read, timeoutMs, progressive)
+    const checkedAt = tasks.reduce((latest, { result }) =>
+      ['MATCH', 'MISMATCH'].includes(result.verificationStatus) && result.checkedAt > (latest ?? '')
+        ? result.checkedAt : latest, null)
     const snapshot = projected(harvestTask.result)
     const current = lot.harvest_id === undefined && harvest === undefined
       ? missing('HARVEST_CURRENT', ['lot_code', 'quantity'])
@@ -124,7 +128,7 @@ function createTraceIntegrity(repo, read = readIntegrityHash, timeoutMs = 2500, 
       }
     }
     return {
-      snapshot, current, historicalBatch, pending: tasks.some(task => task.result.verificationStatus === 'VERIFYING'),
+      snapshot, current, historicalBatch, checkedAt, pending: tasks.some(task => task.result.verificationStatus === 'VERIFYING'),
       origin: { ...snapshot, scope: { kind: 'HARVEST_ORIGIN', fields: ['farm', 'pond', 'batch'] } },
       transactionHash: proofs.get(harvestTask.id)?.record?.transaction_hash ?? null,
       logVersions: new Map([...logVersions].map(([id, task]) => [id, projected(task.result)])),

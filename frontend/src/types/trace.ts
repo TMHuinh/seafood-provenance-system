@@ -55,7 +55,12 @@ export interface LotPackaging {
 }
 
 export interface PublicTrace {
+  sourceKey?: string
+  snapshotKey?: string
+  historySnapshotKey?: string
   verificationPending?: boolean
+  verificationCheckedAt?: string
+  verificationFinishedAt?: string
   harvestIntegrity?: IntegrityResult
   harvestCurrentIntegrity?: IntegrityResult
   originIntegrity?: IntegrityResult
@@ -74,6 +79,7 @@ export interface PublicTrace {
     history?: { complete: boolean; versions: PublicLogVersion[] } }[]
   transports: {
     sourceKey?: string
+    rowKey?: string
     code: string; date: string; status: string; quantity: number; recipientName: string | null
     receivedQuantity?: number | string | null
     receiptOutcome?: 'FULL' | 'PARTIAL' | 'REJECTED' | null
@@ -94,7 +100,13 @@ export interface PublicTrace {
 
 export const unavailableQrLabels = { REVOKED: 'QR đã được thu hồi', CLOSED: 'QR đã được đóng', EXPIRED: 'QR đã hết hạn công khai' }
 
-export type PublicTraceResponse = { success: boolean } & (
-  { status: 'ACTIVE'; trace: PublicTrace; expiresAt?: string }
+export interface PublicTraceStatus {
+  status: 'ACTIVE' | keyof typeof unavailableQrLabels
+  expiresAt?: string
+  publicationVersion?: number
+}
+
+export type PublicTraceResponse = PublicTraceStatus & { success: boolean } & (
+  { status: 'ACTIVE'; trace: PublicTrace }
   | { status: keyof typeof unavailableQrLabels; trace?: never }
 )

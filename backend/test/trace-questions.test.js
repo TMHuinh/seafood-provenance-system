@@ -9,6 +9,7 @@ const { createTraceService } = require('../src/modules/trace/trace.service')
 const { createPublicRouter } = require('../src/modules/trace/trace.public-routes')
 const { createTraceQuestionsService } = require('../src/modules/trace/trace-questions.service')
 const { hashData } = require('../src/modules/blockchain/blockchain.service')
+const { createIntegrityReader, RPC_CACHE_TTL_MS } = require('../src/modules/blockchain/integrity-reader')
 const { blockchainPayload } = require('../src/modules/farming-logs/farming-log-proof')
 const { eventEnvelope } = require('../src/modules/transports/transport-event-proof')
 const { planFromReferences, planFields } = require('../test-support/trace-plan')
@@ -29,8 +30,9 @@ function references(record, ...fields) {
 }
 
 function fixture({ provider, initial = {}, timeoutMs, matched = false, mismatched = false,
-  withHistory = false, tripEvents, tripOverrides = {}, shipments = {}, harvestQuantity = 12 } = {}) {
+  withHistory = false, tripEvents, tripOverrides = {}, shipments = {}, harvestQuantity = 12, cacheOptions } = {}) {
   const reads = []
+  const rpcCalls = []
   const inputs = []
   const qr = { lot_id: 'lot', issuance_transport_id: 'trip-a', status: 'ACTIVE', publication_version: 0, ...initial }
   const journal = { versionId: 'PRIVATE_LOG_VERSION_A', feedAmount: 2, revoked: false, duplicate: false }
@@ -66,6 +68,18 @@ function fixture({ provider, initial = {}, timeoutMs, matched = false, mismatche
     })
     return row
   }
+  const readHash = async id => {
+    rpcCalls.push(id)
+    if (id.startsWith('FARMING_LOG_RECORDED:')) {
+      if (journal.rpcDelay) await require('node:timers/promises').setTimeout(journal.rpcDelay)
+      if (journal.rpcUnavailable) return null
+      if (journal.rpcMismatch) return 'f'.repeat(64)
+    }
+    return proofs.get(id)?.record.data_hash
+  }
+  const read = cacheOptions ? createIntegrityReader(readHash, {
+    trustedAddresses: ['0x0000000000000000000000000000000000000001'], ...cacheOptions,
+  }) : readHash
   const trace = createTraceService({
     async findQr(value) {
       reads.push(value)
@@ -147,14 +161,7 @@ function fixture({ provider, initial = {}, timeoutMs, matched = false, mismatche
     async transports() { return [trip('trip-a'), trip('trip-b')] },
     async packaging() { return [] },
     async readProofs(ids) { return new Map(ids.map(id => [id, proofs.get(id)])) },
-  }, { read: async id => {
-    if (id.startsWith('FARMING_LOG_RECORDED:')) {
-      if (journal.rpcDelay) await require('node:timers/promises').setTimeout(journal.rpcDelay)
-      if (journal.rpcUnavailable) return null
-      if (journal.rpcMismatch) return 'f'.repeat(64)
-    }
-    return proofs.get(id)?.record.data_hash
-  } },
+  }, { read },
   { now: () => instant })
   const ai = createAiService({
     timeoutMs, provider: async request => {
@@ -166,7 +173,7 @@ function fixture({ provider, initial = {}, timeoutMs, matched = false, mismatche
       } catch { return output }
     },
   })
-  return { trace, ai, ask: createTraceQuestionsService(trace, ai), reads, inputs, journal }
+  return { trace, ai, ask: createTraceQuestionsService(trace, ai), reads, inputs, journal, rpcCalls }
 }
 
 async function withRouter({ trace, ask }, run, { trustProxy = false, logger = { info() {} } } = {}) {
@@ -198,8 +205,9 @@ test('only the current public QR dossier reaches the provider, without login or 
     assert.equal((await response.json()).outcome, 'INSUFFICIENT_EVIDENCE')
     assert.equal(context.inputs.length, 0)
     const body = await (await post(question)).json()
+    const { trace } = await context.trace.publicTrace(code)
     assert.deepEqual(body.references, [{ section: 'origin', label: 'Nguồn gốc nuôi',
-      text: 'Cơ sở: Farm A · Địa chỉ: Address A · Ao nuôi: Pond A' }])
+      text: 'Cơ sở: Farm A · Địa chỉ: Address A · Ao nuôi: Pond A', sourceKeys: [trace.sourceKey] }])
     const outbound = JSON.stringify(context.inputs[0].evidence)
     assert.match(outbound, /Recipient A/)
     assert.doesNotMatch(outbound, /Recipient B|PRIVATE_|secret-url/)
@@ -218,15 +226,26 @@ test('closed, expired and revoked QR codes gate the provider and invalidate in-f
     ['REVOKED', { status: 'REVOKED' }],
   ]) {
     const inactive = fixture({ initial: state })
-    assert.deepEqual(await inactive.ask(code, question), { status: expected })
+    const response = { status: expected, publicationVersion: 0, ...(state.public_expires_at && { expiresAt: state.public_expires_at }) }
+    assert.deepEqual(await inactive.ask(code, question), response)
     assert.equal(inactive.inputs.length, 0)
     const changed = fixture({ provider(input, qr) {
       Object.assign(qr, state)
       return select(input.evidence[0])
     } })
-    assert.deepEqual(await changed.ask(code, question), { status: expected })
+    assert.deepEqual(await changed.ask(code, question), response)
     assert.equal(changed.inputs.length, 1)
   }
+})
+
+test('AI-05 reports a disabled provider while the public QR stays readable', async () => {
+  const context = fixture()
+  const disabled = createTraceQuestionsService(context.trace, { enabled: false })
+  await withRouter({ ...context, ask: disabled }, async (post, get) => {
+    assert.equal((await post(question)).status, 503)
+    assert.equal((await (await get()).json()).status, 'ACTIVE')
+  })
+  assert.equal((await context.ask(code, question)).outcome, 'ANSWERED')
 })
 
 test('returns the supported part of a compound question without forwarding another QR code', async () => {
@@ -470,7 +489,7 @@ test('AI annotates pending data and discards a selected summary when only integr
 })
 
 test('AI rechecks a settled missing chain proof and drops the citation when RPC recovery reveals a mismatch', async () => {
-  const context = fixture({ matched: true, provider(input) {
+  const context = fixture({ matched: true, cacheOptions: {}, provider(input) {
     assert.ok(input.evidence.some(row => row.facts.some(fact => /Tổng lượng thức ăn ghi nhận: 2 kg/.test(fact))))
     context.journal.rpcUnavailable = false
     context.journal.rpcMismatch = true
@@ -483,6 +502,61 @@ test('AI rechecks a settled missing chain proof and drops the citation when RPC 
   assert.doesNotMatch(result.answer, /2 kg/)
   const { trace } = await context.trace.publicTrace(code, undefined, { progressive: true })
   assert.equal(trace.logs[0].integrity.reason, 'RECORD_CHAIN_MISMATCH')
+})
+
+test('QR and AI share chain observations across dossier reads and revalidate edited DB hashes', async t => {
+  let now = 0
+  let editDuringPlanning = false
+  const context = fixture({ matched: true, cacheOptions: { now: () => now }, tripEvents: [
+    { event_type: 'TRACKING_UPDATE', payload: { temperature: 4 } },
+    { event_type: 'TRACKING_UPDATE', payload: { temperature: 8 } },
+    { event_type: 'TRACKING_UPDATE', payload: { temperature: 10 } },
+  ], provider(input) {
+    if (editDuringPlanning) context.journal.feedAmount = 83
+    return JSON.stringify(planFields(input, ['Lượng thức ăn']))
+  } })
+  context.journal.extraFeed = [5, 7]
+  context.journal.rpcDelay = 25
+  const getQr = (progressive = true) => context.trace.publicTrace(code, undefined, { progressive })
+  const ask = () => context.ask(code, { question: 'Lượng thức ăn hiện hành ghi trong nhật ký gần nhất là bao nhiêu?' })
+
+  for (const [phase, progressive] of [['cold', 'wait'], ['warm', true]]) {
+    const started = performance.now()
+    const before = context.rpcCalls.length
+    const { trace } = await getQr(progressive)
+    const qrMs = performance.now() - started
+    const beforeAsk = context.rpcCalls.length
+    const reply = await ask()
+    t.diagnostic(JSON.stringify({ phase, qrRpc: beforeAsk - before,
+      aiRpc: context.rpcCalls.length - beforeAsk, qrMs: +qrMs.toFixed(1),
+      aiMs: +(performance.now() - started - qrMs).toFixed(1) }))
+    assert.equal(trace.logs.length, 3)
+    assert.equal(trace.transports[0].events.length, 3)
+    assert.ok(trace.logs.every(log => log.integrity.verificationStatus === 'MATCH'))
+    assert.ok(trace.transports[0].events.every(event => event.integrity.verificationStatus === 'MATCH'))
+    assert.match(reply.answer, /2 kg/)
+    assert.ok(reply.references.some(ref => ref.sourceKeys?.includes(trace.logs.find(log => log.details.feedAmount === 2).sourceKey)))
+    assert.equal(beforeAsk - before, phase === 'cold' ? 7 : 0)
+    assert.equal(context.rpcCalls.length - beforeAsk, 0)
+  }
+
+  // The journal payload, version hash, current hash and proof record all change together.
+  editDuringPlanning = true
+  const changed = await ask()
+  assert.doesNotMatch(changed.answer ?? '', /83 kg|2 kg/)
+  const { trace: edited } = await getQr()
+  assert.equal(edited.logs.find(log => log.details.feedAmount === 83).integrity.reason, 'RECORD_CHAIN_MISMATCH')
+
+  // Only the chain reader knows the expiry. A settled QR job must not extend it.
+  now += RPC_CACHE_TTL_MS
+  context.journal.feedAmount = 2
+  context.journal.rpcUnavailable = true
+  const beforeExpiry = context.rpcCalls.length
+  const startExpiry = performance.now()
+  const { trace: expired } = await getQr('wait')
+  t.diagnostic(JSON.stringify({ phase: 'expired/offline', qrRpc: context.rpcCalls.length - beforeExpiry,
+    qrMs: +(performance.now() - startExpiry).toFixed(1), journalStatus: expired.logs[0].verificationStatus }))
+  assert.ok(expired.logs.every(log => log.verificationStatus === 'UNAVAILABLE'))
 })
 
 test('AI excludes terminal status, receipt time and weight when receipt quantity changes', async () => {
@@ -583,9 +657,11 @@ test('fills the farm name separately when the model only plans the address', asy
     const origin = input.evidence.find(row => row.section === 'origin')
     return JSON.stringify({ outcome: 'ANSWERED', references: references(origin, 'Địa chỉ') })
   } })
-  const response = await context.ask(code, { question: 'Cơ sở nào nuôi lô này và địa chỉ ở đâu?' })
-  assert.equal(response.outcome, 'ANSWERED')
-  assert.match(response.answer, /Farm A \(Address A\)/)
+  for (const question of ['Cơ sở nào nuôi lô này và địa chỉ ở đâu?', 'Cho biết tên kèm địa chỉ của trang trại.']) {
+    const response = await context.ask(code, { question })
+    assert.equal(response.outcome, 'ANSWERED')
+    assert.match(response.answer, /Farm A \(Address A\)/)
+  }
 })
 
 test('public source keys match exact displayed versions and invalidate stale sources without exposing internal IDs', async () => {
@@ -758,7 +834,8 @@ test('a concurrent correction invalidates selected history while the QR remains 
   assert.equal(result.outcome, 'INSUFFICIENT_EVIDENCE')
   assert.deepEqual(result.references, [])
   assert.match(result.answer, /chưa xác nhận lại được/i)
-  assert.equal(context.reads.length, 4)
+  assert.equal(result.dossierChanged, true)
+  assert.equal(context.reads.length, 5)
 })
 
 test('reload rejects selected evidence with changed content, changed version, or a withdrawn source', async () => {
@@ -776,7 +853,8 @@ test('reload rejects selected evidence with changed content, changed version, or
     const result = await context.ask(code, { question: 'Lượng thức ăn ghi nhận là bao nhiêu?' })
     assert.equal(result.outcome, 'INSUFFICIENT_EVIDENCE')
     assert.deepEqual(result.references, [])
-    assert.equal(context.reads.length, 4)
+    assert.equal(result.dossierChanged, true)
+    assert.equal(context.reads.length, 5)
   }
 })
 
@@ -786,7 +864,7 @@ test('a new publication version invalidates the answer, while unrelated rows do 
     return select(input.evidence.find(row => row.section === 'origin'))
   } })
   assert.deepEqual(await reopened.ask(code, question), {
-    status: 'ACTIVE', outcome: 'INSUFFICIENT_EVIDENCE', references: [],
+    status: 'ACTIVE', outcome: 'INSUFFICIENT_EVIDENCE', references: [], publicationVersion: 2, dossierChanged: true,
   })
   const reordered = fixture({ provider(input) {
     reordered.journal.revoked = true
@@ -857,6 +935,19 @@ test('repairs a provider schema echo with one evidence-free plan inside the same
   assert.match(result.answer, /Farm A/)
   assert.equal(context.inputs.length, 2)
   assert.deepEqual(context.inputs[1].evidence, [])
+})
+
+test('AI-02 grounds explicit revision lookups when both model plans fail schema validation', async () => {
+  const context = fixture({ matched: true, withHistory: true, provider: (_, _qr, request) => JSON.stringify(request.schema) })
+  Object.assign(context.journal, { corrected: true, priorAmount: 6, feedAmount: 8 })
+  const result = await context.ask(code, { question: 'Phiên bản 2 và phiên bản 99 ghi lượng thức ăn bao nhiêu?' })
+  assert.equal(result.outcome, 'PARTIAL_EVIDENCE')
+  assert.match(result.answer, /phiên bản 2/i)
+  assert.match(result.answer, /6 kg/)
+  assert.match(result.answer, /chưa có thông tin về phiên bản 99/i)
+  const { trace } = await context.trace.publicTrace(code)
+  assert.deepEqual(result.references[0].sourceKeys, [trace.logs[0].history.versions.find(version => version.number === 2).sourceKey])
+  assert.equal(context.inputs.length, 2)
 })
 
 test('varying forwarded IP headers does not evade the peer request budget', async () => {
@@ -980,8 +1071,9 @@ test('9Router sends one strict Chat Completions request and uses the current QR 
     },
   })
   const context = fixture({ provider: (_, qr, request) => provider(request) })
+  const { trace } = await context.trace.publicTrace(code)
   assert.deepEqual((await context.ask(code, question)).references, [
-    { section: 'origin', label: 'Nguồn gốc nuôi', text: 'Cơ sở: Farm A · Địa chỉ: Address A · Ao nuôi: Pond A' },
+    { section: 'origin', label: 'Nguồn gốc nuôi', text: 'Cơ sở: Farm A · Địa chỉ: Address A · Ao nuôi: Pond A', sourceKeys: [trace.sourceKey] },
   ])
   await assert.rejects(context.ask(code, question), { status: 503 })
   assert.equal(calls, 3)

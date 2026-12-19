@@ -2,6 +2,16 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { summarizeLogs } from '../src/pages/trace/trace-logs.ts'
 import { traceSourceTarget } from '../src/pages/trace/trace-sources.ts'
+
+test('header and aggregate citations resolve only with matching evidence', () => {
+  const trace = { sourceKey: 'origin-v1', snapshotKey: 'current-v1', historySnapshotKey: 'history-v2' }
+  const origin = { section: 'origin', sourceKeys: ['origin-v1'] }
+  assert.deepEqual(traceSourceTarget(trace, origin), { id: 'origin' })
+  assert.equal(traceSourceTarget({ ...trace, sourceKey: 'origin-v2' }, origin), undefined)
+  const summary = { section: 'verification', sectionSummary: true, dossierKey: 'history-v2' }
+  assert.deepEqual(traceSourceTarget(trace, summary), { id: 'integrity-overview' })
+  assert.equal(traceSourceTarget(trace, { ...summary, dossierKey: 'history-v1' }), undefined)
+})
 import { finishVerification, refreshVerification } from '../src/pages/trace/trace-verification.ts'
 import { traceIntegritySummary } from '../src/pages/trace/trace-integrity-summary.ts'
 import { integrityCounts, integrityState } from '../src/components/integrity-status.ts'
@@ -49,6 +59,7 @@ test('polling stops on a final result and respects the retry budget', async () =
   await refreshVerification(async () => { calls++; throw new Error('offline') },
     assert.fail, new AbortController().signal, [0, 0, 0])
   assert.equal(calls, 3)
+  await refreshVerification(assert.fail, assert.fail, new AbortController().signal, [0], () => false)
   const unavailable = finishVerification({ verificationPending: true, proof: { status: 'VERIFYING' },
     logs: [{ verificationStatus: 'MISMATCH', currentIntegrity: {
       verificationStatus: 'VERIFYING', reason: 'VERIFICATION_IN_PROGRESS',
@@ -108,7 +119,7 @@ test('trace references use stable keys when same-day journals move or disappear'
   assert.equal(traceSourceTarget({ logs: [old, corrected] }, source), undefined)
   assert.equal(traceSourceTarget({ logs: [added] }, { ...source, sourceKeys: undefined }), undefined)
   assert.equal(traceSourceTarget({ logs: [added] }, { section: 'journal', sectionSummary: true }), undefined)
-  assert.deepEqual(traceSourceTarget({ logs: [] }, { section: 'journal', sectionSummary: true, sourceKeys: [] }), { id: 'care' })
+  assert.equal(traceSourceTarget({ logs: [] }, { section: 'journal', sectionSummary: true, sourceKeys: [] }), undefined)
 })
 
 test('summary links require all cited keys and ignore unrelated summary changes', () => {

@@ -129,21 +129,21 @@ function confirmsFact(initial, fact, fresh, next) {
 
 function refreshReferences(initial, fresh, references, audit) {
   const records = new Map(initial.records.map(record => [record.id, record]))
-  const current = new Map()
+  const keys = references.map(({ id, fact }) => evidenceIdentity(records.get(id), initial.metadata.get(id), fact))
+  const current = new Map(keys.map(key => [key, []]))
   for (const record of fresh.records) {
     const meta = fresh.metadata.get(record.id)
     for (let fact = 0; fact < meta.entries.length; fact++) {
       const key = evidenceIdentity(record, meta, fact)
-      if (!current.has(key)) current.set(key, [])
-      current.get(key).push({ id: record.id, fact })
+      current.get(key)?.push({ id: record.id, fact })
     }
   }
   const dropped = { SOURCE_NO_LONGER_ELIGIBLE: 0, FACT_OR_INPUT_CHANGED: 0 }
-  const retained = references.map(({ id, fact }) => {
+  const retained = references.map(({ id, fact }, index) => {
     const meta = initial.metadata.get(id)
-    const candidates = current.get(evidenceIdentity(records.get(id), meta, fact))
-    const confirmed = candidates?.find(ref => confirmsFact(meta, fact, fresh.metadata.get(ref.id), ref.fact))
-    if (!confirmed) dropped[candidates ? 'FACT_OR_INPUT_CHANGED' : 'SOURCE_NO_LONGER_ELIGIBLE']++
+    const candidates = current.get(keys[index])
+    const confirmed = candidates.find(ref => confirmsFact(meta, fact, fresh.metadata.get(ref.id), ref.fact))
+    if (!confirmed) dropped[candidates.length ? 'FACT_OR_INPUT_CHANGED' : 'SOURCE_NO_LONGER_ELIGIBLE']++
     return confirmed
   })
   for (const [code, count] of Object.entries(dropped)) {
@@ -159,6 +159,10 @@ function createTraceQuestionsService(traceService, ai) {
 
   return async function ask(traceCode, body, audit) {
     const measure = audit?.measure ?? ((_, work) => work())
+    const publicationStatus = async stage => {
+      const current = await measure(stage, () => traceService.publicTraceStatus(traceCode, { metadata: true }))
+      return typeof current === 'string' ? { status: current } : current
+    }
     const submitted = await measure('input', () => questionFrom(body))
     const qrPattern = /\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi
     const intent = questionQuery(submitted, {})
@@ -166,8 +170,8 @@ function createTraceQuestionsService(traceService, ai) {
       value.toLowerCase() === traceCode.toLowerCase() ? '[QR đang mở]' : FOREIGN_QR)
     const clauses = questionParts(question)
     if (clauses.length && clauses.every(part => part.includes(FOREIGN_QR))) {
-      const status = await measure('status_db', () => traceService.publicTraceStatus(traceCode))
-      return status === 'ACTIVE' ? insufficient('Trợ lý chỉ tra cứu hồ sơ công khai của mã QR đang mở.') : { status }
+      const current = await publicationStatus('status_db')
+      return current.status === 'ACTIVE' ? insufficient('Trợ lý chỉ tra cứu hồ sơ công khai của mã QR đang mở.') : current
     }
     const asksHistory = asksRevisionHistory(question)
     const needsHistory = asksHistory || intent.integrity || intent.timeline || clauses.some(part => {
@@ -176,19 +180,20 @@ function createTraceQuestionsService(traceService, ai) {
     })
     const privateReason = asksHistory && asksPrivateCorrectionReason(question)
     if (!ai.enabled) {
-      const status = await measure('status_db', () => traceService.publicTraceStatus(traceCode))
-      if (status !== 'ACTIVE') return { status }
+      const current = await publicationStatus('status_db')
+      if (current.status !== 'ACTIVE') return current
       if (privateReason) return insufficient()
       throw unavailable()
     }
     const versions = new WeakMap()
     const evidenceScopes = new WeakMap()
-    const traceOptions = stage => ({
+    const traceOptions = (stage, expectedPublication) => ({
       history: needsHistory, evidenceScopes, progressive: stage === 'refresh' ? 'recheck' : 'wait',
+      expectedPublication,
       measure: (step, work) => measure(`${stage}.${step}`, work),
     })
     const initial = await measure('initial', () => traceService.publicTrace(traceCode, versions, traceOptions('initial')))
-    if (initial.status !== 'ACTIVE') return { status: initial.status }
+    if (initial.status !== 'ACTIVE') return initial
 
     const options = { history: needsHistory, integrity: intent.integrity, catalog: true }
     if (!clauses.length) return insufficient()
@@ -229,9 +234,15 @@ function createTraceQuestionsService(traceService, ai) {
         selection = await generate('provider_recover', clauses, [], new Map(), budget)
       }
     } catch (error) {
-      const status = await measure('failure_status_db', () => traceService.publicTraceStatus(traceCode))
-      if (status !== 'ACTIVE') return { status }
-      throw error
+      if (error.providerCode !== 'PROVIDER_OUTPUT_SCHEMA' || !clauses.every(part => requestedVersions(part).length)) {
+        const current = await publicationStatus('failure_status_db')
+        if (current.status !== 'ACTIVE') return current
+        throw error
+      }
+      // Explicit revision selectors can be resolved by the server and revalidated against current evidence.
+      repairUsed = true
+      selection = { parts: [], references: [] }
+      audit?.log('plan_fallback', 0, { code: 'EXPLICIT_REVISION_SELECTION' })
     }
     let plan = planParts(clauses, slots, selection, snapshot)
     const omitted = plan.flatMap((part, i) => part.unresolved && !selection.parts.some(entry => entry.i === i) ? [i] : [])
@@ -305,17 +316,35 @@ function createTraceQuestionsService(traceService, ai) {
     }
     const overviews = plan.map((_, i) => overviewFor(snapshot, i))
     for (const { id, fact } of overviews.flat()) references.set(`${id}:${fact}`, { id, fact })
-    const current = await measure('refresh', () => traceService.publicTrace(traceCode, versions, traceOptions('refresh')))
-    if (current.status !== 'ACTIVE') return { status: current.status }
-    if (versions.get(initial) !== versions.get(current) || evidenceScopes.get(initial) !== evidenceScopes.get(current)) {
+    const publication = versions.get(initial)
+    const current = await measure('refresh', () => traceService.publicTrace(traceCode, versions, traceOptions('refresh', publication)))
+    if (current.status !== 'ACTIVE') return current
+    if (current.publicationChanged || publication !== versions.get(current) || evidenceScopes.get(initial) !== evidenceScopes.get(current)) {
       audit?.log('revalidation_drop', 0, { code: 'PUBLICATION_CHANGED' })
-      return insufficient()
+      return { ...insufficient(), ...(current.publicationVersion != null && { publicationVersion: current.publicationVersion }),
+        ...(current.expiresAt && { expiresAt: current.expiresAt }), dossierChanged: true }
     }
 
     const { fresh, retained } = await measure('revalidate_evidence', () => {
       const fresh = queryEvidence(current.trace, versions, options, clauses, qrScope)
       return { fresh, retained: refreshReferences(snapshot, fresh, [...references.values()], audit) }
     })
+    const observation = {
+      ...(current.publicationVersion != null && { publicationVersion: current.publicationVersion }),
+      ...(current.expiresAt && { expiresAt: current.expiresAt }),
+      ...(current.trace.snapshotKey && { snapshotKey: current.trace.snapshotKey }),
+      ...(current.trace.historySnapshotKey && { historySnapshotKey: current.trace.historySnapshotKey }),
+      ...((retained.some(ref => !ref) || current.trace.snapshotKey !== initial.trace.snapshotKey ||
+        current.trace.historySnapshotKey !== initial.trace.historySnapshotKey) && { dossierChanged: true }),
+    }
+    async function publish(answer) {
+      const status = await publicationStatus('final_status_db')
+      if (status.status !== 'ACTIVE') return status
+      if (status.publicationVersion !== current.publicationVersion) {
+        return { ...insufficient(), ...status, dossierChanged: true }
+      }
+      return { ...answer, ...observation }
+    }
     const refreshed = new Map([...references.keys()].map((key, index) => [key, retained[index]]))
     const grouped = new Map()
     const missing = []
@@ -382,13 +411,14 @@ function createTraceQuestionsService(traceService, ai) {
     }
     const answers = [...refreshed].flatMap(([key, ref]) =>
       ref && (narrowKeys.has(key) || grouped.has(`${ref.id}:${ref.fact}`)) ? [ref] : [])
-    if (!answers.length) return insufficient([...new Set(missing)].join('\n'))
+    if (!answers.length) return publish(insufficient([...new Set(missing)].join('\n')))
     const freshById = new Map(fresh.records.map(record => [record.id, record]))
     const notes = qrScope === 'SHIPMENT' && answers.some(({ id }) => fresh.metadata.get(id).summary && !fresh.metadata.get(id).eventAt &&
       ['journey', 'packaging-title'].includes(freshById.get(id).section))
       ? ['Số liệu tổng hợp vận chuyển, thực nhận và đóng gói chỉ tính trong mã QR đang mở.'] : []
-    return { status: current.status, outcome: missing.length ? 'PARTIAL_EVIDENCE' : 'ANSWERED',
-      ...composeTraceAnswer({ references: answers }, freshById, fresh.metadata, [...missing, ...notes], grouped) }
+    return publish({ status: current.status, outcome: missing.length ? 'PARTIAL_EVIDENCE' : 'ANSWERED',
+      ...composeTraceAnswer({ references: answers }, freshById, fresh.metadata, [...missing, ...notes], grouped,
+        current.trace.historySnapshotKey ?? current.trace.snapshotKey) })
   }
 }
 

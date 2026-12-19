@@ -1,7 +1,8 @@
 const { normalizeQuestion } = require('./trace-question-query')
 
 const topics = [
-  [/\b(?:co so (?:nuoi )?nao|trang trai nao|ten co so nuoi)\b/, 'tên cơ sở nuôi', 'origin', ['Cơ sở']],
+  [/\b(?:co so (?:nuoi )?nao|trang trai nao|ten (?:(?:va|cung nhu|kem) dia chi (?:cua )?)?(?:co so nuoi|trang trai))\b/,
+    'tên cơ sở nuôi', 'origin', ['Cơ sở']],
   [/\b(?:nuoi o dau|nuoi tai dau)\b/, 'nơi nuôi', 'origin', ['Cơ sở', 'Địa chỉ', 'Ao nuôi']],
   [/\bdia chi\b/, 'địa chỉ cơ sở nuôi', 'origin', ['Địa chỉ']],
   [/\b(?:ao nao|ao nuoi nao|ma ao)\b/, 'ao nuôi', 'origin', ['Ao nuôi', 'Mã ao']],

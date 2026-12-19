@@ -5,6 +5,7 @@ export async function refreshVerification(
   accept: (response: PublicTraceResponse) => void,
   signal: AbortSignal,
   delays = [900, 1500, 2400, 3500, 4300],
+  visible = () => true,
 ) {
   const deadline = Date.now() + 20_000
   let retryAfter = 0
@@ -20,7 +21,7 @@ export async function refreshVerification(
       const timer = setTimeout(finish, wait)
       signal.addEventListener('abort', finish, { once: true })
     })
-    if (signal.aborted) return
+    if (signal.aborted || !visible()) return
     try {
       const response = await read()
       if (signal.aborted) return

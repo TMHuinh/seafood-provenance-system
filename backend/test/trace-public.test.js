@@ -34,6 +34,50 @@ function setup(findQr, overrides = {}, chain = {}, options) {
   }
   return createTraceService(repo, chain, options)
 }
+
+test('public status sees close, reopen, expiry and revocation without reading the dossier', async () => {
+  let now = Date.parse('2026-12-10T00:00:00Z')
+  const expiresAt = new Date(now + 1000).toISOString()
+  const row = { lot_id: lotId, status: 'ACTIVE', public_expires_at: expiresAt, publication_version: 0 }
+  const service = setup(async () => row, { findLot: () => assert.fail('Unexpected dossier read') },
+    { read: () => assert.fail('Unexpected RPC') }, { now: () => now })
+  await withPublicRouter(service, async base => {
+    async function expectStatus(status, publicationVersion, suffix = 'status') {
+      const response = await fetch(`${base}/${traceCode}/${suffix}`)
+      assert.equal(response.headers.get('cache-control'), 'no-store')
+      assert.deepEqual(await response.json(), { success: true, status, publicationVersion, expiresAt })
+    }
+    await expectStatus('ACTIVE', 0)
+    await expectStatus('ACTIVE', 0, 'STATUS/')
+    Object.assign(row, { public_closed_at: new Date(now).toISOString(), publication_version: 1 })
+    await expectStatus('CLOSED', 1)
+    Object.assign(row, { public_closed_at: null, publication_version: 2 })
+    await expectStatus('ACTIVE', 2)
+    now += 1000
+    await expectStatus('EXPIRED', 2)
+    row.status = 'REVOKED'
+    await expectStatus('REVOKED', 2)
+  })
+})
+
+test('progressive poll cannot start cold RPC work or renew an expired hash', async () => {
+  let now = 0
+  let calls = 0
+  const anchor = record(lot.blockchain_event_id, 'HARVEST_RECORDED', 'HARVEST', harvest.id, hashData(lot.provenance))
+  const read = createIntegrityReader(async () => { calls++; return anchor.data_hash },
+    { trustedAddresses: [anchor.contract_address], now: () => now })
+  const service = setup(undefined, { readProofs: async () => new Map([[anchor.event_id, { record: anchor }]]) }, { read })
+  const check = async progressive => (await service.publicTrace(traceCode, undefined, { progressive })).trace.proof.status
+  assert.equal(await check('poll'), 'UNAVAILABLE')
+  assert.equal(calls, 0)
+  assert.equal(await check('wait'), 'MATCH')
+  assert.equal(await check('poll'), 'MATCH')
+  now += 30_000
+  assert.equal(await check('poll'), 'UNAVAILABLE')
+  assert.equal(calls, 1)
+  assert.equal(await check('wait'), 'MATCH')
+  assert.equal(calls, 2)
+})
 test('public packaging distinguishes a match, a difference, a queued write and an unavailable check', async () => {
   for (const [recorded, onChain, expected] of [
     ['SUCCESS', true, 'MATCH'],
@@ -412,9 +456,13 @@ test('progressive RPC timeout retries once, then reports a match or a real unava
     assert.equal(next.trace.proof.status, recovers ? 'MATCH' : 'UNAVAILABLE')
     assert.equal(next.trace.harvestIntegrity.reason, recovers ? null : 'RPC_TIMEOUT')
     assert.equal(next.trace.verificationPending, undefined)
-    const another = await service.publicTrace(traceCode, undefined, { progressive: true })
+    const another = await service.publicTrace(traceCode, undefined, { progressive: 'poll' })
     assert.equal(another.trace.proof.status, next.trace.proof.status)
     assert.equal(attempts, 2)
+    if (!recovers) {
+      const manual = await service.publicTrace(traceCode, undefined, { progressive: true })
+      assert.equal(manual.trace.proof.status, 'VERIFYING')
+    }
   }
   const pending = await setup().publicTrace(traceCode, undefined, { progressive: true })
   assert.equal(pending.trace.proof.status, 'PENDING')
@@ -452,13 +500,15 @@ test('AI recheck stops submitting at the deadline, cancels queued work and keeps
       await gate.promise
     }
     return id === ids[1] ? 'b'.repeat(64) : hash
-  }, { trustedAddresses: [address], concurrency: 1, queueLimit: 8, cacheLimit: 1 })
-  const snapshot = createProgressiveReader((id, address, chain, options) => {
+  }, { trustedAddresses: [address], concurrency: 1, queueLimit: 8, cacheLimit: ids.length - 1 })
+  const read = (id, address, chain, options) => {
     if (holding) submitted.push({ id, ...options })
     return reader(id, address, chain, options)
-  })
+  }
+  read.cached = reader.cached
+  const observe = createProgressiveReader(read)
   const tasks = ids.map(id => ({ id, source: { scope: { kind: 'HARVEST_SNAPSHOT', fields: [] }, hashes: new Set([hash]) } }))
-  const check = (mode, timeoutMs) => boundedVerification(tasks, async () => proofs, snapshot(), timeoutMs, mode)
+  const check = (mode, timeoutMs) => boundedVerification(tasks, async () => proofs, observe, timeoutMs, mode)
   await check('wait', 1000)
   const expected = ids.map(id => id === ids[1] ? 'MISMATCH' : 'MATCH')
   assert.deepEqual(tasks.map(task => task.result.verificationStatus), expected)
@@ -466,11 +516,11 @@ test('AI recheck stops submitting at the deadline, cancels queued work and keeps
   const independent = reader(ids[0], address, chain)
   try {
     await check('recheck', 75)
-    assert.ok(submitted.length > 0 && submitted.length <= 4)
+    assert.equal(submitted.length, 1)
     assert.ok(submitted.every(options => options.signal.aborted && Number.isFinite(options.deadlineAt)))
     assert.deepEqual(started, [ids[0]])
     assert.equal(sharedSignal.aborted, false)
-    assert.deepEqual(tasks.map(task => task.result.verificationStatus), expected)
+    assert.deepEqual(tasks.map(task => task.result.verificationStatus), ['UNAVAILABLE', ...expected.slice(1)])
   } finally { gate.resolve() }
   assert.equal(await independent, hash)
   await new Promise(resolve => setImmediate(resolve))
@@ -479,34 +529,46 @@ test('AI recheck stops submitting at the deadline, cancels queued work and keeps
 
 test('RPC_BUSY during AI revalidation cannot replace an established MATCH or MISMATCH on QR', async () => {
   const hash = 'a'.repeat(64)
-  const ids = ['busy-match', 'busy-mismatch', 'evict']
+  const ids = ['busy-match', 'busy-mismatch', 'cold']
   const proofs = new Map(ids.map(id => [id, { record: record(id, 'HARVEST_RECORDED', 'HARVEST', harvest.id, hash) }]))
   const { contract_address: address, chain_id: chain } = proofs.get(ids[0]).record
   const gate = Promise.withResolvers()
   const reader = createIntegrityReader(async id => {
     if (id === 'occupied') await gate.promise
     return id === ids[1] ? 'b'.repeat(64) : hash
-  }, { trustedAddresses: [address], concurrency: 1, queueLimit: 0, cacheLimit: 1 })
-  let busy = 0
-  const snapshot = createProgressiveReader(async (...args) => {
-    try { return await reader(...args) } catch (error) {
-      if (error.integrityReason === 'RPC_BUSY') busy++
-      throw error
-    }
-  })
+  }, { trustedAddresses: [address], concurrency: 1, queueLimit: 0 })
+  const observe = createProgressiveReader(reader)
   const tasks = ids.map(id => ({ id, source: { scope: { kind: 'HARVEST_SNAPSHOT', fields: [] }, hashes: new Set([hash]) } }))
-  const check = (checks, mode) => boundedVerification(checks, async () => proofs, snapshot(), 1000, mode)
-  for (const task of tasks) await check([task], 'wait')
-  const expected = ['MATCH', 'MISMATCH', 'MATCH']
+  const check = (checks, mode) => boundedVerification(checks, async () => proofs, observe, 1000, mode)
+  const warm = tasks.slice(0, 2)
+  for (const task of warm) await check([task], 'wait')
+  const expected = ['MATCH', 'MISMATCH', 'UNAVAILABLE']
   const occupied = reader('occupied', address, chain)
   try {
     await check(tasks, 'recheck')
-    assert.equal(busy, 2)
+    assert.equal(tasks[2].result.reason, 'RPC_BUSY')
     assert.deepEqual(tasks.map(task => task.result.verificationStatus), expected)
-    await check(tasks, true)
-    assert.deepEqual(tasks.map(task => task.result.verificationStatus), expected)
+    await check(warm, true)
+    assert.deepEqual(warm.map(task => task.result.verificationStatus), expected.slice(0, 2))
   } finally { gate.resolve() }
   await occupied
+})
+
+test('a dossier above the former hash cache capacity still shares warm evidence with AI', async () => {
+  const hash = 'a'.repeat(64)
+  const tasks = Array.from({ length: 520 }, (_, index) => ({ id: `proof-${index}`,
+    source: { scope: { kind: 'LOG_VERSION', fields: [] }, hashes: new Set([hash]) } }))
+  const proofs = new Map(tasks.map(({ id }) => [id, { record: record(id, 'FARMING_LOG_RECORDED', 'FARMING_LOG', id, hash) }]))
+  let calls = 0
+  const reader = createIntegrityReader(async () => { calls++; return hash }, {
+    trustedAddresses: [proofs.get(tasks[0].id).record.contract_address],
+  })
+  const observe = createProgressiveReader(reader)
+  for (const mode of ['wait', true, 'recheck']) {
+    await boundedVerification(tasks, async () => proofs, observe, 2500, mode)
+    assert.ok(tasks.every(({ result }) => result.verificationStatus === 'MATCH'))
+    assert.equal(calls, tasks.length)
+  }
 })
 
 test('a late AI recheck cannot replace a newer chain observation on QR', async () => {
@@ -515,27 +577,67 @@ test('a late AI recheck cannot replace a newer chain observation on QR', async (
   const proof = record(id, 'HARVEST_RECORDED', 'HARVEST', harvest.id, hash)
   const older = Promise.withResolvers()
   const started = Promise.withResolvers()
+  let now = 0
   let reads = 0
-  const snapshot = createProgressiveReader(async () => {
+  const reader = createIntegrityReader(async () => {
     if (++reads === 1) return hash
     if (reads === 2) {
       started.resolve()
       return older.promise
     }
     return 'b'.repeat(64)
-  })
-  async function check(mode) {
+  }, { trustedAddresses: [proof.contract_address], ttlMs: 30, now: () => now })
+  const observe = createProgressiveReader(reader)
+  async function check(mode, timeoutMs = 1000) {
     const task = { id, source: { scope: { kind: 'HARVEST_SNAPSHOT', fields: [] }, hashes: new Set([hash]) } }
-    await boundedVerification([task], async () => new Map([[id, { record: proof }]]), snapshot(), 1000, mode)
+    await boundedVerification([task], async () => new Map([[id, { record: proof }]]), observe, timeoutMs, mode)
     return task.result.verificationStatus
   }
   assert.equal(await check('wait'), 'MATCH')
-  const recheck = check('recheck')
-  await started.promise
-  try { assert.equal(await check('recheck'), 'MISMATCH') }
-  finally { older.resolve(hash) }
-  assert.equal(await recheck, 'MISMATCH')
+  now = 30
+  const recheck = check('recheck', 250)
+  await Promise.race([started.promise, recheck.then(() => assert.fail('Recheck expired before RPC started'))])
+  try {
+    assert.equal(await recheck, 'UNAVAILABLE')
+    assert.equal(await check('recheck'), 'MISMATCH')
+  } finally { older.resolve(hash) }
+  await new Promise(resolve => setImmediate(resolve))
   assert.equal(await check(true), 'MISMATCH')
+  assert.equal(reads, 3)
+})
+
+test('simultaneous dossiers recheck the same proof once when its hash expires between tasks', async () => {
+  const hash = 'a'.repeat(64)
+  const ids = ['journal', 'block-1', 'block-2', 'block-3', 'block-4', 'journal']
+  const proofs = new Map(ids.map(id => [id, { record: record(id, 'FARMING_LOG_RECORDED', 'FARMING_LOG', id, hash) }]))
+  const { contract_address: address, chain_id: chain } = proofs.get('journal').record
+  const blocked = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  let now = 0
+  let blockers = 0
+  let journalReads = 0
+  const reader = createIntegrityReader(async id => {
+    if (id === 'journal') return ++journalReads === 1 ? hash : 'b'.repeat(64)
+    if (++blockers === 4) blocked.resolve()
+    await release.promise
+    return hash
+  }, { trustedAddresses: [address], now: () => now })
+  const observe = createProgressiveReader(reader)
+  async function check(mode) {
+    const tasks = ids.map(id => ({ id, source: { scope: { kind: 'LOG_VERSION', fields: [] }, hashes: new Set([hash]) } }))
+    await boundedVerification(tasks, () => proofs, observe, 2500, mode)
+    return [tasks[0].result.verificationStatus, tasks.at(-1).result.verificationStatus]
+  }
+  await reader('journal', address, chain)
+  now = 29_999
+  const dossiers = Promise.all([check('wait'), check('recheck')])
+  await blocked.promise
+  try {
+    now++
+    assert.equal(reader.cached('journal', address, chain), undefined)
+  } finally { release.resolve() }
+  assert.deepEqual(await dossiers, [['MATCH', 'MISMATCH'], ['MATCH', 'MISMATCH']])
+  assert.equal(journalReads, 2)
 })
 
 async function withPublicRouter(service, run) {

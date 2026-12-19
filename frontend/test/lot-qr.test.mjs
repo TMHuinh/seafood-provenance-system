@@ -92,7 +92,9 @@ test('public assistant waits for a question, then displays evidence or one error
   const emittedSources = []
   let finish
   const root = node('root')
-  const app = renderer.createApp({ render: () => h(Assistant, { traceCode: 'public-code', onSource: source => emittedSources.push(source) }) })
+  const app = renderer.createApp({ render: () => h(Assistant, {
+    traceCode: 'public-code', acceptAnswer: answer => answer.status === 'ACTIVE', onSource: source => emittedSources.push(source),
+  }) })
   const previousDocument = globalThis.Document
   const previousShadowRoot = globalThis.ShadowRoot
   globalThis.Document ??= class {}

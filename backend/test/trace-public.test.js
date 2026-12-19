@@ -34,6 +34,50 @@ function setup(findQr, overrides = {}, chain = {}, options) {
   }
   return createTraceService(repo, chain, options)
 }
+
+test('public status sees close, reopen, expiry and revocation without reading the dossier', async () => {
+  let now = Date.parse('2026-12-10T00:00:00Z')
+  const expiresAt = new Date(now + 1000).toISOString()
+  const row = { lot_id: lotId, status: 'ACTIVE', public_expires_at: expiresAt, publication_version: 0 }
+  const service = setup(async () => row, { findLot: () => assert.fail('Unexpected dossier read') },
+    { read: () => assert.fail('Unexpected RPC') }, { now: () => now })
+  await withPublicRouter(service, async base => {
+    async function expectStatus(status, publicationVersion, suffix = 'status') {
+      const response = await fetch(`${base}/${traceCode}/${suffix}`)
+      assert.equal(response.headers.get('cache-control'), 'no-store')
+      assert.deepEqual(await response.json(), { success: true, status, publicationVersion, expiresAt })
+    }
+    await expectStatus('ACTIVE', 0)
+    await expectStatus('ACTIVE', 0, 'STATUS/')
+    Object.assign(row, { public_closed_at: new Date(now).toISOString(), publication_version: 1 })
+    await expectStatus('CLOSED', 1)
+    Object.assign(row, { public_closed_at: null, publication_version: 2 })
+    await expectStatus('ACTIVE', 2)
+    now += 1000
+    await expectStatus('EXPIRED', 2)
+    row.status = 'REVOKED'
+    await expectStatus('REVOKED', 2)
+  })
+})
+
+test('progressive poll cannot start cold RPC work or renew an expired hash', async () => {
+  let now = 0
+  let calls = 0
+  const anchor = record(lot.blockchain_event_id, 'HARVEST_RECORDED', 'HARVEST', harvest.id, hashData(lot.provenance))
+  const read = createIntegrityReader(async () => { calls++; return anchor.data_hash },
+    { trustedAddresses: [anchor.contract_address], now: () => now })
+  const service = setup(undefined, { readProofs: async () => new Map([[anchor.event_id, { record: anchor }]]) }, { read })
+  const check = async progressive => (await service.publicTrace(traceCode, undefined, { progressive })).trace.proof.status
+  assert.equal(await check('poll'), 'UNAVAILABLE')
+  assert.equal(calls, 0)
+  assert.equal(await check('wait'), 'MATCH')
+  assert.equal(await check('poll'), 'MATCH')
+  now += 30_000
+  assert.equal(await check('poll'), 'UNAVAILABLE')
+  assert.equal(calls, 1)
+  assert.equal(await check('wait'), 'MATCH')
+  assert.equal(calls, 2)
+})
 test('public packaging distinguishes a match, a difference, a queued write and an unavailable check', async () => {
   for (const [recorded, onChain, expected] of [
     ['SUCCESS', true, 'MATCH'],
@@ -412,9 +456,13 @@ test('progressive RPC timeout retries once, then reports a match or a real unava
     assert.equal(next.trace.proof.status, recovers ? 'MATCH' : 'UNAVAILABLE')
     assert.equal(next.trace.harvestIntegrity.reason, recovers ? null : 'RPC_TIMEOUT')
     assert.equal(next.trace.verificationPending, undefined)
-    const another = await service.publicTrace(traceCode, undefined, { progressive: true })
+    const another = await service.publicTrace(traceCode, undefined, { progressive: 'poll' })
     assert.equal(another.trace.proof.status, next.trace.proof.status)
     assert.equal(attempts, 2)
+    if (!recovers) {
+      const manual = await service.publicTrace(traceCode, undefined, { progressive: true })
+      assert.equal(manual.trace.proof.status, 'VERIFYING')
+    }
   }
   const pending = await setup().publicTrace(traceCode, undefined, { progressive: true })
   assert.equal(pending.trace.proof.status, 'PENDING')
@@ -547,8 +595,8 @@ test('a late AI recheck cannot replace a newer chain observation on QR', async (
   }
   assert.equal(await check('wait'), 'MATCH')
   now = 30
-  const recheck = check('recheck', 25)
-  await started.promise
+  const recheck = check('recheck', 250)
+  await Promise.race([started.promise, recheck.then(() => assert.fail('Recheck expired before RPC started'))])
   try {
     assert.equal(await recheck, 'UNAVAILABLE')
     assert.equal(await check('recheck'), 'MISMATCH')

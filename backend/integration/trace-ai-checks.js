@@ -174,6 +174,31 @@ async function checkTraceAi({ api, sql, retry, farmer, farm, browser, apiUrl, we
     assert.match(result.answer, /Trung bình lượng thức ăn.*5 kg \(3\/3 mục/)
     assert.ok(result.references.some(ref => ref.sourceKeys?.length))
   })
+  await check('AI-01, AI-08, AI-09 · nguồn gốc từ provider thật và phục hồi sau lỗi mạng', async () => {
+    const question = 'Tên và địa chỉ cơ sở nuôi là gì?'
+    const answer = await ask('AI-01/09', question)
+    const { trace } = await api('GET', endpoint, null)
+    const origin = answer.references.find(ref => ref.section === 'origin')
+    assert.equal(answer.outcome, 'ANSWERED')
+    assert.deepEqual(origin?.sourceKeys, [trace.sourceKey])
+    assert.ok(origin.text.includes(trace.farm.name))
+    if (trace.farm.address) assert.ok(origin.text.includes(trace.farm.address))
+    const page = await browser.newPage()
+    const questionsUrl = apiUrl + endpoint + '/questions'
+    try {
+      await page.goto(`${webUrl}/trace/${code}`)
+      await page.locator('#trace-question').fill(question)
+      const send = page.getByRole('button', { name: 'Gửi câu hỏi' })
+      await page.route(questionsUrl, route => route.abort('connectionfailed'), { times: 1 })
+      await send.click()
+      await page.getByText('Không thể kết nối tới máy chủ. Vui lòng thử lại', { exact: true }).waitFor()
+      assert.equal(await page.locator('#harvest').count(), 1)
+      await page.route(questionsUrl, route => route.fulfill({ json: answer }), { times: 1 })
+      await send.click()
+      await page.getByRole('link', { name: origin.label, exact: true }).click()
+      await page.waitForFunction(() => document.activeElement?.id === 'origin')
+    } finally { await page.close() }
+  })
   if (errors.length) throw new AggregateError(errors, 'Trace AI QA failed')
 }
 

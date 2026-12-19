@@ -23,6 +23,13 @@ const DETAIL_KEYS = {
   ENVIRONMENT: ['temperature', 'salinity', 'ph', 'dissolvedOxygen'], MORTALITY: ['mortalityCount'],
 }
 const { publicStatus } = require('./qr-publication')
+const publicMetadata = (qr, status) => ({
+  status,
+  ...(qr?.publication_version != null && { publicationVersion: qr.publication_version }),
+  ...(qr?.public_expires_at && { expiresAt: qr.public_expires_at }),
+})
+const evidenceJson = (key, value) => ['checkedAt', 'verificationCheckedAt', 'verificationFinishedAt'].includes(key) ? undefined : value
+const evidenceKey = data => createHash('sha256').update(JSON.stringify(data, evidenceJson)).digest('hex')
 
 function createTraceService(repo, { read } = {}, { timeoutMs = 2500, now = Date.now, progressiveOptions } = {}) {
   const verifyTrace = createTraceIntegrity(repo, read, timeoutMs, progressiveOptions)
@@ -69,11 +76,12 @@ function createTraceService(repo, { read } = {}, { timeoutMs = 2500, now = Date.
   function validateTraceCode(code) {
     if (!UUID.test(String(code))) fail('Không tìm thấy mã truy xuất', 404)
   }
-  async function publicTraceStatus(code) {
+  async function publicTraceStatus(code, { metadata = false } = {}) {
     validateTraceCode(code)
     const qr = await repo.findQr(code)
     if (!qr) fail('Không tìm thấy mã truy xuất', 404)
-    return publicStatus(qr, now())
+    const status = publicStatus(qr, now())
+    return metadata ? publicMetadata(qr, status) : status
   }
   async function publicTrace(code, evidenceVersions, {
     measure = direct, history = true, evidenceScopes, progressive, expectedPublication,
@@ -82,11 +90,11 @@ function createTraceService(repo, { read } = {}, { timeoutMs = 2500, now = Date.
     const qr = await measure('qr_db', () => repo.findQr(code))
     if (!qr) fail('Không tìm thấy mã truy xuất', 404)
     const initial = publicStatus(qr, now())
-    if (initial !== 'ACTIVE') return { status: initial }
+    if (initial !== 'ACTIVE') return publicMetadata(qr, initial)
     const { lot_id: lotId, issuance_transport_id: shipment, issuer_organization_id: issuer, publication_version: revision } = qr
     const publicationKey = JSON.stringify([revision, lotId, shipment, issuer])
     if (expectedPublication !== undefined && expectedPublication !== publicationKey) {
-      return { status: initial, publicationChanged: true }
+      return { ...publicMetadata(qr, initial), publicationChanged: true }
     }
     if (issuer && !shipment) fail('Thiếu chuyến vận chuyển của mã truy xuất', 503)
     const lot = await measure('lot_db', () => repo.findLot(lotId))
@@ -95,12 +103,13 @@ function createTraceService(repo, { read } = {}, { timeoutMs = 2500, now = Date.
     const trace = await dossier(lot, shipment ?? false, evidenceVersions, { measure, history, publication, issuer, progressive })
     const last = await measure('publication_db', () => repo.findQr(code))
     const status = last ? publicStatus(last, now()) : 'REVOKED'
-    if (status !== 'ACTIVE') return { status }
+    if (status !== 'ACTIVE') return publicMetadata(last, status)
     if (revision !== last.publication_version || lotId !== last.lot_id ||
         shipment !== last.issuance_transport_id || issuer !== last.issuer_organization_id) {
       fail('Trạng thái công khai đã thay đổi trong lúc tải hồ sơ', 503)
     }
-    const result = { status, trace, ...(last.public_expires_at ? { expiresAt: last.public_expires_at } : {}) }
+    if (!trace.verificationPending) trace.verificationFinishedAt = new Date(now()).toISOString()
+    const result = { ...publicMetadata(last, status), trace }
     evidenceVersions?.set(result, publicationKey)
     evidenceScopes?.set(result, shipment ? 'SHIPMENT' : 'LOT')
     return result
@@ -113,9 +122,7 @@ function createTraceService(repo, { read } = {}, { timeoutMs = 2500, now = Date.
       versions?.set(projection, version)
       if (publication && version && kind) {
         const { history: _history, events: _events, ...data } = projection
-        projection.sourceKey = createHash('sha256')
-          .update(JSON.stringify([publication, kind, version, data], (key, value) => key === 'checkedAt' ? undefined : value))
-          .digest('hex')
+        projection.sourceKey = evidenceKey([publication, kind, version, data])
         if (rowId) {
           projection.rowKey = createHash('sha256').update(JSON.stringify([publication[0], kind, rowId])).digest('hex')
         }
@@ -255,6 +262,13 @@ function createTraceService(repo, { read } = {}, { timeoutMs = 2500, now = Date.
       ...(!isPublic && { batchVersions: checks.batchVersions }),
     }, lot.id)
     if (publication) {
+      const { logs, transports, packaging, verificationPending, ...header } = trace
+      trace.sourceKey = evidenceKey([publication, header])
+      trace.proof.sourceKey = trace.sourceKey
+      trace.snapshotKey = evidenceKey([trace.sourceKey, logs.map(row => row.sourceKey),
+        transports.map(row => [row.sourceKey, row.events.map(event => event.sourceKey)]), packaging.map(row => row.sourceKey)])
+      if (history) trace.historySnapshotKey = evidenceKey([trace.snapshotKey,
+        logs.map(row => [row.history?.complete, row.history?.versions.map(version => version.sourceKey)])])
       trace.summaryKeys = {}
       addQuestionTotals(trace, (section, label, fields) => {
         trace.summaryKeys[label] = Object.fromEntries(Object.entries(fields).flatMap(([field, [value, rows, read]]) => {

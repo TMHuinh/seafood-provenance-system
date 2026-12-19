@@ -38,6 +38,9 @@ test('closed and exactly expired QR stop before loading the dossier or image URL
       findQr: async () => ({ ...qr, ...fields }),
       findLot: () => assert.fail('Unexpected dossier read'),
     }, {}, { now: () => now })
-    assert.deepEqual(await service.publicTrace(code), { status: 'public_closed_at' in fields ? 'CLOSED' : 'EXPIRED' })
+    const expected = { status: 'public_closed_at' in fields ? 'CLOSED' : 'EXPIRED',
+      publicationVersion: 0, expiresAt: fields.public_expires_at ?? qr.public_expires_at }
+    assert.deepEqual(await service.publicTrace(code), expected)
+    assert.deepEqual(await service.publicTraceStatus(code, { metadata: true }), expected)
   }
 })

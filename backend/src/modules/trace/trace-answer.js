@@ -183,7 +183,7 @@ function answerGroups(sources) {
   return [...groups.values(), ...(proof ? [proof] : [])].map(({ heading, rows }) => [inline(heading), ...rows].join('\n'))
 }
 
-function composeTraceAnswer(selection, byId, metadata, missing, grouped = new Map()) {
+function composeTraceAnswer(selection, byId, metadata, missing, grouped = new Map(), dossierKey) {
   const sources = new Map()
   const groups = new Map()
   for (const { id, fact } of selection.references) {
@@ -198,7 +198,8 @@ function composeTraceAnswer(selection, byId, metadata, missing, grouped = new Ma
     const sectionSources = sources.get(sectionKey)
     if (!sectionSources.has(key)) {
       const reference = { section, area, label: area ? label : tripLabel ?? label, entries: new Map(), version, summary, eventAt, receiptOnly: Boolean(trip),
-        sectionSummary: summary && !eventAt && (Boolean(summaryKeys) || !source.sourceKey), sourceKeys: new Set() }
+        sectionSummary: summary && !eventAt && (Boolean(summaryKeys) || !source.sourceKey || Boolean(dossierKey)),
+        dossierKey: summary && !eventAt && !summaryKeys ? dossierKey : undefined, sourceKeys: new Set() }
       sectionSources.set(key, reference)
       const group = area ?? journal ?? reference
       if (!groups.has(group)) groups.set(group, { label: journalLabel ?? label, sources: [] })
@@ -220,11 +221,12 @@ function composeTraceAnswer(selection, byId, metadata, missing, grouped = new Ma
 
   const ordered = [...Object.keys(sections), 'verification'].flatMap(area => groups.has(area) ? [groups.get(area)] : [])
   ordered.push(...[...groups.values()].filter(group => !group.sources[0].area))
-  const toReference = ({ section, area, label, entries, sourceKeys, sectionSummary, receiptOnly }) => ({
+  const toReference = ({ section, area, label, entries, sourceKeys, sectionSummary, receiptOnly, dossierKey }) => ({
     section, label,
     ...(receiptOnly && { target: 'harvest-receipt' }),
     text: [...entries.values()].map(([field, value, when]) => `${field}${when && !area ? ` (${when})` : ''}: ${value}`).join(' · '),
     ...(sectionSummary ? { sectionSummary: true } : {}),
+    ...(dossierKey && { dossierKey }),
     ...(sourceKeys.size || sectionSummary ? { sourceKeys: [...sourceKeys] } : {}),
   })
   const displaySources = ordered.flatMap(({ sources }) => sources)

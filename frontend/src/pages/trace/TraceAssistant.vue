@@ -3,26 +3,22 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { api, ApiError } from '../../api/client'
 import { abbreviateDialogCode, notify } from '../../components/feedback'
 import IntegrityStatus from '../../components/IntegrityStatus.vue'
-import type { unavailableQrLabels } from '../../types/trace'
-import { traceSourceAnchor, type TraceReference } from './trace-sources'
+import { traceSourceAnchor, type TraceAnswerObservation, type TraceReference } from './trace-sources'
 import TraceIcon from './TraceIcon.vue'
 import TraceAnswerText from './TraceAnswerText.vue'
 import { answerBlocks, answerTextParts } from './trace-answer-format'
 
-type UnavailableStatus = keyof typeof unavailableQrLabels
-type Answer = {
+type Answer = TraceAnswerObservation & {
   status: 'ACTIVE'
   outcome: 'ANSWERED' | 'PARTIAL_EVIDENCE' | 'INSUFFICIENT_EVIDENCE'
   answer?: string
   references: TraceReference[]
 }
 
-const props = defineProps<{ traceCode: string }>()
+const props = defineProps<{ traceCode: string; acceptAnswer: (answer: TraceAnswerObservation) => boolean }>()
 const emit = defineEmits<{
-  unavailable: [status: UnavailableStatus]
   source: [reference: TraceReference]
   asking: []
-  settled: []
 }>()
 const suggestions = [
   'Lô này được nuôi ở đâu?',
@@ -51,22 +47,18 @@ async function ask(text: string) {
   answer.value = null
   try {
     const code = encodeURIComponent(props.traceCode)
-    const result = await api.post<Answer | { status: UnavailableStatus }>(
+    const result = await api.post<Answer | TraceAnswerObservation>(
       `/public/trace/${code}/questions`,
       { question: text },
       false,
     )
     if (!mounted) return
-    if (result.status === 'ACTIVE') answer.value = result
-    else emit('unavailable', result.status)
+    if (props.acceptAnswer(result) && result.status === 'ACTIVE' && 'outcome' in result) answer.value = result
   } catch (failure) {
     if (!mounted) return
     notify('error', failure instanceof ApiError ? failure.message : 'Tạm thời chưa thể trả lời. Vui lòng thử lại.')
   } finally {
-    if (mounted) {
-      loading.value = false
-      emit('settled')
-    }
+    if (mounted) loading.value = false
   }
 }
 </script>

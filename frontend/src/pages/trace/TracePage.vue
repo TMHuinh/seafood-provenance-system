@@ -14,30 +14,38 @@ import { traceWeight } from '../../utils/trace-weight'
 import { integrityState } from '../../components/integrity-status'
 import { api, ApiError } from '../../api/client'
 import { FARMING_LOG_TYPE_LABELS, SPECIES_LABELS } from '../../types'
-import { unavailableQrLabels, type PublicTraceResponse } from '../../types/trace'
+import { unavailableQrLabels, type PublicTraceResponse, type PublicTraceStatus } from '../../types/trace'
 import TraceImage from './TraceImage.vue'
 import TraceAssistant from './TraceAssistant.vue'
 import TraceIcon from './TraceIcon.vue'
 import TraceHeroArt from './TraceHeroArt.vue'
 import TraceLogVersions from './TraceLogVersions.vue'
-import { traceReceiptId, traceSourceId, traceSourceTarget, type TraceReference } from './trace-sources'
+import { traceReceiptId, traceSourceId, traceSourceTarget, type TraceAnswerObservation, type TraceReference } from './trace-sources'
 import CollectionToolbar from '../../components/CollectionToolbar.vue'
 import { summarizeLogs, filterLogs } from './trace-logs'
 import { finishVerification, refreshVerification } from './trace-verification'
 import { traceIntegritySummary, traceLogStatuses } from './trace-integrity-summary'
 
 const route = useRoute()
-const result = shallowRef<PublicTraceResponse | null>(null)
+const result = shallowRef<(PublicTraceResponse & { status: 'ACTIVE' }) | null>(null)
+const publication = shallowRef<PublicTraceStatus | null>(null)
 const loading = ref(false)
 const error = ref('')
 const lastCheckedAt = ref<string>()
 const refreshFailed = ref(false)
+const statusFailed = ref(false)
+const dossierChanged = ref(false)
+const checking = ref(false)
+const verifyAfter = ref(0)
 let expiryTimer: ReturnType<typeof setTimeout> | undefined
-let refreshTimer: ReturnType<typeof setInterval> | undefined
-let traceRequest: AbortController | undefined
-let inFlight: Promise<PublicTraceResponse> | undefined
-let refreshing = false
-let refreshQueued = false
+let statusTimer: ReturnType<typeof setTimeout> | undefined
+let retryTimer: ReturnType<typeof setTimeout> | undefined
+let pageRequest: AbortController | undefined
+let verificationRequest: AbortController | undefined
+let statusRequest: Promise<boolean> | undefined
+let nextStatusAt = 0
+let statusBackoff = 30_000
+let evidenceChanges = 0
 const filters = reactive({ type: '', query: '', from: '', to: '' })
 const logPage = ref(1)
 const accordionRoot = ref<HTMLElement | null>(null)
@@ -46,8 +54,8 @@ const mobile = ref(false)
 const expanded = ref(false)
 const copyLabel = ref('Sao chép')
 let viewport: MediaQueryList | undefined
-const trace = computed(() => (result.value?.status === 'ACTIVE' ? result.value.trace : null))
-const logs = computed(() => (result.value?.status === 'ACTIVE' ? result.value.trace.logs : []))
+const trace = computed(() => result.value?.trace ?? null)
+const logs = computed(() => trace.value?.logs ?? [])
 const summary = computed(() => summarizeLogs(logs.value))
 const mismatchedLogs = computed(
   () => logs.value.filter(log => log.verificationStatus === 'MISMATCH' ||
@@ -81,7 +89,6 @@ watch(
   },
   { flush: 'sync' },
 )
-let requestVersion = 0
 let sourceVersion = 0
 function compactDate(value: string | null) {
   return value && Number.isFinite(Date.parse(value))
@@ -169,150 +176,235 @@ function resetSource() {
 function expiryReached(expiresAt?: string) {
   return expiresAt !== undefined && Date.parse(expiresAt) <= Date.now()
 }
-function readTrace() {
-  if (inFlight) return inFlight
-  const request = traceRequest
-  const timeout = AbortSignal.timeout(8000)
-  const signal = request ? AbortSignal.any([request.signal, timeout]) : timeout
-  const tracked = api.get<PublicTraceResponse>(
-    `/public/trace/${encodeURIComponent(String(route.params.traceCode ?? ''))}?verification=progressive`,
-    false,
-    signal,
-  ).catch(failure => {
-    if (request?.signal.aborted || !result.value) throw failure
-    if (failure instanceof ApiError && failure.status === 404) {
-      stopTraceRequests()
-      resetSource()
-      sheet.value?.close()
-      result.value = null
-      error.value = 'Không tìm thấy mã truy xuất. Vui lòng kiểm tra lại QR hoặc đường dẫn.'
-    } else if (result.value.status === 'ACTIVE') {
-      if (expiryReached(result.value.expiresAt)) acceptTrace({ success: true, status: 'EXPIRED' })
-      else refreshFailed.value = true
-    }
-    throw failure
-  }).finally(() => {
-    if (inFlight === tracked) inFlight = undefined
-  })
-  inFlight = tracked
-  return tracked
+function tracePath() {
+  return '/public/trace/' + encodeURIComponent(String(route.params.traceCode ?? ''))
 }
 function stopTraceRequests() {
   clearTimeout(expiryTimer)
-  traceRequest?.abort()
-  traceRequest = undefined
-  inFlight = undefined
-  refreshing = false
-  refreshQueued = false
+  clearTimeout(statusTimer)
+  clearTimeout(retryTimer)
+  statusTimer = undefined
+  pageRequest?.abort()
+  verificationRequest?.abort()
+  verificationRequest = undefined
+  statusRequest = undefined
+  checking.value = false
 }
-function acceptTrace(response: PublicTraceResponse) {
-  if (result.value === response || result.value?.status === 'REVOKED') return
-  if (response.status === 'ACTIVE' && expiryReached(response.expiresAt)) {
-    response = { success: true, status: 'EXPIRED' }
+function missingQr() {
+  stopTraceRequests()
+  resetSource()
+  sheet.value?.close()
+  publication.value = null
+  result.value = null
+  error.value = 'Không tìm thấy mã truy xuất. Vui lòng kiểm tra lại QR hoặc đường dẫn.'
+}
+function applyPublication(next: PublicTraceStatus, fromVerification = false) {
+  const previous = publication.value
+  if (previous?.status === 'REVOKED') return false
+  if ((next.publicationVersion ?? -1) < (previous?.publicationVersion ?? -1) && next.status !== 'REVOKED') return false
+  if (next.status === 'ACTIVE' && expiryReached(next.expiresAt)) next = { ...next, status: 'EXPIRED' }
+  if (next.status === 'ACTIVE' && next.publicationVersion === previous?.publicationVersion &&
+      (previous?.status === 'CLOSED' || previous?.status === 'EXPIRED')) return false
+
+  publication.value = { status: next.status, publicationVersion: next.publicationVersion, expiresAt: next.expiresAt }
+  if (next.status !== 'ACTIVE' || (result.value && result.value.publicationVersion !== next.publicationVersion)) {
+    if (!fromVerification) verificationRequest?.abort()
+    result.value = null
+    lastCheckedAt.value = undefined
+    resetSource()
+    sheet.value?.close()
   }
   clearTimeout(expiryTimer)
-  const scrolling = result.value?.status === 'ACTIVE' && response.status === 'ACTIVE' && window.scrollY > 0
-  const anchor = scrolling
+  if (next.status === 'REVOKED') stopTraceRequests()
+  if (next.status === 'ACTIVE' && next.expiresAt) {
+    expiryTimer = setTimeout(checkExpiry, Math.min(Date.parse(next.expiresAt) - Date.now(), 2147483647))
+  }
+  return next.status === 'ACTIVE'
+}
+function checkExpiry() {
+  clearTimeout(expiryTimer)
+  const current = publication.value
+  if (current?.status !== 'ACTIVE' || !current.expiresAt) return
+  if (expiryReached(current.expiresAt)) {
+    applyPublication({ ...current, status: 'EXPIRED' })
+    if (!document.hidden) void checkStatus()
+  } else {
+    expiryTimer = setTimeout(checkExpiry, Math.min(Date.parse(current.expiresAt) - Date.now(), 2147483647))
+  }
+}
+function scheduleStatus() {
+  clearTimeout(statusTimer)
+  statusTimer = undefined
+  if (pageRequest?.signal.aborted || document.hidden || !publication.value) return
+  statusTimer = setTimeout(() => {
+    statusTimer = undefined
+    void checkStatus()
+  }, Math.max(0, nextStatusAt - Date.now()))
+}
+function checkStatus(): Promise<boolean> {
+  if (statusRequest) return statusRequest
+  const signal = pageRequest?.signal
+  if (!signal || signal.aborted || !publication.value) return Promise.resolve(false)
+  if (Date.now() < nextStatusAt) {
+    scheduleStatus()
+    return Promise.resolve(!statusFailed.value)
+  }
+  const pending = api.get<PublicTraceStatus>(tracePath() + '/status', false,
+    AbortSignal.any([signal, AbortSignal.timeout(5000)]))
+    .then(response => {
+      if (signal.aborted) return false
+      applyPublication(response)
+      statusFailed.value = false
+      statusBackoff = 30_000
+      nextStatusAt = Date.now() + statusBackoff + Math.random() * 3000
+      return true
+    })
+    .catch((failure: ApiError) => {
+      if (signal.aborted) return false
+      if (failure.status === 404) missingQr()
+      else {
+        statusFailed.value = true
+        statusBackoff = Math.min(statusBackoff * 2, 120_000)
+        nextStatusAt = Date.now() + Math.max(statusBackoff + Math.random() * 3000, failure.retryAfter ?? 0)
+      }
+      return false
+    })
+    .finally(() => {
+      if (statusRequest !== pending) return
+      statusRequest = undefined
+      scheduleStatus()
+    })
+  statusRequest = pending
+  return pending
+}
+function showSnapshot(response: PublicTraceResponse & { status: 'ACTIVE' }) {
+  const anchor = result.value && window.scrollY > 0
     ? sections().find(section => section.getBoundingClientRect().bottom > window.innerHeight / 4)
     : undefined
   const position = anchor?.getBoundingClientRect().top
   result.value = response
-  if (response.status !== 'ACTIVE') {
-    if (response.status === 'REVOKED') stopTraceRequests()
-    lastCheckedAt.value = undefined
-    resetSource()
-    sheet.value?.close()
-    return
-  }
-  refreshFailed.value = false
-  if (response.trace.verificationCheckedAt) lastCheckedAt.value = response.trace.verificationCheckedAt
-  // Keep the visible section in place when verification changes the height above it.
   if (anchor && position !== undefined) void nextTick(() => {
     if (result.value !== response || !anchor.isConnected) return
     const offset = anchor.getBoundingClientRect().top - position
     if (Math.abs(offset) >= 1) window.scrollBy({ top: offset, behavior: 'instant' })
   })
-  if (response.expiresAt) {
-    expiryTimer = setTimeout(
-      () => void refreshInPlace(true),
-      Math.min(Date.parse(response.expiresAt) - Date.now(), 2147483647),
-    )
-  }
-  if (response.trace.verificationPending && traceRequest && !refreshing && !document.hidden) {
-    const { signal } = traceRequest
-    refreshing = true
-    void refreshVerification(readTrace, acceptTrace, signal, undefined,
-      () => !document.hidden && result.value?.status === 'ACTIVE').catch(() => {
-      // readTrace handles a removed QR and keeps the last snapshot on temporary failures.
-    }).finally(() => {
-      if (signal.aborted) return
-      const last = result.value
-      if (last?.status === 'ACTIVE' && last.trace.verificationPending && !document.hidden) {
-        refreshFailed.value = true
-        result.value = { ...last, trace: finishVerification(last.trace) }
-      }
-      refreshing = false
-    })
-  }
 }
-async function refreshInPlace(afterCurrent = false) {
-  const signal = traceRequest?.signal
-  if (!result.value || !signal) return
-  if (result.value.status === 'ACTIVE' && expiryReached(result.value.expiresAt)) {
-    // Hide the dossier while the server confirms expiry or returns a renewed publication.
-    acceptTrace({ success: true, status: 'EXPIRED' })
-  }
-  if (afterCurrent && inFlight) {
-    if (refreshQueued) return
-    refreshQueued = true
-    await inFlight.catch(() => {})
+async function verify() {
+  if (checking.value || !pageRequest || pageRequest.signal.aborted || verifyAfter.value) return
+  const page = pageRequest
+  const request = new AbortController()
+  verificationRequest = request
+  const { signal } = request
+  const path = tracePath()
+  const read = (mode: 'progressive' | 'poll') => api.get<PublicTraceResponse>(
+    path + '?verification=' + mode, false, AbortSignal.any([signal, AbortSignal.timeout(8000)]),
+  )
+  const previous = result.value
+  const observedChanges = evidenceChanges
+  let complete = false
+  checking.value = true
+  refreshFailed.value = false
+  error.value = ''
+  function accept(response: PublicTraceResponse) {
     if (signal.aborted) return
-    refreshQueued = false
+    const active = applyPublication(response, true)
+    if (!publication.value) return
+    if (!statusRequest && !statusTimer) {
+      nextStatusAt = Date.now() + statusBackoff + Math.random() * 3000
+      scheduleStatus()
+    }
+    if (!active || response.status !== 'ACTIVE') return
+    complete = !response.trace.verificationPending
+    if (complete || !previous || previous.publicationVersion !== response.publicationVersion) showSnapshot(response)
+    if (complete) {
+      if (observedChanges === evidenceChanges) dossierChanged.value = false
+      lastCheckedAt.value = response.trace.verificationCheckedAt ?? response.trace.verificationFinishedAt
+    }
   }
   try {
-    const response = await readTrace()
-    if (!signal.aborted) acceptTrace(response)
-  } catch {
-    // readTrace already marked the visible result stale or unavailable.
+    const response = await read('progressive')
+    accept(response)
+    if (page === pageRequest) loading.value = false
+    if (!signal.aborted && response.status === 'ACTIVE' && response.trace.verificationPending) {
+      await refreshVerification(() => read('poll'), accept, signal, undefined,
+        () => publication.value?.status === 'ACTIVE' && publication.value.publicationVersion === response.publicationVersion)
+    }
+  } catch (failure) {
+    if (signal.aborted) return
+    if (failure instanceof ApiError && failure.status === 404) missingQr()
+    else {
+      const retryAfter = failure instanceof ApiError ? failure.retryAfter : undefined
+      if (retryAfter) {
+        verifyAfter.value = Date.now() + retryAfter
+        retryTimer = setTimeout(() => { verifyAfter.value = 0 }, retryAfter)
+      }
+      if (!publication.value) error.value = 'Không tải được hồ sơ truy xuất. Vui lòng thử lại.'
+    }
+  } finally {
+    if (page === pageRequest) loading.value = false
+    if (verificationRequest === request) {
+      verificationRequest = undefined
+      checking.value = false
+      if (!signal.aborted && !complete && publication.value?.status === 'ACTIVE') {
+        refreshFailed.value = true
+        if (result.value?.trace.verificationPending) {
+          showSnapshot({ ...result.value, trace: finishVerification(result.value.trace) })
+        }
+      }
+    }
   }
 }
-async function load() {
+function load() {
   stopTraceRequests()
-  traceRequest = new AbortController()
+  pageRequest = new AbortController()
   resetSource()
-  const version = ++requestVersion
   sheet.value?.close()
   expanded.value = false
   copyLabel.value = 'Sao chép'
+  publication.value = null
   result.value = null
   lastCheckedAt.value = undefined
-  refreshFailed.value = false
+  dossierChanged.value = false
+  evidenceChanges = 0
+  statusFailed.value = false
+  statusBackoff = 30_000
+  nextStatusAt = 0
+  verifyAfter.value = 0
   Object.assign(filters, { type: '', query: '', from: '', to: '' })
   logPage.value = 1
   error.value = ''
   loading.value = true
-  try {
-    const response = await readTrace()
-    if (version === requestVersion) acceptTrace(response)
-  } catch (e) {
-    if (version === requestVersion)
-      error.value =
-        e instanceof ApiError && e.status === 404
-          ? 'Không tìm thấy mã truy xuất. Vui lòng kiểm tra lại QR hoặc đường dẫn.'
-          : 'Không tải được hồ sơ truy xuất. Vui lòng thử lại.'
-  } finally {
-    if (version === requestVersion) loading.value = false
-  }
+  void verify()
 }
-function closeAssistantTrace(status: keyof typeof unavailableQrLabels) {
-  // The AI status takes precedence over a dossier request started before that answer.
-  stopTraceRequests()
-  if (status !== 'REVOKED') traceRequest = new AbortController()
-  acceptTrace({ success: true, status })
+function observeAnswer(answer: TraceAnswerObservation) {
+  if (answer.status !== 'ACTIVE') {
+    applyPublication(answer)
+    return false
+  }
+  if (answer.publicationVersion != null && publication.value?.publicationVersion !== answer.publicationVersion) {
+    if (answer.publicationVersion > (publication.value?.publicationVersion ?? -1)) applyPublication(answer)
+    return false
+  }
+  if (expiryReached(publication.value?.expiresAt) || expiryReached(answer.expiresAt)) {
+    checkExpiry()
+    return false
+  }
+  if (answer.dossierChanged || (answer.snapshotKey && answer.snapshotKey !== trace.value?.snapshotKey) ||
+      (answer.historySnapshotKey && answer.historySnapshotKey !== trace.value?.historySnapshotKey) ||
+      answer.references?.some(source => (source.sourceKeys?.length || source.dossierKey) &&
+        trace.value && !traceSourceTarget(trace.value, source))) {
+    evidenceChanges++
+    dossierChanged.value = true
+  }
+  return publication.value?.status === 'ACTIVE'
 }
 watch(() => route.params.traceCode, load, { immediate: true, flush: 'sync' })
 function checkVisibility() {
-  if (!document.hidden) void refreshInPlace(true)
+  if (document.hidden) clearTimeout(statusTimer)
+  else {
+    checkExpiry()
+    void checkStatus()
+  }
 }
 function restore(event: PageTransitionEvent) {
   if (event.persisted) checkVisibility()
@@ -345,25 +437,21 @@ async function showSource(source: TraceReference) {
   resetSource()
   const version = sourceVersion
   const stillCurrent = () => version === sourceVersion
-  const unavailable = 'Nguồn tham chiếu này hiện không khả dụng trong hồ sơ công khai.'
-  try {
-    const response = await readTrace()
-    if (!stillCurrent()) return
-    if (response.status !== 'ACTIVE') {
-      closeAssistantTrace(response.status)
-      return
-    }
-    acceptTrace(response)
-    if (!trace.value) return
-    const target = traceSourceTarget(trace.value, source)
-    if (target?.log) {
-      Object.assign(filters, { type: '', query: '', from: '', to: '' })
-      logPage.value = Math.floor(filteredLogs.value.indexOf(target.log) / 20) + 1
-    }
-    if ((!target || !(await reveal(target.id, stillCurrent))) && stillCurrent()) notify('warning', unavailable)
-  } catch {
-    if (!stillCurrent()) return
+  checkExpiry()
+  const current = await checkStatus()
+  if (!stillCurrent() || !trace.value) return
+  if (!current) {
     notify('error', 'Chưa thể kiểm tra nguồn tham chiếu. Vui lòng thử lại.')
+    return
+  }
+  const snapshot = trace.value
+  const target = traceSourceTarget(snapshot, source)
+  if (target?.log) {
+    Object.assign(filters, { type: '', query: '', from: '', to: '' })
+    logPage.value = Math.floor(filteredLogs.value.indexOf(target.log) / 20) + 1
+  }
+  if ((!target || !(await reveal(target.id, () => stillCurrent() && trace.value === snapshot))) && stillCurrent()) {
+    notify('warning', 'Nguồn tham chiếu chưa khớp hồ sơ đang hiển thị. Bấm Kiểm tra lại để cập nhật hồ sơ.')
   }
 }
 async function reveal(id: string, stillCurrent = () => true) {
@@ -412,18 +500,15 @@ onMounted(() => {
   viewport.addEventListener('change', updateViewport)
   document.addEventListener('visibilitychange', checkVisibility)
   window.addEventListener('pageshow', restore)
-  refreshTimer = setInterval(() => {
-    if (!document.hidden) void refreshInPlace()
-  }, 30_000)
+  window.addEventListener('online', checkVisibility)
 })
 onBeforeUnmount(() => {
-  requestVersion++
   sourceVersion++
   stopTraceRequests()
   viewport?.removeEventListener('change', updateViewport)
-  clearInterval(refreshTimer)
   document.removeEventListener('visibilitychange', checkVisibility)
   window.removeEventListener('pageshow', restore)
+  window.removeEventListener('online', checkVisibility)
 })
 </script>
 
@@ -447,19 +532,26 @@ onBeforeUnmount(() => {
         <span class="state-symbol" aria-hidden="true">!</span>
         <h2>Chưa thể mở hồ sơ</h2>
         <p>{{ error }}</p>
-        <va-button @click="load">Thử lại</va-button>
+        <va-button :disabled="checking || !!verifyAfter" @click="pageRequest?.signal.aborted ? load() : verify()">Thử lại</va-button>
       </section>
       <section
-        v-else-if="result && result.status !== 'ACTIVE'"
+        v-else-if="publication && publication.status !== 'ACTIVE'"
         class="trace-card state revoked-state"
         role="status"
       >
         <span class="state-symbol" aria-hidden="true">!</span>
-        <h2>{{ unavailableQrLabels[result.status] }}</h2>
+        <h2>{{ unavailableQrLabels[publication.status] }}</h2>
         <p>
           Hồ sơ lô hàng không còn được công khai. Vui lòng liên hệ đơn vị cung cấp để biết thêm
           thông tin.
         </p>
+        <p v-if="statusFailed">Chưa kiểm tra lại được trạng thái QR. Vui lòng kiểm tra kết nối.</p>
+      </section>
+      <section v-else-if="publication && !trace" class="trace-card state" role="status">
+        <h2>QR đang công khai</h2>
+        <p>Phiên bản công bố cần được tải và đối soát.</p>
+        <p v-if="refreshFailed">Chưa tải được hồ sơ. Vui lòng thử lại.</p>
+        <va-button :disabled="checking || !!verifyAfter" @click="verify">Kiểm tra lại</va-button>
       </section>
       <template v-else-if="trace">
         <section class="hero" aria-labelledby="lot-title">
@@ -518,13 +610,18 @@ onBeforeUnmount(() => {
             <span class="trust-icon"><TraceIcon name="shield" /></span>
             <span>
               <b>Đối soát Blockchain</b>
-              <small v-if="lastCheckedAt">Đối soát gần nhất <time :datetime="lastCheckedAt">{{ time(lastCheckedAt) }}</time></small>
+              <small v-if="lastCheckedAt">Kết quả lượt đối soát gần nhất <time :datetime="lastCheckedAt">{{ time(lastCheckedAt) }}</time></small>
               <small v-else>Chưa có thời điểm đối soát</small>
-              <small v-if="refreshFailed" role="status">Cập nhật chưa hoàn tất. Đang hiển thị kết quả cũ.</small>
+              <small v-if="refreshFailed && lastCheckedAt" role="status">Cập nhật chưa hoàn tất. Đang hiển thị kết quả cũ.</small>
+              <small v-else-if="refreshFailed" role="status">Lượt đối soát chưa hoàn tất. Vui lòng thử lại.</small>
+              <small v-if="checking" role="status">Đang đối soát hồ sơ…</small>
+              <small v-if="statusFailed" role="status">Chưa kiểm tra lại được trạng thái QR.</small>
+              <small v-if="dossierChanged" role="status">Hồ sơ cần cập nhật theo bằng chứng trợ lý vừa kiểm tra.</small>
             </span>
             <TraceIcon class="chevron" name="chevron" />
           </summary>
           <div class="trust-body">
+            <va-button :disabled="checking || !!verifyAfter" @click="verify">Kiểm tra lại</va-button>
             <IntegritySummary :statuses="traceChecks.statuses" :pending="trace.verificationPending" progress />
             <ul class="trust-groups">
               <li v-for="group in traceChecks.groups" :key="group.target">
@@ -906,9 +1003,8 @@ onBeforeUnmount(() => {
               <TraceAssistant
                 :key="String(route.params.traceCode)"
                 :trace-code="String(route.params.traceCode)"
+                :accept-answer="observeAnswer"
                 @asking="resetSource"
-                @settled="refreshInPlace(true)"
-                @unavailable="closeAssistantTrace"
                 @source="showSource"
               />
             </Teleport>

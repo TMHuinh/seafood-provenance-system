@@ -5,12 +5,20 @@ export type TraceReference = {
   label: string
   text: string
   sourceKeys?: string[]
+  dossierKey?: string
   sectionSummary?: true
   target?: 'harvest-receipt'
 }
 
 export function traceSourceId(key: string | undefined) {
   return key ? `source-${key}` : undefined
+}
+
+export type TraceAnswerObservation = import('../../types/trace').PublicTraceStatus & {
+  snapshotKey?: string
+  historySnapshotKey?: string
+  dossierChanged?: boolean
+  references?: TraceReference[]
 }
 
 export function traceReceiptId(key: string | undefined) {
@@ -28,15 +36,22 @@ export function traceSourceTarget(
   source: TraceReference,
 ): { id: string; log?: PublicTrace['logs'][number] } | undefined {
   const { section, sourceKeys } = source
-  if (section === 'origin' || section === 'lot-title' || section === 'verification') return { id: traceSourceAnchor(source) }
   if (source.sectionSummary) {
+    if (source.dossierKey) {
+      if (source.dossierKey !== trace.snapshotKey && source.dossierKey !== trace.historySnapshotKey) return
+      return { id: section === 'journal' ? 'care' : section === 'verification' ? 'integrity-overview' : traceSourceAnchor(source) }
+    }
     const keys = Object.values(trace.summaryKeys?.[source.label] ?? {})
-    if (sourceKeys?.every(key => keys.includes(key))) {
-      return { id: section === 'journal' ? 'care' : section }
+    if (sourceKeys?.length && sourceKeys.every(key => keys.includes(key))) {
+      return { id: section === 'journal' ? 'care' : traceSourceAnchor(source) }
     }
     return
   }
   if (!sourceKeys?.length) return
+  if (section === 'origin' || section === 'lot-title' || section === 'verification') {
+    if (sourceKeys.every(key => key === trace.sourceKey)) return { id: traceSourceAnchor(source) }
+    return
+  }
 
   if (section === 'journal') {
     const log = trace.logs.find(item =>

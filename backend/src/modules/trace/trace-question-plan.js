@@ -212,7 +212,9 @@ function planParts(parts, slots, selection, snapshot) {
       const alternatives = [...anchored].filter(index => slots[index - 1].fields.some(field =>
         matchesTopic(topic, { section: slots[index - 1].section, field })))
       if (alternatives.length < 2) continue
-      const chosen = alternatives.find(index => lexical.includes(index)) ??
+      const fields = topic[3]
+      const narrow = fields.length === 1 ? alternatives.find(index => slots[index - 1].field === fields[0]) : undefined
+      const chosen = alternatives.find(index => lexical.includes(index)) ?? narrow ??
         alternatives.find(index => requested.includes(index)) ??
         alternatives.find(index => slotFacts(dataset, slots[index - 1], []).length) ?? alternatives[0]
       for (const index of alternatives) if (index !== chosen) anchored.delete(index)

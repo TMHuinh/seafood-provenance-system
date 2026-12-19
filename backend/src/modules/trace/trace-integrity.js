@@ -16,7 +16,8 @@ async function boundedVerification(tasks, loadProofs, read, timeoutMs, progressi
   const unavailable = Object.assign(new Error('Dossier verification deadline'), { integrityReason: 'DOSSIER_DEADLINE' })
   async function readBeforeDeadline(...args) {
     if (progressive) return read(...args, { signal, deadlineAt,
-      waitUntil: progressive === true ? undefined : deadline, recheck: progressive === 'recheck' })
+      waitUntil: ['wait', 'recheck'].includes(progressive) ? deadline : undefined,
+      recheck: progressive === 'recheck', poll: progressive === 'poll', restart: progressive === true })
     if (deadlineExpired(signal, deadlineAt)) throw unavailable
     const value = await Promise.race([read(...args, { signal, deadlineAt }), deadline])
     if (value === expired || deadlineExpired(signal, deadlineAt)) throw unavailable

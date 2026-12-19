@@ -68,9 +68,10 @@ function createProgressiveReader(read, { budgetMs = 10000, retryMs = 500 } = {})
 
   return async function observe(event, address, chain, options) {
     const args = [event, address, chain]
+    const { signal, deadlineAt, waitUntil, recheck, poll, restart } = options
+    if (poll && typeof address !== 'string') throw failure('CHAIN_METADATA_MISSING')
     if (typeof address !== 'string') return read(...args, options)
     const key = proofKey(...args)
-    const { signal, deadlineAt, waitUntil, recheck } = options
     // Every check uses the chain reader's expiry, including repeated proofs in the same dossier.
     const cached = read.cached?.(...args)
     if (cached) return cached
@@ -81,6 +82,8 @@ function createProgressiveReader(read, { budgetMs = 10000, retryMs = 500 } = {})
       job = undefined
     }
     if (recheck && (!job || job.expires)) return refresh(args, key, job, options)
+    if (poll && !job) throw failure('VERIFICATION_REFRESH_FAILED')
+    if (restart && job?.error) job = undefined
     if (!job) {
       if (deadlineExpired(signal, deadlineAt)) throw failure('DOSSIER_DEADLINE')
       // ponytail: process-local background work. Share observations across replicas if needed.

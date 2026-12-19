@@ -205,8 +205,9 @@ test('only the current public QR dossier reaches the provider, without login or 
     assert.equal((await response.json()).outcome, 'INSUFFICIENT_EVIDENCE')
     assert.equal(context.inputs.length, 0)
     const body = await (await post(question)).json()
+    const { trace } = await context.trace.publicTrace(code)
     assert.deepEqual(body.references, [{ section: 'origin', label: 'Nguồn gốc nuôi',
-      text: 'Cơ sở: Farm A · Địa chỉ: Address A · Ao nuôi: Pond A' }])
+      text: 'Cơ sở: Farm A · Địa chỉ: Address A · Ao nuôi: Pond A', sourceKeys: [trace.sourceKey] }])
     const outbound = JSON.stringify(context.inputs[0].evidence)
     assert.match(outbound, /Recipient A/)
     assert.doesNotMatch(outbound, /Recipient B|PRIVATE_|secret-url/)
@@ -225,15 +226,26 @@ test('closed, expired and revoked QR codes gate the provider and invalidate in-f
     ['REVOKED', { status: 'REVOKED' }],
   ]) {
     const inactive = fixture({ initial: state })
-    assert.deepEqual(await inactive.ask(code, question), { status: expected })
+    const response = { status: expected, publicationVersion: 0, ...(state.public_expires_at && { expiresAt: state.public_expires_at }) }
+    assert.deepEqual(await inactive.ask(code, question), response)
     assert.equal(inactive.inputs.length, 0)
     const changed = fixture({ provider(input, qr) {
       Object.assign(qr, state)
       return select(input.evidence[0])
     } })
-    assert.deepEqual(await changed.ask(code, question), { status: expected })
+    assert.deepEqual(await changed.ask(code, question), response)
     assert.equal(changed.inputs.length, 1)
   }
+})
+
+test('AI-05 reports a disabled provider while the public QR stays readable', async () => {
+  const context = fixture()
+  const disabled = createTraceQuestionsService(context.trace, { enabled: false })
+  await withRouter({ ...context, ask: disabled }, async (post, get) => {
+    assert.equal((await post(question)).status, 503)
+    assert.equal((await (await get()).json()).status, 'ACTIVE')
+  })
+  assert.equal((await context.ask(code, question)).outcome, 'ANSWERED')
 })
 
 test('returns the supported part of a compound question without forwarding another QR code', async () => {
@@ -645,9 +657,11 @@ test('fills the farm name separately when the model only plans the address', asy
     const origin = input.evidence.find(row => row.section === 'origin')
     return JSON.stringify({ outcome: 'ANSWERED', references: references(origin, 'Địa chỉ') })
   } })
-  const response = await context.ask(code, { question: 'Cơ sở nào nuôi lô này và địa chỉ ở đâu?' })
-  assert.equal(response.outcome, 'ANSWERED')
-  assert.match(response.answer, /Farm A \(Address A\)/)
+  for (const question of ['Cơ sở nào nuôi lô này và địa chỉ ở đâu?', 'Cho biết tên kèm địa chỉ của trang trại.']) {
+    const response = await context.ask(code, { question })
+    assert.equal(response.outcome, 'ANSWERED')
+    assert.match(response.answer, /Farm A \(Address A\)/)
+  }
 })
 
 test('public source keys match exact displayed versions and invalidate stale sources without exposing internal IDs', async () => {
@@ -820,7 +834,8 @@ test('a concurrent correction invalidates selected history while the QR remains 
   assert.equal(result.outcome, 'INSUFFICIENT_EVIDENCE')
   assert.deepEqual(result.references, [])
   assert.match(result.answer, /chưa xác nhận lại được/i)
-  assert.equal(context.reads.length, 4)
+  assert.equal(result.dossierChanged, true)
+  assert.equal(context.reads.length, 5)
 })
 
 test('reload rejects selected evidence with changed content, changed version, or a withdrawn source', async () => {
@@ -838,7 +853,8 @@ test('reload rejects selected evidence with changed content, changed version, or
     const result = await context.ask(code, { question: 'Lượng thức ăn ghi nhận là bao nhiêu?' })
     assert.equal(result.outcome, 'INSUFFICIENT_EVIDENCE')
     assert.deepEqual(result.references, [])
-    assert.equal(context.reads.length, 4)
+    assert.equal(result.dossierChanged, true)
+    assert.equal(context.reads.length, 5)
   }
 })
 
@@ -848,7 +864,7 @@ test('a new publication version invalidates the answer, while unrelated rows do 
     return select(input.evidence.find(row => row.section === 'origin'))
   } })
   assert.deepEqual(await reopened.ask(code, question), {
-    status: 'ACTIVE', outcome: 'INSUFFICIENT_EVIDENCE', references: [],
+    status: 'ACTIVE', outcome: 'INSUFFICIENT_EVIDENCE', references: [], publicationVersion: 2, dossierChanged: true,
   })
   const reordered = fixture({ provider(input) {
     reordered.journal.revoked = true
@@ -919,6 +935,19 @@ test('repairs a provider schema echo with one evidence-free plan inside the same
   assert.match(result.answer, /Farm A/)
   assert.equal(context.inputs.length, 2)
   assert.deepEqual(context.inputs[1].evidence, [])
+})
+
+test('AI-02 grounds explicit revision lookups when both model plans fail schema validation', async () => {
+  const context = fixture({ matched: true, withHistory: true, provider: (_, _qr, request) => JSON.stringify(request.schema) })
+  Object.assign(context.journal, { corrected: true, priorAmount: 6, feedAmount: 8 })
+  const result = await context.ask(code, { question: 'Phiên bản 2 và phiên bản 99 ghi lượng thức ăn bao nhiêu?' })
+  assert.equal(result.outcome, 'PARTIAL_EVIDENCE')
+  assert.match(result.answer, /phiên bản 2/i)
+  assert.match(result.answer, /6 kg/)
+  assert.match(result.answer, /chưa có thông tin về phiên bản 99/i)
+  const { trace } = await context.trace.publicTrace(code)
+  assert.deepEqual(result.references[0].sourceKeys, [trace.logs[0].history.versions.find(version => version.number === 2).sourceKey])
+  assert.equal(context.inputs.length, 2)
 })
 
 test('varying forwarded IP headers does not evade the peer request budget', async () => {
@@ -1042,8 +1071,9 @@ test('9Router sends one strict Chat Completions request and uses the current QR 
     },
   })
   const context = fixture({ provider: (_, qr, request) => provider(request) })
+  const { trace } = await context.trace.publicTrace(code)
   assert.deepEqual((await context.ask(code, question)).references, [
-    { section: 'origin', label: 'Nguồn gốc nuôi', text: 'Cơ sở: Farm A · Địa chỉ: Address A · Ao nuôi: Pond A' },
+    { section: 'origin', label: 'Nguồn gốc nuôi', text: 'Cơ sở: Farm A · Địa chỉ: Address A · Ao nuôi: Pond A', sourceKeys: [trace.sourceKey] },
   ])
   await assert.rejects(context.ask(code, question), { status: 503 })
   assert.equal(calls, 3)
